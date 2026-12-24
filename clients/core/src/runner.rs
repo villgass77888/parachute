@@ -23,7 +23,7 @@ use crate::fakes;
 use crate::owner;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, UserMonitor};
+use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, REFUSED_REQUEST, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -99,10 +99,6 @@ pub const FAKE_TARGET: TargetBinding = TargetBinding {
     start_time: 1,
 };
 const TASK_TIMEOUT: &str = "timed out before the task ended";
-/// Brain errors that refuse the request itself: the model has no key, a
-/// scripted demo model was asked to act outside dry-run, or the model spec
-/// can never work (a vendor with no model, public #2487).
-const REFUSED_REQUEST: [&str; 3] = ["missing_key", "dry_run_only", "bad_config"];
 /// What a run without `--text` prints: it captured nothing.
 pub const NO_SCREEN_SENT: &str = "connected, no screen sent (no --text: connection check only)";
 /// Printed for a brain this launch did not start: it holds no token we

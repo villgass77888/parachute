@@ -6,6 +6,8 @@
 //! client without UI, Esc twice stops everything.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -69,6 +71,11 @@ const OWNER_ONLY_REASON: &str = "serves only the app that started it";
 pub const ANOTHER_FREEFALL: &str = "another Parachute is running, and its brain serves only the Parachute that started it, \
      so this run sent nothing. Close that Parachute first (on Windows, the \"Parachute brain\" window on the taskbar), \
      then start Parachute again";
+
+/// Brain errors that refuse the request itself, so no task ever starts: the
+/// model has no key, a scripted demo model was asked to act outside dry-run,
+/// or the model spec can never work (a vendor with no model, public #2487).
+pub const REFUSED_REQUEST: [&str; 3] = ["missing_key", "dry_run_only", "bad_config"];
 
 fn closed(reason: Option<String>) -> String {
     match reason {
@@ -192,6 +199,8 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// Set by another thread to stop the session ([`Client::set_stop_flag`]).
+    stop_flag: Option<Arc<AtomicBool>>,
     /// The last pixel click this client posted, with the frame it was in:
     /// a password field under it has focus for the `type` after it.
     clicked: Option<((i64, i64), Mapping)>,
@@ -203,6 +212,8 @@ pub struct Client<T: Transport> {
     pub said: Vec<String>,
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
+    /// Keys and buttons let go of on a stop, takeover, failed post or task end.
+    pub released: Vec<String>,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
     refusals: Vec<InputRefusal>,
 }
@@ -229,12 +240,14 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            stop_flag: None,
             clicked: None,
             secure_focus: false,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
+            released: Vec::new(),
             refusals: Vec::new(),
         }
     }
@@ -243,8 +256,20 @@ impl<T: Transport> Client<T> {
         self.started.elapsed().as_secs_f64()
     }
 
+    /// Stopped by the user. Never reset: a new request needs a new session.
     pub fn stopped(&self) -> bool {
         self.stopped
+    }
+
+    /// Why the frame guard ended capture for good (Private mode), if it did.
+    pub fn capture_ended(&self) -> Option<&str> {
+        self.guard.tripped()
+    }
+
+    /// No frame is needed until the next request: the capture backend may let
+    /// go of its streams.
+    pub fn idle_capture(&mut self) {
+        self.b.capture.idle();
     }
 
     fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
@@ -707,7 +732,9 @@ impl<T: Transport> Client<T> {
     /// does: a held mouse button goes back to where it went down first.
     /// Returns the names released; a failure is logged, never fatal.
     pub fn release_input(&mut self) -> Vec<String> {
-        self.release(true)
+        let names = self.release(true);
+        self.released.extend(names.iter().cloned());
+        names
     }
 
     fn release(&mut self, back: bool) -> Vec<String> {
@@ -734,9 +761,28 @@ impl<T: Transport> Client<T> {
         self.monitor = Some(monitor);
     }
 
+    /// A flag another thread sets to stop this session (a Stop button). It is
+    /// read wherever Esc twice is, before every command, and does the same.
+    pub fn set_stop_flag(&mut self, flag: Arc<AtomicBool>) {
+        self.stop_flag = Some(flag);
+    }
+
+    /// Stop the session for good, exactly as Esc twice does.
+    pub fn stop(&mut self) -> Result<(), String> {
+        if self.stopped {
+            return Ok(());
+        }
+        self.stopped = true;
+        self.interrupt(NackScope::Escape)
+    }
+
     /// Feed everything the user did since the last poll to the session.
     /// Returns the strongest decision (KillAll over Interrupt over Ignore).
     pub fn poll_user(&mut self) -> Result<Decision, String> {
+        if !self.stopped && self.stop_flag.as_ref().is_some_and(|f| f.load(Ordering::SeqCst)) {
+            self.stop()?;
+            return Ok(Decision::KillAll);
+        }
         let events = match self.monitor.as_mut() {
             Some(m) => m(),
             None => return Ok(Decision::Ignore),
@@ -883,6 +929,13 @@ impl<T: Transport> Client<T> {
                 NackScope::Escape
             }
         };
+        self.interrupt(scope)?;
+        Ok(d)
+    }
+
+    /// Let go of everything held, drop every command that has not run and
+    /// tell the brain why.
+    fn interrupt(&mut self, scope: NackScope) -> Result<(), String> {
         let released = self.release_input();
         self.wake = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
@@ -900,8 +953,7 @@ impl<T: Transport> Client<T> {
             released,
         };
         self.send(ev::INPUT_NACK, &nack)?;
-        self.send_results()?;
-        Ok(d)
+        self.send_results()
     }
 
     /// `client.state` with the pointer and held keys. `frontmost` is the
@@ -924,6 +976,13 @@ impl<T: Transport> Client<T> {
     /// The CLI prints these once at exit, after releasing input.
     pub fn refusal_hints(&self) -> impl Iterator<Item = String> + '_ {
         self.refusals.iter().map(|r| format!("{}: {}", r.cmd_id, r.hint))
+    }
+
+    /// The same hints, handed out once: for a session that lives on.
+    pub fn take_refusal_hints(&mut self) -> Vec<String> {
+        let hints = self.refusal_hints().collect();
+        self.refusals.clear();
+        hints
     }
 }
 

@@ -1,0 +1,848 @@
+//! A session that stays open: many requests, one after another, with events
+//! as things happen. The desktop app runs one of these on its session thread;
+//! the headless clients keep [`crate::runner`], which does one request.
+//!
+//! The order is the runner's: owner proof, who receives what, consent, and
+//! only then a frame. It never waits for a person: when a yes is missing,
+//! [`Driver::open`] closes the connection and says what to ask.
+//!
+//! | State | Commands | `step` |
+//! |---|---|---|
+//! | idle | `Ask`, `Close` | reads the brain, sends no frame |
+//! | pending (a task runs) | `Close` | a frame every second |
+//! | stopped (Esc twice, the stop flag, the frame guard) | `Close` | reads the brain only |
+//! | closed | none | an error |
+//!
+//! Stopped is final, as in [`Client`]: the next request needs a new session.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+use crate::backend::Backends;
+use crate::consent::{Gate, Request};
+use crate::disclosure;
+use crate::protocol::{BrainEvent, CommandResult, SessionCreated};
+use crate::runner::{NOT_VERIFIED, log_lines};
+use crate::session::{Client, ClientConfig, REFUSED_REQUEST, UserMonitor};
+use crate::transport::Transport;
+use crate::typed::without_typed_text;
+
+/// The brain pings every 20 s and drops a client that has not read for 20 s
+/// more; the client answers only while it reads. Call [`Driver::step`] at
+/// least this often, also when idle.
+pub const MAX_STEP_GAP: Duration = Duration::from_secs(5);
+const CREATE_WAIT: Duration = Duration::from_secs(5);
+const FRAME_EVERY: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    /// A request, as the user typed it.
+    Ask(String),
+    Close,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Created(SessionCreated),
+    /// Everyone who receives the screen, text or audio; empty: no one outside
+    /// this computer. All of them were accepted before.
+    Recipients(Vec<String>),
+    /// What is shared and how to stop.
+    Sharing(String),
+    /// What the brain is doing (`Thinking`, `Working`, `Listening`).
+    Label(String),
+    Said(String),
+    Result(CommandResult),
+    /// For a log, never for the brain. Typed text shows as its length.
+    Log(String),
+    Task {
+        id: String,
+        state: String,
+        title: String,
+    },
+    /// Something went wrong in a task, or with the request.
+    BrainError {
+        code: String,
+        message: String,
+    },
+    /// The brain will not start this request ([`REFUSED_REQUEST`]).
+    Refused {
+        code: String,
+        message: String,
+    },
+    /// Keys and buttons the agent held and let go of.
+    Released(Vec<String>),
+    /// The request is over: the next `Ask` may come.
+    Idle,
+    /// This session takes no more requests. Close it and open another.
+    Stopped,
+    /// The last event. `Err`: the connection or the capture failed.
+    Closed(Result<(), String>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum OpenError {
+    /// Ask the user, store the yes, then open again. Nothing was sent and the
+    /// connection is closed.
+    NeedsConsent(Request),
+    Failed(String),
+}
+
+/// The base URL the brain uses for a vendor, if one is set.
+pub type BaseUrl = Box<dyn Fn(&str) -> Option<String>>;
+
+/// What the embedding program brings to a session.
+pub struct Hooks {
+    /// Where accepted recipients are kept. Only its stored answers are read.
+    pub consent: Gate,
+    /// The brain's address: one on another machine receives the screen itself.
+    pub brain_url: String,
+    /// To name a self-hosted server that is not on this computer.
+    pub base_url: BaseUrl,
+    /// What is shared and how to stop, passed on once consent is clear.
+    pub sharing: String,
+    /// User input from the OS monitor (Esc twice, takeover).
+    pub user_events: UserMonitor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum State {
+    Idle,
+    Pending {
+        /// A task of this request was reported.
+        task: bool,
+        /// The brain rests, by its last label. It does when a request starts,
+        /// and it sends a label only when it changes.
+        resting: bool,
+        frame_at: Instant,
+    },
+    Stopped,
+    Closed,
+}
+
+pub struct Driver<T: Transport> {
+    /// None once closed: dropping it closes the connection and lets go of input.
+    client: Option<Client<T>>,
+    state: State,
+    stop: Arc<AtomicBool>,
+    frame_every: Duration,
+    /// Tasks that already ended: the brain may report one again later.
+    ended: HashSet<String>,
+}
+
+impl<T: Transport> Driver<T> {
+    /// Connect to a session: owner proof, who receives what, then the stored
+    /// consent. No frame and no text goes out here.
+    pub fn open(
+        cfg: ClientConfig,
+        transport: T,
+        backends: Backends,
+        hooks: Hooks,
+    ) -> Result<(Self, Vec<Event>), OpenError> {
+        let verified = cfg.owner_token.is_some();
+        let mut client = Client::new(cfg, transport, backends);
+        let stop = Arc::new(AtomicBool::new(false));
+        client.set_user_monitor(hooks.user_events);
+        client.set_stop_flag(stop.clone());
+        let created = client.start(CREATE_WAIT).map_err(OpenError::Failed)?;
+        let mut recipients = disclosure::recipients(&created, &hooks.base_url);
+        recipients.extend(disclosure::brain_recipient(&hooks.brain_url));
+        if let Some(request) = hooks.consent.pending(&recipients) {
+            // `client` drops here: the connection closes with nothing sent.
+            return Err(OpenError::NeedsConsent(request));
+        }
+        let mut events = Vec::new();
+        if !verified {
+            events.push(Event::Log(format!("{NOT_VERIFIED} at {}", hooks.brain_url)));
+        }
+        events.push(Event::Log(disclosure::line(&created, &hooks.base_url)));
+        events.push(Event::Created(created));
+        events.push(Event::Recipients(recipients));
+        events.push(Event::Sharing(hooks.sharing));
+        let mut driver = Driver {
+            client: Some(client),
+            state: State::Idle,
+            stop,
+            frame_every: FRAME_EVERY,
+            ended: HashSet::new(),
+        };
+        driver.drain(&mut events);
+        Ok((driver, events))
+    }
+
+    /// Set it from any thread to stop this session as Esc twice does: before
+    /// the next command, not at the next `step`.
+    pub fn stop_flag(&self) -> Arc<AtomicBool> {
+        self.stop.clone()
+    }
+
+    /// One turn: the user first, then at most one message from the brain, then
+    /// a frame when a task needs one. Waits up to `wait` for the brain. When
+    /// the connection or the capture fails, the last event is `Closed`.
+    pub fn step(&mut self, wait: Duration) -> Result<Vec<Event>, String> {
+        let mut events = Vec::new();
+        if self.client.is_none() {
+            return Err("session closed".into());
+        }
+        if let Err(e) = self.turn(wait, &mut events) {
+            self.close(Err(e), &mut events);
+        }
+        Ok(events)
+    }
+
+    /// Run `command`. An error means it was not accepted and nothing was sent.
+    pub fn send(&mut self, command: Command) -> Result<Vec<Event>, String> {
+        let mut events = Vec::new();
+        match command {
+            Command::Close if self.client.is_some() => self.close(Ok(()), &mut events),
+            Command::Ask(text) => {
+                self.may_ask(&text)?;
+                if let Err(e) = self.ask(&text, &mut events) {
+                    self.close(Err(e), &mut events);
+                }
+            }
+            Command::Close => {}
+        }
+        Ok(events)
+    }
+
+    fn may_ask(&self, text: &str) -> Result<(), String> {
+        match self.state {
+            State::Idle if text.trim().is_empty() => Err("the request is empty".into()),
+            State::Idle => Ok(()),
+            State::Pending { .. } => Err("a request is still running".into()),
+            State::Stopped => Err("session stopped: open a new one".into()),
+            State::Closed => Err("session closed".into()),
+        }
+    }
+
+    fn ask(&mut self, text: &str, events: &mut Vec<Event>) -> Result<(), String> {
+        let Some(client) = &mut self.client else {
+            return Ok(());
+        };
+        // A stop since the last step comes first: then nothing goes out.
+        client.poll_user()?;
+        // A frame of now, on every request: the brain plans its first turn on
+        // the newest frame it has, which would be the last task's.
+        let sent = !client.stopped() && client.capture_once()?;
+        if !self.settle(events) {
+            if !sent {
+                events.push(Event::Log("no frame went out with this request".into()));
+            }
+            if let Some(client) = &mut self.client {
+                client.send_text(text)?;
+            }
+            self.state = State::Pending {
+                task: false,
+                resting: true,
+                frame_at: Instant::now(),
+            };
+        }
+        Ok(())
+    }
+
+    fn turn(&mut self, wait: Duration, events: &mut Vec<Event>) -> Result<(), String> {
+        let every = self.frame_every;
+        let Some(client) = &mut self.client else {
+            return Ok(());
+        };
+        if self.state != State::Stopped {
+            client.poll_user()?;
+            if self.settle(events) {
+                return Ok(());
+            }
+        }
+        let Some(client) = &mut self.client else {
+            return Ok(());
+        };
+        let wait = match self.state {
+            State::Pending { frame_at, .. } => wait.min(every.saturating_sub(frame_at.elapsed())),
+            _ => wait,
+        };
+        let event = client.pump(wait)?;
+        let over = event.is_some_and(|e| self.observe(e, events));
+        if self.settle(events) {
+            return Ok(());
+        }
+        if over {
+            self.rest(events);
+        } else if let State::Pending { frame_at, .. } = &mut self.state
+            && frame_at.elapsed() >= every
+            && let Some(client) = &mut self.client
+        {
+            client.capture_once()?;
+            *frame_at = Instant::now();
+            self.settle(events);
+        }
+        Ok(())
+    }
+
+    /// Pass on what `event` means; true when it ends the pending request.
+    ///
+    /// The first finished task is not the end: the brain also publishes tasks
+    /// the model opens and closes on the way. The end is the brain resting
+    /// (`Listening`, `Paused`) after a task update. A task cancelled before it
+    /// began sends the two the other way round, and an instant command that
+    /// fails early sends no label at all: there the end is a task of this
+    /// request ending while the brain rests. A resting label on its own may be
+    /// older than the request, so it never ends it.
+    fn observe(&mut self, event: BrainEvent, events: &mut Vec<Event>) -> bool {
+        match event {
+            BrainEvent::TaskUpdated(t) => {
+                let id = match t.task_id.as_str() {
+                    Some(s) => s.to_string(),
+                    None => t.task_id.to_string(),
+                };
+                let of_this_request = !self.ended.contains(&id);
+                let ended = matches!(t.state.as_str(), "done" | "stopped");
+                if ended {
+                    self.ended.insert(id.clone());
+                }
+                events.push(Event::Task {
+                    id,
+                    state: t.state,
+                    title: without_typed_text(&t.title),
+                });
+                if let State::Pending { task, resting, .. } = &mut self.state
+                    && of_this_request
+                {
+                    *task = true;
+                    return ended && *resting;
+                }
+            }
+            BrainEvent::Label(l) => {
+                let rests = matches!(l.label.as_str(), "Listening" | "Paused");
+                if let State::Pending { task, resting, .. } = &mut self.state {
+                    *resting = rests;
+                    return rests && *task;
+                }
+            }
+            BrainEvent::Error(e) => {
+                let message = without_typed_text(&e.message);
+                let refused = REFUSED_REQUEST.contains(&e.code.as_str());
+                // `bad_event` before any task: the brain did not take the request.
+                let not_taken = e.code == "bad_event" && matches!(self.state, State::Pending { task: false, .. });
+                events.push(if refused {
+                    Event::Refused { code: e.code, message }
+                } else {
+                    Event::BrainError { code: e.code, message }
+                });
+                return matches!(self.state, State::Pending { .. }) && (refused || not_taken);
+            }
+            _ => {}
+        }
+        false
+    }
+
+    /// Hand over what the client gathered and notice a stop. True when the
+    /// session takes no more requests.
+    fn settle(&mut self, events: &mut Vec<Event>) -> bool {
+        self.drain(events);
+        let Some(client) = &mut self.client else {
+            return true;
+        };
+        let guard = client.capture_ended().map(str::to_string);
+        if self.state == State::Stopped || !(client.stopped() || guard.is_some()) {
+            return self.state == State::Stopped;
+        }
+        if let Some(why) = guard {
+            events.push(Event::Log(format!("capture stopped: {why}")));
+            // The brain must not go on with a task it can no longer see.
+            if let Err(e) = client.stop() {
+                events.push(Event::Log(format!("stop not sent: {e}")));
+            }
+            self.drain(events);
+        }
+        if let Some(client) = &mut self.client {
+            client.idle_capture();
+        }
+        self.state = State::Stopped;
+        events.push(Event::Stopped);
+        true
+    }
+
+    /// The request is over: no frame until the next one.
+    fn rest(&mut self, events: &mut Vec<Event>) {
+        if let Some(client) = &mut self.client {
+            client.idle_capture();
+        }
+        self.state = State::Idle;
+        events.push(Event::Idle);
+    }
+
+    fn close(&mut self, why: Result<(), String>, events: &mut Vec<Event>) {
+        if let Some(client) = &mut self.client {
+            client.release_input();
+        }
+        self.drain(events);
+        self.client = None;
+        self.state = State::Closed;
+        events.push(Event::Closed(why));
+    }
+
+    /// Take, not copy: a session that lives for days must not grow.
+    fn drain(&mut self, events: &mut Vec<Event>) {
+        let Some(c) = &mut self.client else { return };
+        events.extend(std::mem::take(&mut c.results).into_iter().map(Event::Result));
+        events.extend(std::mem::take(&mut c.said).into_iter().map(Event::Said));
+        events.extend(std::mem::take(&mut c.labels).into_iter().map(Event::Label));
+        let released = std::mem::take(&mut c.released);
+        if !released.is_empty() {
+            events.push(Event::Released(released));
+        }
+        let mut log = std::mem::take(&mut c.log);
+        log.extend(c.take_refusal_hints());
+        events.extend(log_lines("session", log).into_iter().map(Event::Log));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+    use std::sync::atomic::Ordering;
+
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::fakes::{self, FakeHandles};
+    use crate::privacy::{CaptureScope, TargetBinding};
+    use crate::protocol::{Mode, encode, ev};
+    use crate::safety::{UserEvent, UserEventKind};
+    use crate::transport::{Incoming, MemTransport, mem_pair};
+
+    const APP: TargetBinding = TargetBinding {
+        pid: 4242,
+        start_time: 1,
+    };
+    const NOW: Duration = Duration::from_millis(1);
+
+    struct Brain(MemTransport);
+
+    impl Brain {
+        fn say(&mut self, kind: &str, data: Value) {
+            self.0.send_text(encode(kind, Some("s_1"), 0.0, 1, &data)).unwrap();
+        }
+        fn label(&mut self, label: &str) {
+            self.say(ev::LABEL_UPDATED, json!({"label": label}));
+        }
+        fn task(&mut self, id: u32, state: &str) {
+            self.say(ev::TASK_UPDATED, json!({"task_id": id, "state": state, "title": "t"}));
+        }
+        /// Everything the client sent since the last call: the kind of each
+        /// text message, `frame` for a frame, `closed` at the end.
+        fn got(&mut self) -> Vec<String> {
+            let mut got = Vec::new();
+            loop {
+                match self.0.recv(Duration::ZERO).unwrap() {
+                    Some(Incoming::Text(t)) => {
+                        let v: Value = serde_json::from_str(&t).unwrap();
+                        got.push(v["type"].as_str().unwrap().to_string());
+                    }
+                    Some(Incoming::Binary(_)) => got.push("frame".into()),
+                    Some(Incoming::Closed) => {
+                        got.push("closed".into());
+                        return got;
+                    }
+                    None => return got,
+                }
+            }
+        }
+    }
+
+    /// A consent file that holds `accepted`; None: there is no file.
+    fn consent_file(name: &str, accepted: Option<&[&str]>) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("freefall-driver-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(crate::consent::FILE);
+        if let Some(names) = accepted {
+            std::fs::write(&path, json!({"accepted": names}).to_string()).unwrap();
+        }
+        path
+    }
+
+    /// Hooks whose consent dialog would hang the session: it is never opened.
+    fn hooks(path: PathBuf, user_events: UserMonitor) -> Hooks {
+        Hooks {
+            consent: Gate::new(Some(path), false, Box::new(|_| panic!("the driver asked a person"))),
+            brain_url: "ws://127.0.0.1:8765/v1/session".into(),
+            base_url: Box::new(|_| None),
+            sharing: "Sharing the test screen".into(),
+            user_events,
+        }
+    }
+
+    fn quiet() -> UserMonitor {
+        Box::new(Vec::new)
+    }
+
+    type Opened = Result<(Driver<MemTransport>, Vec<Event>), OpenError>;
+
+    fn open_with(
+        path: PathBuf,
+        cfg: ClientConfig,
+        user_events: UserMonitor,
+        provider: &str,
+    ) -> (Opened, Brain, FakeHandles) {
+        let (client_end, brain_end) = mem_pair();
+        let mut brain = Brain(brain_end);
+        brain.say(
+            ev::SESSION_CREATED,
+            json!({"session": "s_1", "brain": "test", "provider": provider, "decider": "local", "stt": "off"}),
+        );
+        let (backends, h) = fakes::backends(cfg.scope.binding());
+        let opened = Driver::open(cfg, client_end, backends, hooks(path, user_events));
+        (opened, brain, h)
+    }
+
+    /// An open session that needs no more consent.
+    fn open_cfg(cfg: ClientConfig, user_events: UserMonitor) -> (Driver<MemTransport>, Brain, FakeHandles) {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let name = format!("ok{}", N.fetch_add(1, Ordering::SeqCst));
+        let path = consent_file(&name, Some(&[]));
+        let (opened, mut brain, h) = open_with(path, cfg, user_events, "fake:demo");
+        let (driver, _) = opened.expect("open");
+        assert_eq!(brain.got(), [ev::SESSION_CREATE]);
+        (driver, brain, h)
+    }
+
+    fn open() -> (Driver<MemTransport>, Brain, FakeHandles) {
+        open_cfg(ClientConfig::new("test"), quiet())
+    }
+
+    fn background() -> ClientConfig {
+        let mut cfg = ClientConfig::new("test");
+        cfg.mode = Mode::Background;
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: APP,
+            name: "Fixture".into(),
+        };
+        cfg
+    }
+
+    /// Step until the brain has nothing more to say.
+    fn steps(d: &mut Driver<MemTransport>) -> Vec<Event> {
+        (0..12).flat_map(|_| d.step(NOW).unwrap_or_default()).collect()
+    }
+
+    fn ask(d: &mut Driver<MemTransport>, text: &str) -> Vec<Event> {
+        d.send(Command::Ask(text.into())).unwrap()
+    }
+
+    fn count(got: &[String], what: &str) -> usize {
+        got.iter().filter(|k| *k == what).count()
+    }
+
+    #[test]
+    fn a_missing_yes_closes_the_session_with_nothing_sent_and_nobody_asked() {
+        for (accepted, first_time) in [(None, true), (Some(&["OpenAI"][..]), false)] {
+            let path = consent_file(&format!("missing-{first_time}"), accepted);
+            let (opened, mut brain, h) = open_with(path, ClientConfig::new("test"), quiet(), "anthropic:claude");
+            let Err(OpenError::NeedsConsent(request)) = opened else {
+                panic!("opened without a yes");
+            };
+            assert_eq!(request.recipients, ["Anthropic"]);
+            assert_eq!(request.new, ["Anthropic"]);
+            assert_eq!(request.first_time, first_time);
+            assert_eq!(brain.got(), [ev::SESSION_CREATE, "closed"]);
+            assert_eq!(*h.grabs.borrow(), 0);
+        }
+        // Everything local still needs the first yes; an unreadable file is none.
+        let path = consent_file("local", None);
+        std::fs::write(&path, "{not json").unwrap();
+        let (opened, _, _) = open_with(path, ClientConfig::new("test"), quiet(), "fake:demo");
+        assert!(matches!(opened, Err(OpenError::NeedsConsent(r)) if r.first_time && r.recipients.is_empty()));
+    }
+
+    #[test]
+    fn opening_says_who_receives_what_before_any_frame() {
+        let path = consent_file("order", Some(&["Anthropic"]));
+        let (opened, mut brain, h) = open_with(path, ClientConfig::new("test"), quiet(), "anthropic:claude");
+        let (_driver, events) = opened.unwrap();
+        assert!(
+            matches!(&events[0], Event::Log(l) if l.starts_with(NOT_VERIFIED)),
+            "{events:?}"
+        );
+        assert!(events.contains(&Event::Recipients(vec!["Anthropic".into()])));
+        assert!(events.contains(&Event::Sharing("Sharing the test screen".into())));
+        assert_eq!(brain.got(), [ev::SESSION_CREATE], "no frame, no text");
+        assert_eq!(*h.grabs.borrow(), 0);
+    }
+
+    #[test]
+    fn a_brain_that_does_not_prove_the_token_gets_nothing() {
+        let mut cfg = ClientConfig::new("test");
+        cfg.owner_token = Some("k".repeat(64));
+        let path = consent_file("unproven", Some(&[]));
+        let (opened, mut brain, h) = open_with(path, cfg, quiet(), "fake:demo");
+        assert!(matches!(opened, Err(OpenError::Failed(e)) if e == crate::session::NOT_OURS));
+        assert_eq!(brain.got(), [ev::SESSION_CREATE, "closed"]);
+        assert_eq!(*h.grabs.borrow(), 0);
+    }
+
+    #[test]
+    fn two_requests_in_one_session_each_with_a_frame_of_its_own() {
+        let (mut d, mut brain, h) = open();
+        for n in 1..=2 {
+            ask(&mut d, "hello");
+            let got = brain.got();
+            assert_eq!(got[0], "frame", "the frame goes out before the request");
+            assert_eq!(got.last().unwrap(), ev::INPUT_TEXT_APPEND);
+            assert_eq!(*h.grabs.borrow(), n);
+            assert_eq!(
+                d.send(Command::Ask("more".into())),
+                Err("a request is still running".into())
+            );
+            brain.task(n, "active");
+            brain.label("Thinking");
+            brain.say(ev::SAY, json!({"text": "hi"}));
+            // A task the model opened and closed on the way is not the end.
+            brain.task(90 + n, "done");
+            let events = steps(&mut d);
+            assert!(events.contains(&Event::Said("hi".into())), "{events:?}");
+            assert!(!events.contains(&Event::Idle), "{events:?}");
+            assert_eq!(*h.idles.borrow(), n - 1);
+            brain.task(n, "done");
+            brain.label("Listening");
+            let events = steps(&mut d);
+            assert_eq!(events.last(), Some(&Event::Idle), "{events:?}");
+            assert_eq!(*h.idles.borrow(), n, "capture let go once per request");
+            assert!(brain.got().is_empty(), "no request, no frame");
+        }
+    }
+
+    #[test]
+    fn a_resting_label_older_than_the_request_does_not_end_it() {
+        let (mut d, mut brain, _h) = open();
+        brain.label("Listening"); // sent right after session.created
+        ask(&mut d, "hello");
+        assert!(!steps(&mut d).contains(&Event::Idle));
+        brain.task(1, "active");
+        assert!(!steps(&mut d).contains(&Event::Idle));
+        brain.label("Working");
+        brain.task(1, "done");
+        assert!(!steps(&mut d).contains(&Event::Idle));
+        brain.label("Listening");
+        assert!(steps(&mut d).contains(&Event::Idle));
+    }
+
+    #[test]
+    fn a_task_that_ends_without_a_label_after_it_ends_the_request_too() {
+        // Cancelled before it began: the label comes first.
+        let (mut d, mut brain, _h) = open();
+        ask(&mut d, "hello");
+        brain.label("Listening");
+        brain.task(1, "stopped");
+        assert!(steps(&mut d).contains(&Event::Idle));
+        // An instant command that fails early: no label at all.
+        ask(&mut d, "scroll down");
+        brain.say(ev::ERROR, json!({"code": "instant", "message": "no frame"}));
+        assert!(!steps(&mut d).contains(&Event::Idle));
+        brain.task(2, "stopped");
+        assert!(steps(&mut d).contains(&Event::Idle));
+        // An older task reported again (a new note) is not this request's end.
+        ask(&mut d, "hello");
+        brain.task(1, "stopped");
+        assert!(!steps(&mut d).contains(&Event::Idle));
+        brain.task(3, "active");
+        brain.label("Thinking");
+        brain.task(3, "done");
+        assert!(!steps(&mut d).contains(&Event::Idle));
+        brain.label("Listening");
+        assert!(steps(&mut d).contains(&Event::Idle));
+    }
+
+    #[test]
+    fn a_request_the_brain_does_not_take_ends_at_once() {
+        for code in REFUSED_REQUEST {
+            let (mut d, mut brain, _h) = open();
+            ask(&mut d, "hello");
+            brain.say(ev::ERROR, json!({"code": code, "message": "type \"hunter2\" m"}));
+            let events = steps(&mut d);
+            let refused = events.iter().find_map(|e| match e {
+                Event::Refused { code, message } => Some((code.as_str(), message.as_str())),
+                _ => None,
+            });
+            assert_eq!(refused, Some((code, "type [typed 7 chars] m")), "{events:?}");
+            assert_eq!(events.last(), Some(&Event::Idle));
+        }
+        // `bad_event`: the end only while no task has started.
+        let (mut d, mut brain, _h) = open();
+        ask(&mut d, "hello");
+        brain.task(1, "active");
+        let busy = json!({"code": "bad_event", "message": "busy"});
+        brain.say(ev::ERROR, busy.clone());
+        let events = steps(&mut d);
+        assert!(events.iter().any(|e| matches!(e, Event::BrainError { .. })) && !events.contains(&Event::Idle));
+        let (mut d, mut brain, _h) = open();
+        ask(&mut d, "hello");
+        brain.say(ev::ERROR, busy);
+        assert_eq!(steps(&mut d).last(), Some(&Event::Idle));
+    }
+
+    #[test]
+    fn frames_go_out_only_while_a_request_runs() {
+        let (mut d, mut brain, _h) = open();
+        d.frame_every = Duration::ZERO;
+        steps(&mut d);
+        assert_eq!(brain.got().len(), 0, "idle: no frame");
+        ask(&mut d, "hello");
+        assert_eq!(count(&brain.got(), "frame"), 1);
+        d.step(NOW).unwrap();
+        d.step(NOW).unwrap();
+        assert_eq!(count(&brain.got(), "frame"), 2, "one a turn when they are due");
+        // Not due yet: none.
+        d.frame_every = Duration::from_secs(600);
+        d.step(NOW).unwrap();
+        assert_eq!(count(&brain.got(), "frame"), 0);
+        brain.task(1, "done");
+        brain.label("Listening");
+        d.frame_every = Duration::ZERO;
+        steps(&mut d);
+        brain.got();
+        steps(&mut d);
+        assert_eq!(brain.got().len(), 0, "idle again");
+    }
+
+    #[test]
+    fn a_stopped_session_takes_no_request_and_sends_nothing() {
+        let (mut d, mut brain, h) = open();
+        let flag = d.stop_flag();
+        std::thread::spawn(move || flag.store(true, Ordering::SeqCst))
+            .join()
+            .unwrap();
+        // Set while idle and seen first by the request itself.
+        assert_eq!(ask(&mut d, "hello").last(), Some(&Event::Stopped));
+        assert_eq!(brain.got(), [ev::INPUT_NACK], "told, but no frame and no text");
+        assert_eq!(*h.grabs.borrow(), 0);
+        for _ in 0..3 {
+            let events = steps(&mut d);
+            assert!(events.is_empty(), "said once: {events:?}");
+            assert_eq!(
+                d.send(Command::Ask("again".into())),
+                Err("session stopped: open a new one".into())
+            );
+        }
+        assert!(brain.got().is_empty());
+        assert_eq!(d.send(Command::Close).unwrap().last(), Some(&Event::Closed(Ok(()))));
+        assert_eq!(brain.got(), ["closed"]);
+        assert!(d.step(NOW).is_err());
+        assert_eq!(d.send(Command::Ask("x".into())), Err("session closed".into()));
+        assert_eq!(d.send(Command::Close), Ok(Vec::new()), "closing twice is fine");
+    }
+
+    #[test]
+    fn the_stop_flag_lands_between_two_commands_of_a_batch() {
+        // The monitor is polled before every command: here it stands in for
+        // the UI thread that sets the flag while the first command runs.
+        let flag: Rc<RefCell<Option<Arc<AtomicBool>>>> = Rc::default();
+        let polls = Rc::new(RefCell::new(0));
+        let (f, p) = (flag.clone(), polls.clone());
+        let monitor = Box::new(move || {
+            *p.borrow_mut() += 1;
+            // Request: 1. Turn: 2. Before the first command: 3, then set.
+            if *p.borrow() == 3
+                && let Some(flag) = &*f.borrow()
+            {
+                flag.store(true, Ordering::SeqCst);
+            }
+            Vec::new()
+        });
+        let (mut d, mut brain, h) = open_cfg(background(), monitor);
+        *flag.borrow_mut() = Some(d.stop_flag());
+        ask(&mut d, "click twice");
+        brain.got();
+        let cmd = |id: &str| json!({"cmd_id": id, "line": "click 10 10", "frame_seq": 1, "mode": "background"});
+        brain.say(ev::COMMANDS, json!({"cmds": [cmd("c1"), cmd("c2")]}));
+        let events = steps(&mut d);
+        let results: Vec<(&str, bool)> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Result(r) => Some((r.cmd_id.as_str(), r.ok)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results, [("c1", true), ("c2", false)], "{events:?}");
+        assert!(events.contains(&Event::Stopped));
+        assert_eq!(count(&brain.got(), ev::INPUT_NACK), 1);
+        // One click went out: a move, a press and a release.
+        let downs = h
+            .posted
+            .borrow()
+            .iter()
+            .filter(|(_, e)| format!("{e:?}").contains("MouseDown"))
+            .count();
+        assert_eq!(downs, 1);
+    }
+
+    #[test]
+    fn escape_twice_stops_the_session_and_lets_go_of_what_is_held() {
+        let esc = |t| UserEvent {
+            kind: UserEventKind::KeyDown { escape: true },
+            tag: 0,
+            t,
+        };
+        let queue = Rc::new(RefCell::new(Vec::new()));
+        let q = queue.clone();
+        let mut cfg = background();
+        cfg.mode = Mode::Drive;
+        cfg.drive_consent = true;
+        let (mut d, mut brain, h) = open_cfg(cfg, Box::new(move || std::mem::take(&mut *q.borrow_mut())));
+        ask(&mut d, "hold it");
+        let hold = json!({"cmd_id": "c1", "line": "hold shift", "frame_seq": 1, "mode": "drive"});
+        brain.say(ev::COMMANDS, json!({"cmds": [hold]}));
+        steps(&mut d);
+        assert_eq!(h.held.borrow().names(), ["shift"]);
+        queue.borrow_mut().extend([esc(1.0), esc(1.2)]);
+        let events = steps(&mut d);
+        assert!(events.contains(&Event::Released(vec!["shift".into()])), "{events:?}");
+        assert_eq!(events.iter().filter(|e| **e == Event::Stopped).count(), 1);
+        assert!(h.held.borrow().names().is_empty());
+        assert!(d.send(Command::Ask("again".into())).is_err());
+    }
+
+    #[test]
+    fn a_target_that_exited_stops_the_session() {
+        let (mut d, mut brain, h) = open_cfg(background(), quiet());
+        d.frame_every = Duration::ZERO;
+        ask(&mut d, "hello");
+        brain.got();
+        h.alive.borrow_mut().clear();
+        let events = steps(&mut d);
+        assert!(events.contains(&Event::Stopped), "{events:?}");
+        let got = brain.got();
+        assert_eq!(count(&got, "frame"), 0, "{got:?}");
+        assert_eq!(count(&got, ev::INPUT_NACK), 1, "the brain stops the task");
+    }
+
+    #[test]
+    fn a_brain_that_goes_away_closes_the_session_once() {
+        let (mut d, brain, _h) = open();
+        drop(brain);
+        let events = d.step(NOW).unwrap();
+        assert!(matches!(events.last(), Some(Event::Closed(Err(_)))), "{events:?}");
+        assert!(d.step(NOW).is_err());
+    }
+
+    #[test]
+    fn nothing_piles_up_in_a_long_session() {
+        let (mut d, mut brain, _h) = open();
+        for _ in 0..50 {
+            brain.say(ev::SAY, json!({"text": "again"}));
+            brain.label("Working");
+            d.step(NOW).unwrap();
+            d.step(NOW).unwrap();
+        }
+        let c = d.client.as_ref().unwrap();
+        assert!(c.said.is_empty() && c.labels.is_empty() && c.results.is_empty() && c.log.is_empty());
+        assert!(
+            d.send(Command::Ask("  ".into())).is_err(),
+            "an empty request is not sent"
+        );
+    }
+}

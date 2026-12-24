@@ -374,3 +374,28 @@ Linux client in the same way.
 `point X Y` lines, 40 `point #N` and 60 ink lines), kept in the repo. Once, not
 kept: 1.1 million generated lines, of which the brain accepted 105,737; the
 client read every one to the same place and label.
+
+---
+
+## Phase 1, PR 3: session driver (24 December 2026)
+
+Branch `windows/p1-03-session-driver`, on top of PR 2. Shared core code; the
+headless clients behave as before.
+
+- `clients/core/src/driver.rs`: one session, many requests, events as they
+  happen. It never asks a person: a missing yes closes the connection with
+  nothing sent and says what to ask. Stopped is final.
+- `Client::stop` and a stop flag any thread can set, read before every command.
+- `Capture::idle`: capture is let go between requests (the Windows backend
+  follows in PR 5).
+- `consent::Gate::pending` reads the stored answers without asking.
+
+Two differences from the brief. Its rule for the end of a request (a resting
+label after a task update) would have waited for ever in two cases: a task
+cancelled before it begins, where the label comes first, and an instant
+command that fails early, where no label comes, because the brain sends one
+only when it changes. Both are covered. The confirmation
+events are left to PR 4, which fills them.
+
+**Checks:** 14 driver tests with fakes, tests of repeated and instant requests
+against the real brain, and one that idles 45 s (ignored by default, run once: passed).
