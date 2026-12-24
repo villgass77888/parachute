@@ -4,12 +4,13 @@
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{AxAction, Input};
+use freefall_client_core::confirm::{self, End};
 use freefall_client_core::fakes::{self, FakeHandles};
 use freefall_client_core::media;
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{self, AxNode, CaptureScope, TargetBinding};
 use freefall_client_core::protocol::*;
-use freefall_client_core::safety::{ConfirmPolicy, Decision, UserEvent, UserEventKind};
+use freefall_client_core::safety::{self, ConfirmPolicy, Decision, UserEvent, UserEventKind};
 use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
 use freefall_client_core::{Client, ClientConfig};
 use serde_json::{Value, json};
@@ -1410,4 +1411,217 @@ fn malformed_show_lines_are_refused() {
         assert!(res["error"].as_str().unwrap().starts_with("bad_command: "), "{res}");
     }
     assert!(h.posted.borrow().is_empty());
+}
+
+// ---- confirmations (ConfirmPolicy::Ask) ----
+
+/// A session that asks its user, with the shortest wait there is (1 s).
+fn asking(mode: Mode) -> (Client<MemTransport>, Brain, FakeHandles) {
+    session_with(mode, false, |cfg| {
+        cfg.confirm = ConfirmPolicy::Ask;
+        cfg.confirm_wait = Duration::ZERO;
+        cfg.drive_consent = mode == Mode::Drive;
+    })
+}
+
+fn question(brain: &mut Brain, c: &mut Client<MemTransport>, id: &str) {
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": id, "cmd_id": "c1", "summary": "type \"hunter2\"", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+}
+
+fn escape(tag: i64, t: f64) -> UserEvent {
+    UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag,
+        t,
+    }
+}
+
+fn no(id: &str) -> Value {
+    json!({"confirm_id": id, "approved": false})
+}
+
+/// The question `id` closed once with `end`, as a no.
+fn closed(c: &mut Client<MemTransport>, id: &str, end: End) {
+    let closed: Vec<_> = std::mem::take(&mut c.confirms)
+        .into_iter()
+        .filter(|e| matches!(e, confirm::Event::Closed { .. }))
+        .collect();
+    let want = confirm::Event::Closed {
+        id: id.into(),
+        approved: false,
+        end,
+    };
+    assert_eq!(closed, [want]);
+}
+
+#[test]
+fn a_question_waits_for_the_user_and_a_yes_after_the_settle_time_counts() {
+    let (mut c, mut brain, _h) = asking(Mode::DryRun);
+    question(&mut brain, &mut c, "k1");
+    assert!(brain.idle(), "nothing is answered for the user");
+    let asked = confirm::Event::Asked {
+        id: "k1".into(),
+        summary: "type \"hunter2\"".into(),
+        wait: Duration::from_secs(1),
+    };
+    assert_eq!(std::mem::take(&mut c.confirms), [asked]);
+    // Too soon, and another question's id: ignored, and still open.
+    c.answer_confirm("k1", true).unwrap();
+    std::thread::sleep(confirm::SETTLE);
+    c.answer_confirm("k0", true).unwrap();
+    c.answer_confirm("k0", false).unwrap();
+    assert!(brain.idle());
+    c.answer_confirm("k1", true).unwrap();
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k1", "approved": true})
+    );
+    // Closed: a second answer does nothing.
+    c.answer_confirm("k1", false).unwrap();
+    c.answer_confirm("k1", true).unwrap();
+    assert!(brain.idle());
+    assert_eq!(c.confirms.len(), 1);
+    assert!(!c.log.join("\n").contains("hunter2"), "{:?}", c.log);
+}
+
+#[test]
+fn a_yes_too_soon_and_then_silence_is_a_no() {
+    let (mut c, mut brain, _h) = asking(Mode::DryRun);
+    question(&mut brain, &mut c, "k1");
+    c.answer_confirm("k1", true).unwrap();
+    // `pump` comes back when the question ends, with the no already sent.
+    let before = Instant::now();
+    c.pump(Duration::from_secs(20)).unwrap();
+    assert!(before.elapsed() < Duration::from_secs(5));
+    assert_eq!(brain.expect("confirm.reply"), no("k1"));
+    closed(&mut c, "k1", End::TimedOut);
+}
+
+#[test]
+fn a_yes_after_the_time_is_up_is_a_no_even_before_the_next_pump() {
+    let (mut c, mut brain, _h) = asking(Mode::DryRun);
+    question(&mut brain, &mut c, "k1");
+    std::thread::sleep(Duration::from_millis(1050));
+    c.answer_confirm("k1", true).unwrap();
+    assert_eq!(brain.expect("confirm.reply"), no("k1"));
+    closed(&mut c, "k1", End::TimedOut);
+}
+
+#[test]
+fn a_no_counts_at_once() {
+    let (mut c, mut brain, _h) = asking(Mode::DryRun);
+    question(&mut brain, &mut c, "k1");
+    c.answer_confirm("k1", false).unwrap();
+    assert_eq!(brain.expect("confirm.reply"), no("k1"));
+    closed(&mut c, "k1", End::Answered);
+}
+
+#[test]
+fn a_held_question_outlives_its_countdown() {
+    let (mut c, mut brain, _h) = asking(Mode::DryRun);
+    question(&mut brain, &mut c, "k1");
+    c.hold_confirm(true).unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    c.pump(Duration::ZERO).unwrap();
+    assert!(brain.idle());
+    c.hold_confirm(false).unwrap();
+    c.answer_confirm("k1", true).unwrap();
+    assert_eq!(brain.expect("confirm.reply")["approved"], json!(true));
+    // Holding a question that is over does not bring it back.
+    question(&mut brain, &mut c, "k2");
+    std::thread::sleep(Duration::from_millis(1050));
+    c.hold_confirm(true).unwrap();
+    assert_eq!(brain.expect("confirm.reply"), no("k2"));
+}
+
+#[test]
+fn a_stop_the_end_of_a_task_and_a_new_question_are_a_no() {
+    let (mut c, mut brain, _h) = asking(Mode::DryRun);
+    question(&mut brain, &mut c, "k1");
+    question(&mut brain, &mut c, "k2");
+    assert_eq!(brain.expect("confirm.reply"), no("k1"), "the older one closes first");
+    closed(&mut c, "k1", End::Replaced);
+    for label in ["Paused", "Listening"] {
+        question(&mut brain, &mut c, label);
+        c.confirms.clear();
+        while !brain.idle() {}
+        brain.say("computer.label.updated", json!({"label": label}));
+        c.pump(T).unwrap();
+        assert_eq!(brain.expect("confirm.reply"), no(label));
+        closed(&mut c, label, End::TaskEnded);
+    }
+    question(&mut brain, &mut c, "k5");
+    c.stop().unwrap();
+    brain.expect("computer.input.nack");
+    assert_eq!(brain.expect("confirm.reply"), no("k5"));
+    closed(&mut c, "k5", End::Stopped);
+    // Stopped: the next one is a no without asking.
+    question(&mut brain, &mut c, "k6");
+    assert_eq!(brain.expect("confirm.reply"), no("k6"));
+    assert!(c.confirms.is_empty());
+}
+
+#[test]
+fn a_stop_button_pressed_before_the_yes_wins() {
+    let (mut c, mut brain, _h) = asking(Mode::DryRun);
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    c.set_stop_flag(flag.clone());
+    question(&mut brain, &mut c, "k1");
+    std::thread::sleep(confirm::SETTLE);
+    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    c.answer_confirm("k1", true).unwrap();
+    brain.expect("computer.input.nack");
+    assert_eq!(brain.expect("confirm.reply"), no("k1"));
+    closed(&mut c, "k1", End::Stopped);
+}
+
+#[test]
+fn a_dropped_client_answers_no() {
+    let (mut c, mut brain, _h) = asking(Mode::DryRun);
+    question(&mut brain, &mut c, "k1");
+    drop(c);
+    assert_eq!(brain.expect("confirm.reply"), no("k1"));
+}
+
+#[test]
+fn one_escape_is_a_no_and_still_counts_toward_two() {
+    for mode in [Mode::DryRun, Mode::Drive] {
+        let (mut c, mut brain, _h) = asking(mode);
+        question(&mut brain, &mut c, "k1");
+        // The agent's own Esc is not the user's.
+        c.on_user_event(escape(safety::EVENT_TAG, 1.0)).unwrap();
+        assert!(brain.idle());
+        assert_eq!(c.on_user_event(escape(0, 1.0)).unwrap(), Decision::Ignore);
+        assert_eq!(brain.expect("confirm.reply"), no("k1"));
+        closed(&mut c, "k1", End::Escape);
+        assert!(!c.stopped());
+        assert_eq!(c.on_user_event(escape(0, 1.4)).unwrap(), Decision::KillAll);
+        assert!(c.stopped());
+    }
+}
+
+#[test]
+fn fewer_confirmations_are_asked_only_of_a_brain_this_launch_started() {
+    for (confirmations, token, want) in [
+        (true, false, None),
+        (true, true, None),
+        (false, false, None),
+        (false, true, Some(false)),
+    ] {
+        let (client_end, brain_end) = mem_pair();
+        let mut brain = Brain(brain_end);
+        let mut cfg = ClientConfig::new("freefall-test/0.1");
+        assert!(cfg.confirmations, "on by default");
+        cfg.confirmations = confirmations;
+        cfg.owner_token = token.then(|| "k".repeat(64));
+        brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+        let mut c = Client::new(cfg, client_end, fakes::backends(None).0);
+        let _ = c.start(Duration::from_secs(1)); // no owner proof: refused, after session.create
+        let create = brain.expect("session.create");
+        assert_eq!(create.get("confirmations").and_then(Value::as_bool), want);
+    }
 }

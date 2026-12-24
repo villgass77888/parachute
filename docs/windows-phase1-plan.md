@@ -317,7 +317,7 @@ silently drops the Windows branches in core and the `platform` field.
    .venv\Scripts\python.exe scripts\ci\gate.py leaks
    .venv\Scripts\python.exe scripts\ci\gate.py conflicts
    ```
-   Baseline to hold: 405 Rust tests pass (since PR 3), clippy clean.
+   Baseline to hold: 420 Rust tests pass (since PR 4), clippy clean.
    - **Linux view** (needs yes C once: `rustup target add
      x86_64-unknown-linux-gnu --toolchain 1.98.1`). For every PR that
      touches `clients/core`, `clients/protocol`, `clients/linux` or the new
@@ -556,6 +556,8 @@ accepted; a session left idle for 45 s, stepping, still takes a request
 (slow; gate it).
 
 ### PR 4: confirmation seam and the `confirmations` field
+
+**Built**, in review. Results in the progress log.
 
 **Goal.** Today `confirm.request` is answered at once from a fixed policy.
 The app must show it and answer later, and silence must mean no.

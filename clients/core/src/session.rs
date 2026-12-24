@@ -14,13 +14,14 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
+use crate::confirm::{self, End};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::owner;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
-use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
+use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent, UserEventKind};
 use crate::transport::{Incoming, Transport};
 use crate::typed::without_typed_text;
 
@@ -32,6 +33,11 @@ pub struct ClientConfig {
     pub scope: CaptureScope,
     pub drive_consent: bool,
     pub confirm: ConfirmPolicy,
+    /// With [`ConfirmPolicy::Ask`]: how long a question waits (1 to 10 s).
+    pub confirm_wait: Duration,
+    /// Off: ask the brain for fewer questions. Sent only to a brain this
+    /// launch started. Credentials, payments and the like still ask.
+    pub confirmations: bool,
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
@@ -52,6 +58,8 @@ impl ClientConfig {
             scope: CaptureScope::FullScreen { display: 1 },
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
+            confirm_wait: confirm::WAIT,
+            confirmations: true,
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
             hide_password_managers: true,
@@ -201,6 +209,8 @@ pub struct Client<T: Transport> {
     monitor: Option<UserMonitor>,
     /// Set by another thread to stop the session ([`Client::set_stop_flag`]).
     stop_flag: Option<Arc<AtomicBool>>,
+    /// The question the user has not answered yet.
+    confirm: Option<confirm::Pending>,
     /// The last pixel click this client posted, with the frame it was in:
     /// a password field under it has focus for the `type` after it.
     clicked: Option<((i64, i64), Mapping)>,
@@ -214,6 +224,8 @@ pub struct Client<T: Transport> {
     pub results: Vec<CommandResult>,
     /// Keys and buttons let go of on a stop, takeover, failed post or task end.
     pub released: Vec<String>,
+    /// Questions for the user, opened and closed, in order.
+    pub confirms: Vec<confirm::Event>,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
     refusals: Vec<InputRefusal>,
 }
@@ -241,6 +253,7 @@ impl<T: Transport> Client<T> {
             stopped: false,
             monitor: None,
             stop_flag: None,
+            confirm: None,
             clicked: None,
             secure_focus: false,
             log: Vec::new(),
@@ -248,6 +261,7 @@ impl<T: Transport> Client<T> {
             labels: Vec::new(),
             results: Vec::new(),
             released: Vec::new(),
+            confirms: Vec::new(),
             refusals: Vec::new(),
         }
     }
@@ -317,6 +331,7 @@ impl<T: Transport> Client<T> {
             target_app,
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            confirmations: (!self.cfg.confirmations && self.cfg.owner_token.is_some()).then_some(false),
             platform: self.cfg.platform.clone(),
             owner_nonce: None,
             owner_proof: None,
@@ -477,10 +492,18 @@ impl<T: Transport> Client<T> {
     }
 
     /// Receive and handle at most one message, and carry on after a `wait`
-    /// that is over. Returns early when a `wait` ends before `timeout`.
+    /// that is over. Returns early when a `wait` or an open question ends
+    /// before `timeout`; that question is a no by then.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
+        let event = self.pump_one(timeout)?;
+        self.expire_confirm()?;
+        Ok(event)
+    }
+
+    fn pump_one(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
-        let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
+        let ends = [self.wake, self.confirm.as_ref().map(|c| c.deadline())];
+        let timeout = ends.into_iter().flatten().fold(timeout, |w, t| w.min(left(t)));
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
@@ -503,6 +526,7 @@ impl<T: Transport> Client<T> {
                     self.queue.clear();
                     self.wake = None;
                     self.release_input();
+                    self.close_confirm(false, End::TaskEnded)?;
                 }
                 self.labels.push(l.label.clone());
             }
@@ -514,18 +538,19 @@ impl<T: Transport> Client<T> {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }
+            BrainEvent::ConfirmRequest(r) if self.cfg.confirm == ConfirmPolicy::Ask && !self.stopped => {
+                self.close_confirm(false, End::Replaced)?;
+                let pending = confirm::Pending::new(r, self.cfg.confirm_wait, Instant::now());
+                self.confirms.push(confirm::Event::Asked {
+                    id: pending.id.clone(),
+                    summary: pending.summary.clone(),
+                    wait: pending.wait(),
+                });
+                self.confirm = Some(pending);
+            }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
-                // The summary is the line asked about: a typed value prints as its length.
-                self.log
-                    .push(without_typed_text(&format!("confirm {:?}: {}", approved, r.summary)));
-                self.send(
-                    ev::CONFIRM_REPLY,
-                    &ConfirmReply {
-                        confirm_id: r.confirm_id.clone(),
-                        approved,
-                    },
-                )?;
+                self.reply_confirm(&r.confirm_id, &r.summary, approved)?;
             }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
@@ -553,6 +578,67 @@ impl<T: Transport> Client<T> {
             BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
         }
         Ok(())
+    }
+
+    fn reply_confirm(&mut self, id: &str, summary: &str, approved: bool) -> Result<(), String> {
+        // The summary is the line asked about: a typed value prints as its length.
+        self.log
+            .push(without_typed_text(&format!("confirm {approved:?}: {summary}")));
+        self.send(
+            ev::CONFIRM_REPLY,
+            &ConfirmReply {
+                confirm_id: id.to_string(),
+                approved,
+            },
+        )
+    }
+
+    /// The user's answer to the open question `id`. A no always counts. A yes
+    /// counts once the question had time to be read, and not after a stop the
+    /// user gave before it. Any other id is an old question: nothing happens.
+    pub fn answer_confirm(&mut self, id: &str, approve: bool) -> Result<(), String> {
+        if approve {
+            self.poll_user()?;
+        }
+        self.expire_confirm()?;
+        match &self.confirm {
+            Some(c) if c.id == id && (!approve || c.takes_a_yes(Instant::now())) => {
+                self.close_confirm(approve, End::Answered)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Pause the countdown of the open question while the pointer is over it.
+    pub fn hold_confirm(&mut self, on: bool) -> Result<(), String> {
+        self.expire_confirm()?;
+        if let Some(c) = &mut self.confirm {
+            c.hold(on, Instant::now());
+        }
+        Ok(())
+    }
+
+    fn expire_confirm(&mut self) -> Result<(), String> {
+        match &self.confirm {
+            Some(c) if Instant::now() >= c.deadline() => self.close_confirm(false, End::TimedOut),
+            _ => Ok(()),
+        }
+    }
+
+    /// Close the open question, if there is one, and tell the brain.
+    fn close_confirm(&mut self, approved: bool, end: End) -> Result<(), String> {
+        let Some(c) = self.confirm.take() else { return Ok(()) };
+        self.confirms.push(confirm::Event::Closed {
+            id: c.id.clone(),
+            approved,
+            end,
+        });
+        self.reply_confirm(&c.id, &c.summary, approved)
+    }
+
+    /// The session is ending: an open question is a no.
+    pub fn end_confirm(&mut self) {
+        let _ = self.close_confirm(false, End::SessionEnded);
     }
 
     /// Run queued commands up to a `wait` that is not over, and send their
@@ -917,12 +1003,21 @@ impl<T: Transport> Client<T> {
     /// flight or the agent holds a key or button, and not in background or
     /// guide mode (the user keeps working elsewhere there). Esc twice applies
     /// in every mode. Both let go of whatever the agent holds.
+    ///
+    /// One Esc also answers an open question with no; it still counts toward
+    /// Esc twice.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
+        let escape = e.kind == UserEventKind::KeyDown { escape: true } && e.tag != safety::EVENT_TAG;
         let scope = match d {
-            Decision::Ignore => return Ok(d),
+            Decision::Ignore => {
+                if escape {
+                    self.close_confirm(false, End::Escape)?;
+                }
+                return Ok(d);
+            }
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
                 self.stopped = true;
@@ -930,6 +1025,9 @@ impl<T: Transport> Client<T> {
             }
         };
         self.interrupt(scope)?;
+        if escape {
+            self.close_confirm(false, End::Escape)?;
+        }
         Ok(d)
     }
 
@@ -953,7 +1051,11 @@ impl<T: Transport> Client<T> {
             released,
         };
         self.send(ev::INPUT_NACK, &nack)?;
-        self.send_results()
+        self.send_results()?;
+        if self.stopped {
+            self.close_confirm(false, End::Stopped)?;
+        }
+        Ok(())
     }
 
     /// `client.state` with the pointer and held keys. `frontmost` is the
@@ -990,6 +1092,7 @@ impl<T: Transport> Client<T> {
 impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
         let _ = self.release_input();
+        self.end_confirm();
     }
 }
 

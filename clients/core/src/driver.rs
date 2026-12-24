@@ -8,11 +8,12 @@
 //!
 //! | State | Commands | `step` |
 //! |---|---|---|
-//! | idle | `Ask`, `Close` | reads the brain, sends no frame |
-//! | pending (a task runs) | `Close` | a frame every second |
+//! | idle | `Ask`, `AnswerConfirm`, `HoldConfirm`, `Close` | reads the brain, sends no frame |
+//! | pending (a task runs) | `AnswerConfirm`, `HoldConfirm`, `Close` | a frame every second |
 //! | stopped (Esc twice, the stop flag, the frame guard) | `Close` | reads the brain only |
 //! | closed | none | an error |
 //!
+//! An answer to a question that is over does nothing.
 //! Stopped is final, as in [`Client`]: the next request needs a new session.
 
 use std::collections::HashSet;
@@ -21,6 +22,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use crate::backend::Backends;
+use crate::confirm;
 use crate::consent::{Gate, Request};
 use crate::disclosure;
 use crate::protocol::{BrainEvent, CommandResult, SessionCreated};
@@ -40,6 +42,13 @@ const FRAME_EVERY: Duration = Duration::from_secs(1);
 pub enum Command {
     /// A request, as the user typed it.
     Ask(String),
+    /// The user's answer to an open [`Event::Confirm`].
+    AnswerConfirm {
+        id: String,
+        approve: bool,
+    },
+    /// The pointer is over the question: pause its countdown.
+    HoldConfirm(bool),
     Close,
 }
 
@@ -72,6 +81,8 @@ pub enum Event {
         code: String,
         message: String,
     },
+    /// The brain asks before it acts. No answer is a no.
+    Confirm(confirm::Event),
     /// Keys and buttons the agent held and let go of.
     Released(Vec<String>),
     /// The request is over: the next `Ask` may come.
@@ -203,9 +214,32 @@ impl<T: Transport> Driver<T> {
                     self.close(Err(e), &mut events);
                 }
             }
+            Command::AnswerConfirm { id, approve } => {
+                self.confirming(&mut events, |c| c.answer_confirm(&id, approve))?;
+            }
+            Command::HoldConfirm(on) => self.confirming(&mut events, |c| c.hold_confirm(on))?,
             Command::Close => {}
         }
         Ok(events)
+    }
+
+    fn confirming(
+        &mut self,
+        events: &mut Vec<Event>,
+        act: impl FnOnce(&mut Client<T>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let Some(client) = &mut self.client else {
+            return Err("session closed".into());
+        };
+        if self.state == State::Stopped {
+            return Err("session stopped: open a new one".into());
+        }
+        let done = act(client);
+        self.settle(events);
+        if let Err(e) = done {
+            self.close(Err(e), events);
+        }
+        Ok(())
     }
 
     fn may_ask(&self, text: &str) -> Result<(), String> {
@@ -375,6 +409,7 @@ impl<T: Transport> Driver<T> {
     fn close(&mut self, why: Result<(), String>, events: &mut Vec<Event>) {
         if let Some(client) = &mut self.client {
             client.release_input();
+            client.end_confirm();
         }
         self.drain(events);
         self.client = None;
@@ -387,6 +422,7 @@ impl<T: Transport> Driver<T> {
         let Some(c) = &mut self.client else { return };
         events.extend(std::mem::take(&mut c.results).into_iter().map(Event::Result));
         events.extend(std::mem::take(&mut c.said).into_iter().map(Event::Said));
+        events.extend(std::mem::take(&mut c.confirms).into_iter().map(Event::Confirm));
         events.extend(std::mem::take(&mut c.labels).into_iter().map(Event::Label));
         let released = std::mem::take(&mut c.released);
         if !released.is_empty() {
@@ -827,6 +863,64 @@ mod tests {
         let events = d.step(NOW).unwrap();
         assert!(matches!(events.last(), Some(Event::Closed(Err(_)))), "{events:?}");
         assert!(d.step(NOW).is_err());
+    }
+
+    #[test]
+    fn a_question_reaches_the_user_and_the_answer_reaches_the_brain() {
+        let mut cfg = ClientConfig::new("test");
+        cfg.confirm = crate::safety::ConfirmPolicy::Ask;
+        cfg.confirm_wait = Duration::from_secs(1);
+        let (mut d, mut brain, _h) = open_cfg(cfg, quiet());
+        ask(&mut d, "send it");
+        brain.got();
+        let question = |d: &mut Driver<MemTransport>, brain: &mut Brain, id: &str| {
+            let r = json!({"confirm_id": id, "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60});
+            brain.say(ev::CONFIRM_REQUEST, r);
+            let events = d.step(NOW).unwrap();
+            assert!(
+                matches!(&events[..], [Event::Confirm(confirm::Event::Asked { id: i, .. })] if i == id),
+                "{events:?}"
+            );
+        };
+        let end = |events: &[Event]| {
+            events.iter().find_map(|e| match e {
+                Event::Confirm(confirm::Event::Closed { approved, end, .. }) => Some((*approved, *end)),
+                _ => None,
+            })
+        };
+        let answer = |approve| Command::AnswerConfirm {
+            id: "k1".into(),
+            approve,
+        };
+        question(&mut d, &mut brain, "k1");
+        assert_eq!(end(&d.send(answer(true)).unwrap()), None, "too soon");
+        d.send(Command::HoldConfirm(true)).unwrap();
+        std::thread::sleep(confirm::SETTLE);
+        assert_eq!(
+            end(&d.send(answer(true)).unwrap()),
+            Some((true, confirm::End::Answered))
+        );
+        assert_eq!(d.send(answer(false)), Ok(Vec::new()), "it is over");
+        // Nobody answers: no, while the driver just steps.
+        question(&mut d, &mut brain, "k2");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut events = Vec::new();
+        while end(&events).is_none() {
+            assert!(Instant::now() < deadline, "still open: {events:?}");
+            events = d.step(Duration::from_secs(20)).unwrap();
+        }
+        assert_eq!(end(&events), Some((false, confirm::End::TimedOut)));
+        // Closing the session, and a stop, are a no too.
+        question(&mut d, &mut brain, "k3");
+        let events = d.send(Command::Close).unwrap();
+        assert_eq!(end(&events), Some((false, confirm::End::SessionEnded)));
+        assert_eq!(events.last(), Some(&Event::Closed(Ok(()))));
+        assert_eq!(count(&brain.got(), ev::CONFIRM_REPLY), 3);
+        assert!(d.send(answer(true)).is_err());
+        let (mut d, _brain, _h) = open();
+        d.stop_flag().store(true, Ordering::SeqCst);
+        steps(&mut d);
+        assert_eq!(d.send(answer(true)), Err("session stopped: open a new one".into()));
     }
 
     #[test]
