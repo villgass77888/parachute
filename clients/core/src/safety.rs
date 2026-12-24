@@ -126,11 +126,15 @@ impl InputArbiter {
     }
 }
 
-/// What a client without UI answers to `confirm.request`.
+/// How the client answers `confirm.request`. No switch says yes to everything
+/// for a user: `Approve` is for tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConfirmPolicy {
     #[default]
     Deny,
+    /// Hold the question for the user ([`crate::Client::answer_confirm`]).
+    /// Silence is a no.
+    Ask,
     Approve,
 }
 

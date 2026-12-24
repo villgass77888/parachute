@@ -399,3 +399,32 @@ events are left to PR 4, which fills them.
 
 **Checks:** 14 driver tests with fakes, tests of repeated and instant requests
 against the real brain, and one that idles 45 s (ignored by default, run once: passed).
+
+---
+
+## Phase 1, PR 4: confirmations wait for the user (24 December 2026)
+
+Branch `windows/p1-04-confirmations`, on top of PR 3. Shared core code; the
+headless clients still answer no at once.
+
+- `ConfirmPolicy::Ask` holds one question (`clients/core/src/confirm.rs`). It
+  waits 3 s by default (1 to 10), then it is a no. A yes counts only after
+  0.5 s; a no counts at once.
+- A stop, one Esc, the end of the task, a newer question, closing and dropping
+  the session are all a no. Each question is reported open once and closed once.
+- `hold_confirm` pauses the countdown while the pointer is over the question,
+  never past 55 s after it arrived.
+- The driver carries it: `Event::Confirm`, `Command::AnswerConfirm` and
+  `Command::HoldConfirm`.
+- `confirmations: false` goes out only to a brain this launch started.
+
+Beyond the brief: a stop given before the yes wins even if no step ran in
+between, a yes after the time is up is a no even before the next `pump`, and a
+brain that gives up sooner than the client's wait shortens it.
+
+**Checks:** 3 timing tests with a made-up clock, 10 session tests and 1 driver
+test with fakes, and one against the real brain: it asks before Return, and
+only a yes sends the key.
+
+The tests that let the brain act now take turns: it allows one acting agent
+per user, so two at once refuse each other.

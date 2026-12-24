@@ -190,6 +190,10 @@ pub struct SessionCreate {
     pub capabilities: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
+    /// `false` asks the brain for fewer questions; it listens only to the app
+    /// that started it. Absent: the brain's own setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmations: Option<bool>,
     /// macos, windows or linux; absent: the brain assumes its own OS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
@@ -402,6 +406,7 @@ pub struct ConfirmRequest {
     #[serde(default)]
     pub cmd_id: Option<String>,
     pub summary: String,
+    #[serde(default)]
     pub countdown_s: f64,
 }
 

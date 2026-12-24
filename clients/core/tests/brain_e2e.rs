@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use freefall_client_core::confirm;
 use freefall_client_core::consent::{self, Gate};
 use freefall_client_core::driver::{self, Driver, Event, Hooks};
 use freefall_client_core::fakes;
@@ -91,6 +92,14 @@ fn brain_with_token(token: Option<&str>) -> Option<FakeBrain> {
         child,
         url: format!("ws://127.0.0.1:{port}/v1/session"),
     })
+}
+
+/// One agent acts on a computer at a time (the brain's own lock): the tests
+/// that act take turns.
+static ACTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn my_turn_to_act() -> std::sync::MutexGuard<'static, ()> {
+    ACTING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn run_demo(c: &mut Client<WsTransport>) {
@@ -282,6 +291,7 @@ fn the_runner_stops_on_escape_twice_from_the_monitor() {
 
 #[test]
 fn private_background_demo_with_the_real_brain_stays_on_the_target() {
+    let _turn = my_turn_to_act();
     let Some(b) = brain() else { return };
     let (backends, h) = fakes::backends(Some(APP));
     h.tree.borrow_mut().push(AxNode {
@@ -400,6 +410,10 @@ fn a_brain_this_launch_did_not_start_is_named_unverified() {
 /// A driver on the real brain. The scripted model sends nothing anywhere, and
 /// the stored consent says so was accepted.
 fn open_driver(url: &str, name: &str) -> (Driver<WsTransport>, fakes::FakeHandles) {
+    open_driver_with(url, name, ClientConfig::new("freefall-test/0.1"))
+}
+
+fn open_driver_with(url: &str, name: &str, cfg: ClientConfig) -> (Driver<WsTransport>, fakes::FakeHandles) {
     let dir = std::env::temp_dir().join(format!("freefall-driver-e2e-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(consent::FILE);
@@ -411,9 +425,9 @@ fn open_driver(url: &str, name: &str) -> (Driver<WsTransport>, fakes::FakeHandle
         sharing: "Sharing the test screen".into(),
         user_events: Box::new(Vec::new),
     };
-    let (backends, h) = fakes::backends(None);
+    let (backends, h) = fakes::backends(cfg.scope.binding());
     let t = WsTransport::connect(url, Duration::from_secs(5)).unwrap();
-    let (d, events) = Driver::open(ClientConfig::new("freefall-test/0.1"), t, backends, hooks).unwrap();
+    let (d, events) = Driver::open(cfg, t, backends, hooks).unwrap();
     assert!(events.contains(&Event::Recipients(Vec::new())), "{events:?}");
     (d, h)
 }
@@ -480,4 +494,48 @@ fn an_idle_session_outlives_the_brains_keepalive() {
         assert!(!events.iter().any(|e| matches!(e, Event::Closed(_))), "{events:?}");
     }
     one_request(&mut d);
+}
+
+/// The real gate asks before Return in an app; the answer decides whether the
+/// key goes out.
+#[test]
+fn the_real_brain_asks_and_only_a_yes_presses_the_key() {
+    let _turn = my_turn_to_act();
+    let Some(b) = brain() else { return };
+    for (answer, name) in [(Some(true), "yes"), (Some(false), "no"), (None, "silence")] {
+        let mut cfg = ClientConfig::new("freefall-test/0.1");
+        cfg.mode = Mode::Background;
+        cfg.confirm = ConfirmPolicy::Ask;
+        cfg.confirm_wait = Duration::from_secs(1);
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: freefall_client_core::runner::FAKE_TARGET,
+            name: "FixtureApp".into(),
+        };
+        let (mut d, h) = open_driver_with(&b.url, name, cfg);
+        let mut events = d.send(driver::Command::Ask("press return".into())).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut asked = 0;
+        while events.last() != Some(&Event::Idle) {
+            assert!(Instant::now() < deadline, "{name} did not end: {events:?}");
+            let new = d.step(Duration::from_millis(100)).unwrap();
+            for e in &new {
+                if let Event::Confirm(confirm::Event::Asked { id, .. }) = e {
+                    asked += 1;
+                    if let Some(approve) = answer {
+                        std::thread::sleep(confirm::SETTLE);
+                        let id = id.clone();
+                        events.extend(d.send(driver::Command::AnswerConfirm { id, approve }).unwrap());
+                    }
+                }
+            }
+            events.extend(new);
+        }
+        assert_eq!(asked, 1, "{name}: {events:?}");
+        assert_eq!(
+            !h.posted.borrow().is_empty(),
+            answer == Some(true),
+            "{name}: {events:?}"
+        );
+    }
 }
