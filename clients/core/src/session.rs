@@ -591,6 +591,8 @@ impl<T: Transport> Client<T> {
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
         if !line.posts_input() {
+            // Said, waited or shown, never input: before the mode gate, so
+            // guide mode gets them too. Show lines are read, not drawn yet.
             return Ok(json!({ "via": "noop" }));
         }
         let target = self.binding();

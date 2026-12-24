@@ -1354,3 +1354,60 @@ fn dry_run_types_nothing_so_it_is_never_refused() {
     assert_eq!(r[0]["observed"]["via"], json!("dry-run"));
     assert!(h.posted.borrow().is_empty());
 }
+
+#[test]
+fn show_lines_are_acknowledged_in_every_mode_and_post_nothing() {
+    // The spec's lines for a client without the `draw` capability. A refused
+    // `point` stops the brain's whole task.
+    let lines = [
+        "point 40, 18: 'Here'",
+        "point #1 \"Search\"",
+        "circle 100 80 24",
+        "arrow 10 20 30 40",
+        "highlight 10 20 300 40",
+        "clear",
+    ];
+    for mode in [Mode::DryRun, Mode::Background, Mode::Drive, Mode::Guide] {
+        let (mut c, mut brain, h) = session_with(mode, true, |cfg| cfg.drive_consent = mode == Mode::Drive);
+        let cmds: Vec<Value> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, line)| json!({"cmd_id": format!("c{i}"), "line": line, "mode": mode}))
+            .collect();
+        for (res, line) in command(&mut brain, &mut c, json!(cmds)).iter().zip(lines) {
+            assert_eq!(res["ok"], json!(true), "{mode:?} {line}: {res}");
+            assert_eq!(res["observed"], json!({"via": "noop"}), "{mode:?} {line}");
+        }
+        assert!(h.posted.borrow().is_empty(), "{mode:?}: a show line never posts input");
+        assert!(h.acted.borrow().is_empty(), "{mode:?}: nor acts through accessibility");
+
+        // Esc twice stops these like any other line.
+        for at in [1.0, 1.1] {
+            c.on_user_event(esc(at)).unwrap();
+        }
+        assert!(c.stopped());
+        while !brain.idle() {}
+        for res in command(&mut brain, &mut c, json!(cmds)) {
+            assert_eq!(res["error"], json!("bad_command: stopped by the user"), "{mode:?}");
+        }
+    }
+}
+
+#[test]
+fn malformed_show_lines_are_refused() {
+    let (mut c, mut brain, h) = session(Mode::Guide, true);
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "point 5"},
+            {"cmd_id": "c2", "line": "circle 1 2"},
+            {"cmd_id": "c3", "line": "box 1 2 3 4"},
+        ]),
+    );
+    for res in &r {
+        assert_eq!(res["ok"], json!(false), "{res}");
+        assert!(res["error"].as_str().unwrap().starts_with("bad_command: "), "{res}");
+    }
+    assert!(h.posted.borrow().is_empty());
+}
