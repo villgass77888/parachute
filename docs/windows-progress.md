@@ -1,0 +1,310 @@
+# Freefall on Windows: progress log
+
+One entry per work block: what was done, what was measured, what is next.
+The plan this log tracks is `HANDOFF.md` (goal and phases) and
+`docs/windows-phase1-plan.md` (the Phase 1 pull requests, one brief each).
+
+Rules for whoever writes here:
+
+- Record only what was measured, with the command, the count of runs and the
+  tool versions. Anything not measured is listed as "not measured" with the reason.
+- No machine paths with a user name and no email addresses. Write
+  `%USERPROFILE%`. The repo's leak scan (`scripts/ci/gate.py leaks`) fails
+  on both in tracked files, but it skips `docs\`, so nothing checks this
+  file: keep it clean by hand. If the fork is public, so is this log.
+
+---
+
+## Phase 0: baseline (23 and 24 December 2026)
+
+Checkout: upstream `walidboulanouar/freefall` at `9c4912d` (main, one commit
+past v0.3.0), cloned to `C:\ff`. Branch `windows/phase-0-baseline`. Nothing in
+the tree was changed except the files this phase adds: `HANDOFF.md`,
+`CLAUDE.md`, `docs/windows-progress.md`, `docs/windows-phase1-plan.md`.
+
+### Machine
+
+| | |
+|---|---|
+| OS | Windows 11 Pro, build 26300 (an Insider build) |
+| CPU, RAM | Intel Core i7-11700F (8 cores, 16 threads), 32 GB |
+| Displays | Two, 1920x1080 each, side by side (display 2 to the right of the primary) |
+| Shell | Windows PowerShell 5.1 (PowerShell 7 is not installed), not elevated |
+
+### Toolchain
+
+| Tool | State |
+|---|---|
+| Rust | Was missing. Installed rustup 1.29.3 (winget `Rustlang.Rustup`) with toolchain **1.98.1**, minimal profile plus clippy and rustfmt. 1.98.1 is what the Makefile and CI pin; `rust-version = 1.85` in `clients/Cargo.toml` is only the minimum. |
+| MSVC | Visual Studio Build Tools 2026 (MSVC 14.51) and Windows SDK 10.0.26100 were already installed. |
+| Python | 3.12.10 and 3.15.1 were installed. The venv uses **3.12**, as CI does. uv 0.14.0. |
+| make | Not installed, and not needed: the Makefile is POSIX only (`.venv/bin/python`). CI runs the same commands directly on Windows; so does this log. |
+| For the MSI | Python 3.13.18 (uv-managed) and the .NET SDK 10.0.405 (for WiX 5.0.2), both under `%USERPROFILE%\.freefall-dev`, not on PATH. |
+| Not installed | `gh`, PowerShell 7, Ollama, LM Studio. No provider key is set in the environment. |
+
+Build output goes to `C:\ft` (`CARGO_TARGET_DIR`), except the MSI build, which
+must use the default `clients\target` (the script copies from there).
+
+### Commands (the Makefile recipes, for PowerShell)
+
+```powershell
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+$env:CARGO_TARGET_DIR = "C:\ft"
+$env:FREEFALL_PYTHON = "C:\ff\.venv\Scripts\python.exe"
+
+# make venv
+uv venv --python 3.12 .venv
+uv pip install --python .venv\Scripts\python.exe -e ".[dev]"
+
+# make test-clients
+cargo test --locked --manifest-path clients/Cargo.toml
+
+# make test-protocol (the Swift part runs on macOS only)
+.venv\Scripts\python.exe -m pytest -p no:cacheprovider tests/test_protocol_spec.py
+cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core --test spec
+cargo test --locked --manifest-path clients/Cargo.toml -p freefall-protocol --test spec
+
+# make check-windows, and the clippy step of the CI rust job
+$env:RUSTFLAGS = "-D warnings"
+cargo check --locked --manifest-path clients/Cargo.toml --workspace --all-targets --target x86_64-pc-windows-msvc
+Remove-Item Env:RUSTFLAGS
+cargo clippy --locked --manifest-path clients/Cargo.toml --workspace --all-targets -- -D warnings
+
+# the brain's own suite (CI job python-windows)
+.venv\Scripts\python.exe -m pytest -p no:cacheprovider
+
+# the real-desktop tests: one process per test, FREEFALL_WINDOWS_E2E=1
+cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows --test e2e_windows -- --exact <test name> --test-threads=1 --nocapture
+```
+
+### Test results
+
+| Suite | Result | Wall time |
+|---|---|---:|
+| Rust, `cargo test --locked` (make test-clients), debug | **377 passed, 0 failed, 2 ignored**, 30 test binaries | 171 s (plus 36 s to build from clean) |
+| Protocol spec: pytest / core / protocol crate | 10 / 4 / 5 passed | 2 s / 7 s / 7 s |
+| Gate timing guard (`-p freefall-gate --test backtracking --release`) | 3 passed | 338 s |
+| Clippy, warnings denied, whole workspace | clean | 15 s |
+| `cargo check --target x86_64-pc-windows-msvc`, warnings denied | clean | 19 s |
+| Python brain, `pytest` (7,415 collected) | **7,289 passed, 6 failed, 120 skipped** | 684 s |
+| Real-desktop e2e (`clients/windows/tests/e2e_windows.rs`) | **4 of 4 passed** | 0.5 s, 0.6 s, 1.9 s, 0.8 s |
+
+The six Python failures are all from this machine's setup, not from the code:
+
+- Five in `tests/test_install_script.py` run `sh`, which is not on PATH here.
+  With Git's `usr\bin` in front of PATH the file gives 6 passed, 8 skipped.
+- `tests/test_acting_lock.py::test_another_process_holds_it_until_it_dies`
+  fails every time when pytest runs from a venv. The venv's `python.exe` is a
+  launcher that starts the real interpreter as a child. The test kills the
+  launcher and tries the lock once, at once; the lock was free 21 ms later
+  (measured, one run). With the base interpreter as the holder it was free
+  at once. The lock fails closed (it refuses to act), so this is a test race,
+  not a safety gap. CI does not see it because CI runs without a venv.
+
+The e2e run is the first on a real PC rather than the `windows-latest` runner.
+It covered: a Private-mode background session against the fixture app (type
+by `SetValue`, press by `Invoke`, the password field listed by role only, the
+secret never read), a full-screen frame of the primary display (1920x1080
+JPEG), the hooks ignoring the agent's own tagged Esc and stopping on the
+user's Esc twice, and drive holds (Shift held, left out of the modifier
+guard, released; an off-target point refused in Private mode).
+An empty Notepad was put in front first so the four Esc presses the hook test
+sends landed there.
+
+### Measured numbers
+
+**Brain overhead with a stub model** (the repo's own offline benchmark; no
+screen, no model, no network; `kind: simulator`):
+
+`.venv\Scripts\python.exe scripts\bench_speed.py --runs 20 --stt-ms 0 --ttft-ms 0 --decide-ms 0 --jitter 0 --endpoint release:0 --label zero-model-win11`,
+20 runs per scenario, seed 1, Python 3.12.10. Milliseconds from the end of
+speech, p50 / p95. The M1 Pro column is the committed
+`benchmarks/speed-release-zero-model.json`.
+
+| Scenario | First action, this PC | First action, M1 Pro | Done, this PC | Done, M1 Pro | Success |
+|---|---:|---:|---:|---:|---:|
+| search | 19 / 50 | 7 / 17 | 176 / 208 | 162 / 178 | 20/20 |
+| answer (first written answer) | 39 / 55 | 21 / 40 | 102 / 117 | 68 / 97 | 20/20 |
+| scroll | 56 / 80 | 4 / 9 | 212 / 237 | 4 / 11 | 20/20 |
+| find | 32 / 56 | 26 / 28 | 1541 / 1573 | 1529 / 1534 | 20/20 |
+| click | 32 / 47 | 26 / 30 | 188 / 206 | 184 / 189 | 20/20 |
+
+Windows timers tick about every 15.6 ms, so these values come in steps of
+that size. The scroll row differs from the Mac's by more than that and is
+worth a look when the brain is ported (the raw file is
+`.scratch\perf\speed-result-zero-model-win11.json`, not committed).
+
+**Memory and start-up** (one run each):
+
+| What | Value |
+|---|---:|
+| Python brain idle, 5 s after it listens (`clients/scripts/fake_brain.py`, the real Hub with the scripted model) | 38.9 MB working set, 29.4 MB private, plus 4.2 MB for the venv launcher |
+| Same brain after one client session | 39.8 MB working set |
+| Brain start to listening | 776 ms |
+| Client connection check (`freefall-windows.exe --fake`, debug build) | 168 ms, exit 0 |
+
+**Sizes:**
+
+| What | Size |
+|---|---:|
+| Published v0.3.0 `Freefall-windows-x64.msi` (GitHub release metadata) | **29.5 MB** |
+| Release client `freefall-windows.exe` (LTO, stripped, `crt-static`) | 1.44 MB |
+| Debug client | 3.51 MB |
+| python.org embeddable Python 3.13.17: archive / unpacked | 10.9 MB / 21.6 MB |
+| Debug build output for the whole workspace (`C:\ft`) | 2.36 GB |
+
+### Not measured, and why
+
+| Number | Why not |
+|---|---|
+| Task success rate, steps per task, latency per step with a real model | No provider key is set and no local model is installed. The owner chose to wait for their keys instead of a stub-model run against Notepad. |
+| Notepad, Explorer and Edge runs, with each of the four providers | Same. |
+| Client memory during a real capture session (idle and peak) | Needs the run above. |
+| Capture to JPEG time for one 1080p frame | The client has no timing output. The full-screen e2e test takes 0.38 s in all, which includes creating the D3D device and the capture session, so it is only an upper bound. PR 1 of Phase 1 adds a timing harness. |
+| Size of a locally built MSI | The build stops at a signature check: see the next section. |
+
+### Findings on this PC
+
+1. **The MSI cannot be built here without changing a safety pin.**
+   `clients/windows/packaging/build-msi.ps1` got through step 1 (release
+   client, 40 s) and the SHA-256 check of the Python archive, then refused
+   `vcruntime140.dll` and `vcruntime140_1.dll`: Windows reports their catalog
+   signature as valid, signer "Microsoft Windows", issuer "Microsoft Windows
+   Production PCA 2026", thumbprint `667BBA1E1F478221AA65DE4F75187A751B03A453`.
+   The script accepts only thumbprint `AD714D3C…` for that signer. Nothing
+   was changed. Adding a thumbprint is a reviewed decision for the owner (or
+   upstream); building the MSI in CI on the fork avoids the question.
+   The build also needs a real console: under Windows PowerShell 5.1 with
+   redirected output, cargo's progress on stderr stops a script that sets
+   `ErrorActionPreference = "Stop"`. CI uses PowerShell 7.
+2. **The installer is already under the 30 MB target.** The handoff expected
+   "100+ MB" with Python inside; the published MSI is 29.5 MB. Moving the
+   brain to Rust will still shrink it, but the size target is not the reason
+   to do it.
+3. **The Python brain idles at about 43 MB**, already under the 60 MB
+   idle-memory target for the finished app. The Rust client and UI must fit
+   in what is left, or the target needs restating for the period when both
+   run.
+4. **`python.exe` in a venv is a launcher on Windows.** Anything that kills
+   the brain by process handle must kill the child too (the client already
+   ties the brain to its stdin pipe, which covers it).
+
+### Corrections to HANDOFF.md
+
+| HANDOFF.md says | The tree says |
+|---|---|
+| `packaging/build-msi.ps1`, `tests/e2e_windows.rs` | `clients/windows/packaging/build-msi.ps1`, `clients/windows/tests/e2e_windows.rs` |
+| Rust >= 1.85, `rustup default stable` | The toolchain is pinned to 1.98.1 (Makefile, CI, CONTRIBUTING.md) |
+| `make venv`, `make test-clients`, `make brain` | The Makefile is POSIX only; use the commands above |
+| The installer is "roughly 100+ MB" | 29.5 MB for v0.3.0 |
+| The drive refusal is a runtime check in `runner.rs`, and the consent flow goes into `consent.rs` | The refusal is in `parse_args`, shared with the Linux client. `consent.rs` is the "who receives my screen" consent and knows nothing of drive. Drive has three gates: `parse_args`, `safety::check_mode` with `ClientConfig.drive_consent`, and the brain, which honours drive only for the app that proved the owner token |
+| Remove the drive refusal (step 2), then check drive on a real desktop (step 3) | The code's own TODO keeps drive refused until both a consent flow exists and the checks have run on a real desktop. The refusal goes last |
+| Draw lines: box, circle, arrow, step, label, card, pen | A client that advertises `draw` is sent every line in `x-draw`: fifteen shapes plus `clear`, `erase`, `answer` and `point`. Today the client even answers the four older lines (`circle`, `arrow`, `highlight`, `clear`) with `bad_command`, against the spec |
+| Capture only works on the primary monitor | The capture backend can grab any monitor. "Primary only" is the default scope in core and the lack of a setting |
+| Mixed-DPI coordinate mapping | The client is per-monitor DPI aware and works in physical pixels, so frames, element rects and drive input need no factor. DPI scales what the overlay draws (stroke widths, text). One open case: a background click by pixel is posted to the target window, and a target that is not DPI aware may read it in scaled units (checked in PR 24) |
+| Settings and consent windows in Slint | Slint's licence is `GPL-3.0-only OR` two Slint licences. `clients/deny.toml` allows MIT, Apache-2.0, Unicode-3.0, Unlicense and IJG only, so Slint fails the merge gate |
+| The app is `freefall.exe` | `freefall` is the brain's command-line name, and the safety gate has rules for a typed `freefall[.exe] run`. The plan names the app `freefall-app.exe` until the Rust brain replaces the Python one |
+| The overlay is excluded from capture | Allowed, and stricter than the Mac app, where drawings are in the frames by default. The client must then never send `draw.visible` |
+| `docs/` for this log | `docs/` is the project's public website folder upstream. Fine in a fork; move these files before offering a pull request upstream |
+
+### Next
+
+1. The owner: say "go" for PR 1. (The decisions at the top of
+   `docs/windows-phase1-plan.md` are answered: see the last entry below.)
+2. The owner: create the fork, switch on Actions, and give git a name and
+   email. Nothing has been committed, and `origin` is still upstream.
+3. The owner: put a provider key into the terminal that starts the brain
+   (`$env:ANTHROPIC_API_KEY = Read-Host key`, not `setx`) and install Ollama
+   or LM Studio. Then the Notepad dry-run and the provider baseline can
+   run: "Baseline B" in the plan.
+
+### Plan review (24 December 2026)
+
+Revision 1 of the Phase 1 plan was checked against the code by four
+reviewers (safety rules, core feasibility, Windows platform, policy and
+sequencing). They found nine blockers and about fifty smaller problems;
+revision 2 of the plan folds them in. The three that mattered most:
+
+- The app's brain could have sent frames to a server the consent screen
+  never named, through an inherited `FREEFALL_*` variable or the user's
+  own brain config. The app's brain now ignores both.
+- A fallback ran an acting session without the stop hooks. Now no session
+  opens in any mode without them.
+- In drive mode the agent's own typing could land in Freefall's ask box
+  and be sent as a new request. Freefall now never targets, captures or
+  accepts agent input on its own windows, enforced in code.
+
+The full reviews, with a file and line for every finding, are in
+`.scratch\phase1-review\` (not committed).
+
+### Decisions accepted, Linux check added (24 December 2026)
+
+- The owner accepted every recommendation in section 0 of the plan: D1 to
+  D14, and yes to A (the countdown pauses under the pointer), B (the hook
+  liveness probe) and C (the Linux target). Each pull request still needs
+  their "go", and PR 27 a separate explicit yes.
+- Installed the rustup target `x86_64-unknown-linux-gnu` for 1.98.1.
+- The Linux view of the local gate works on this PC. On unchanged code,
+  `cargo clippy --locked --manifest-path clients/Cargo.toml --workspace
+  --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` with
+  `CARGO_TARGET_DIR=C:\ft\linux-check` is clean: exit 0, 31 s from an
+  empty target folder (one run). It lints only; the Linux tests still run
+  in CI.
+
+### Rename to Parachute: decided, started (24 December 2026)
+
+The owner is renaming the project to **Parachute** with a new look. This comes
+before PR 1, and PR 1 still waits for their explicit go.
+
+Decided by the owner:
+- Colours: emerald, white and a small ember accent for live or active
+  states. Draft values: deep 064E3B, emerald 047857, bright 34D399, mist
+  D1FAE5, canvas F6FBF8, line D5E6DD, ink 10231B, muted 4B635A, ember
+  D85A30 on FAECE7 with text 712B13. White on 047857 is 5.5:1. Waiting stays
+  amber, stopped stays red. Logo draft: a white canopy on an emerald tile;
+  tray icon outlined when idle, filled when active.
+- Rename what people see. Internal names stay: the `freefall` Python
+  package, crates, `FREEFALL_*` variables, `.freefall` folders, the
+  handshake text, the wire protocol.
+- New look for the Windows app and the brand (logo, README, installer).
+  The Mac app's look and the website are not included.
+
+Done (24 December 2026):
+- Safety gate: a typed command that starts another agent is now also caught
+  as `parachute` (Python and Rust, with test cases). `freefall` still matches.
+- Visible text in the Rust clients (Windows, Linux) and the brain, including
+  what the model is told its name is. The gate's reason text and the draw
+  refusal changed in Python, Rust and both parity fixtures together.
+- `parachute` is a second name for the `freefall` command; its help names
+  whichever was typed.
+- Installer: product, publisher, folder, Start menu entry and MSI name are
+  Parachute, and its support links go to Parachute's repo. **It has its own UpgradeCode** (98EA903C-74F8-4B69-B6B0-E7074984F3AD)
+  and component ids, so Parachute and Freefall install side by side. Never
+  change that code again. The MSI itself has not been built: the signer
+  question (finding 1) still blocks it on this PC.
+- `assets/parachute/`: logo, app and tray icons, `tokens.json`, and
+  `make_icons.py`, which draws the images.
+- README: Parachute first, then Freefall's own documentation unchanged, with
+  credit. LICENSE is unchanged.
+- The Phase 1 plan: names, "The look" in section 2, a `theme` module in PR 6.
+
+Still says Freefall, on purpose:
+- The Mac app, its files (`Freefall.app`, `Freefall.dmg`), the Linux
+  AppImage, the website in `docs/`, and brain text about those files.
+- "tested with Freefall" in the model list: that is Freefall's benchmark.
+- File names: `freefall-windows.exe`, `freefall.cmd`, `freefall-brain.cmd`,
+  `Freefall.wxs`, and the release asset names.
+- `update`: it looks for Freefall's releases. Parachute needs its own
+  release address and signing key before updates mean anything (Phase 5).
+
+Checked after the rename: Rust 377 passed, 0 failed; Python 7,297 passed, 1
+failed (the venv lock race from the baseline), 120 skipped; Clippy clean for
+Windows and Linux; ruff, formatting, leak and conflict scans clean. The Linux
+and macOS tests and the MSI build run only in CI.
+
+The demo dry-run used to check the `parachute` command took one local
+screenshot without asking first. It was not saved and nothing was sent.
+
+Name check: other products already use the name (Open Parachute, an AI
+assistant; Parachute Backup), and `parachute` is taken on PyPI, crates.io
+and npm. That matters only for publishing.
