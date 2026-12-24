@@ -166,6 +166,9 @@ mod tests {
     /// Python's `starts_freefall_agent` answers "deny" for these.
     const DENY: &[&str] = &[
         "freefall run --live --yes-live --text hi",
+        "parachute run --live --yes-live --text hi",
+        "uvx parachute serve --no-confirm",
+        r#"& "D:\Program Files\Parachute\parachute.exe" run --live --yes-live --text hi"#,
         r#"freefall run --live --yes-live --max-turns 3 --text "open Notepad and type: hello""#,
         "freefall run --li --yes --text hi",
         "python -m freefall run --live --no-c --text hi",
@@ -203,6 +206,8 @@ mod tests {
     const CONFIRM: &[&str] = &[
         "freefall run --live --text hi",
         "freefall run --text hi",
+        "parachute run --text hi",
+        "parachute mcp",
         "uvx freefall serve",
         "freefall serve --port 8765",
         "freefall-client connect --mode drive",
@@ -221,6 +226,8 @@ mod tests {
     const ALLOW: &[&str] = &[
         "Freefall is a Mac app",
         "freefall doctor",
+        "parachute doctor",
+        "the parachute opened",
         "freefall --version",
         "freefall://ask?text=hi",
         "npm run dev --live",

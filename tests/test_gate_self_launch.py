@@ -23,6 +23,10 @@ from brain_host import as_brain_host
 TERMINAL = 'text area "Terminal"'
 
 DENY = [
+    # The same program under its new command name.
+    "parachute run --live --yes-live --text hi",
+    "uvx parachute serve --no-confirm",
+    r'& "D:\Program Files\Parachute\parachute.exe" run --live --yes-live --text hi',
     "freefall run --live --yes-live --text hi",
     'freefall run --live --yes-live --max-turns 3 --text "open Notepad and type: hello"',
     "freefall run --li --yes --text hi",  # argparse prefixes: live, yes-live
@@ -53,6 +57,8 @@ DENY = [
 ]
 
 CONFIRM = [
+    "parachute run --text hi",
+    "parachute mcp",
     "freefall run --live --text hi",
     "freefall run --text hi",
     "uvx freefall serve",
@@ -74,6 +80,8 @@ CONFIRM = [
 ]
 
 ALLOW = [
+    "parachute doctor",
+    "the parachute opened",
     "Freefall is a Mac app",
     "freefall doctor",
     "freefall --version",

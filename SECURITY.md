@@ -1,6 +1,8 @@
 # Security
 
-Freefall can see your screen and, in `--live` mode, control your mouse and keyboard. Treat it like any tool with those powers.
+Parachute is built on Freefall and keeps its safety rules. The Mac app and the command line below keep the Freefall name.
+
+Parachute can see your screen and, in `--live` mode, control your mouse and keyboard. Treat it like any tool with those powers.
 
 ## Reporting a vulnerability
 

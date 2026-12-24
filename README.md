@@ -1,10 +1,36 @@
-<h1 align="center">
+<p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/freefall-logo-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="assets/freefall-logo-light.png">
-    <img src="assets/freefall-logo-light.png" alt="Freefall" width="320">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/parachute/logo-dark.png">
+    <img src="assets/parachute/logo-light.png" alt="Parachute" width="360">
   </picture>
-</h1>
+</p>
+
+<p align="center"><b>A voice and screen agent for Windows, with any model.</b></p>
+
+Parachute is a Windows-first version of [Freefall](https://github.com/walidboulanouar/freefall), the open-source voice and screen agent by the Freefall contributors (MIT). It keeps Freefall's brain and every one of its safety rules, and is adding a native Windows app, written in Rust.
+
+**Where it stands.** In development. There is no Parachute download yet: build it from source. The terminal client works today in dry-run, guide and background mode. The Windows app (tray, consent screens, drawing on screen, drive mode) is planned in [docs/windows-phase1-plan.md](docs/windows-phase1-plan.md); [docs/windows-progress.md](docs/windows-progress.md) says what is done and measured.
+
+**Build it on Windows** (needs Rust 1.98.1, the Visual Studio Build Tools, Python 3.12 and [uv](https://docs.astral.sh/uv/)), from the project folder:
+
+```powershell
+uv venv --python 3.12 .venv
+uv pip install --python .venv\Scripts\python.exe -e ".[dev]"
+cargo build --locked --manifest-path clients/Cargo.toml -p freefall-windows
+
+# a dry run with the demo model: no key, nothing leaves this PC
+.venv\Scripts\parachute.exe run --provider fake:demo --decider local --text hi
+```
+
+`parachute` and `freefall` are the same command. Code names, `FREEFALL_*` settings and the `.freefall` data folder keep the original name, so fixes from Freefall can still be merged.
+
+**The look.** Emerald, white and a little ember. The logo, icons and colour tokens are in [assets/parachute](assets/parachute).
+
+---
+
+# Freefall, the project underneath
+
+Everything from here on is Freefall's own documentation, unchanged. It describes the Mac app, the brain, the models and the safety rules that Parachute builds on. Its links, downloads and sponsor are Freefall's, not Parachute's.
 
 <p align="center">
   <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>

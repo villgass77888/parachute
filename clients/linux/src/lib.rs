@@ -80,7 +80,7 @@ pub fn disclosure(a: &Args, stops: &StopMethods) -> String {
         None => "your full screen (display 1)".into(),
     };
     format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends. {}",
+        "Parachute is sharing {what} with the brain at {} until this run ends. {}",
         a.brain,
         stops.sentence()
     )
@@ -274,7 +274,7 @@ pub fn stop_command(rest: &[String], path: Option<std::path::PathBuf>, output: &
     match stopfile::request_stop(&path) {
         Ok(()) => {
             output(format!(
-                "asked the running Freefall to stop (it checks {} every {} ms)",
+                "asked the running Parachute to stop (it checks {} every {} ms)",
                 path.display(),
                 stopfile::POLL.as_millis()
             ));
@@ -629,7 +629,7 @@ mod tests {
         assert_eq!(c.poll_user().unwrap(), freefall_client_core::safety::Decision::Ignore);
         let mut out = Vec::new();
         assert_eq!(stop_command(&[], Some(path.clone()), &mut |l| out.push(l)), 0);
-        assert!(out[0].starts_with("asked the running Freefall to stop"), "{out:?}");
+        assert!(out[0].starts_with("asked the running Parachute to stop"), "{out:?}");
         assert!(stops_within(&mut c), "the stop file stops everything");
         let _ = std::fs::remove_dir_all(&d);
     }
