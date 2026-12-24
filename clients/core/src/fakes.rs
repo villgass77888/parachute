@@ -29,6 +29,8 @@ pub struct FakeCapture {
     pub opens_during_grab: Rc<RefCell<Vec<[f64; 4]>>>,
     /// What each grab blacked out (`CapturePlan::hidden_after_grab`).
     pub hidden: Rc<RefCell<Vec<Vec<[f64; 4]>>>>,
+    /// How often the session said no frame is needed for now.
+    pub idles: Rc<RefCell<u32>>,
 }
 
 impl FakeCapture {
@@ -48,6 +50,7 @@ impl FakeCapture {
             plans: Rc::default(),
             opens_during_grab: Rc::default(),
             hidden: Rc::default(),
+            idles: Rc::default(),
         }
     }
 }
@@ -92,6 +95,9 @@ impl Capture for FakeCapture {
             height: FIXTURE_SIZE[1],
             owner,
         })
+    }
+    fn idle(&mut self) {
+        *self.idles.borrow_mut() += 1;
     }
 }
 
@@ -216,6 +222,7 @@ pub struct FakeHandles {
     pub plans: Rc<RefCell<Vec<CapturePlan>>>,
     pub opens_during_grab: Rc<RefCell<Vec<[f64; 4]>>>,
     pub hidden: Rc<RefCell<Vec<Vec<[f64; 4]>>>>,
+    pub idles: Rc<RefCell<u32>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -249,6 +256,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         plans: capture.plans.clone(),
         opens_during_grab: capture.opens_during_grab.clone(),
         hidden: capture.hidden.clone(),
+        idles: capture.idles.clone(),
     };
     (
         Backends {

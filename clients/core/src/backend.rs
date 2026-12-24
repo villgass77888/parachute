@@ -39,6 +39,10 @@ pub trait Capture {
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String>;
+    /// No frame is needed until the next request: let go of what keeps the
+    /// capture running (on Windows the open streams, and with them the yellow
+    /// border). The next `grab` starts it again. Default: nothing to let go of.
+    fn idle(&mut self) {}
 }
 
 #[derive(Debug, Clone, PartialEq)]

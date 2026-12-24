@@ -6,8 +6,11 @@ the Python package, `FREEFALL_*` variables, `.freefall` and the wire strings
 keep the old name. `docs/windows-progress.md` has the details.
 
 Status: **revision 2. The owner accepted every recommendation in section 0 (D1
-to D14, and yes to A, B and C).** Each pull request still needs their "go"
-before its code is written. PR 27 also needs their separate, explicit yes.
+to D14, and yes to A, B and C).** On 24 December 2026 the owner
+said go for all 28 pull requests. That go does not cover PR 27 (drive
+switched on), which needs a separate yes once PR 25's results are in; merging;
+or real-desktop runs, each of which is announced and asked for first. (For
+the night of 24 December the owner cleared the desktop runs too, while away.)
 
 This is the plan for the executing session. It was written after reading the
 whole Phase 1 surface (Rust clients, the Swift app as the parity reference,
@@ -314,7 +317,7 @@ silently drops the Windows branches in core and the `platform` field.
    .venv\Scripts\python.exe scripts\ci\gate.py leaks
    .venv\Scripts\python.exe scripts\ci\gate.py conflicts
    ```
-   Baseline to hold: 389 Rust tests pass (since PR 2), clippy clean.
+   Baseline to hold: 405 Rust tests pass (since PR 3), clippy clean.
    - **Linux view** (needs yes C once: `rustup target add
      x86_64-unknown-linux-gnu --toolchain 1.98.1`). For every PR that
      touches `clients/core`, `clients/protocol`, `clients/linux` or the new
@@ -470,6 +473,8 @@ while nothing is drawn. The schema asks for exactly that.
 **Leave alone.** Capabilities, the protocol schema, `x-todo`.
 
 ### PR 3: session driver
+
+**Built**, in review. Results in the progress log.
 
 **Goal.** The headless runner connects, sends one request and exits. The app
 needs a session that stays open, takes several requests, reports as it goes,

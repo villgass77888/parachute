@@ -29,7 +29,8 @@ so instead of redesigning it on the fly.
 - Ask the owner before anything irreversible or outward-facing: commits,
   pushes, installs, anything that moves their pointer, types for him or
   captures their screen.
-- Do not write Phase 1 code until the owner has said go for that pull request.
+- The owner has said go for every Phase 1 pull request except PR 27 (drive on),
+  which needs a separate yes after PR 25. Merging stays with the owner.
 - No new crates in Phase 1. Only new features on the pinned `windows` crate.
 - Never put a key value in a file, a log, an argument or the chat. Check
   only whether a key variable is set.

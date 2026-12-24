@@ -34,6 +34,18 @@ pub struct Gate {
     sharing: Option<String>,
 }
 
+/// What still needs the user's yes ([`Gate::pending`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Request {
+    /// Everyone who would receive the screen, text or audio. Empty: it all
+    /// stays on this computer, which still needs the first yes.
+    pub recipients: Vec<String>,
+    /// Those of them not accepted yet.
+    pub new: Vec<String>,
+    /// Nothing was ever accepted (or the file is unreadable).
+    pub first_time: bool,
+}
+
 #[derive(Serialize, Deserialize, Default)]
 struct Stored {
     accepted: BTreeSet<String>,
@@ -68,6 +80,25 @@ impl Gate {
         serde_json::from_str::<Stored>(&text).ok().map(|s| s.accepted)
     }
 
+    /// What `recipients` still needs a yes for; None when all were accepted
+    /// before. Reads the stored answers only: it asks no one and never waits.
+    pub fn pending(&self, recipients: &[String]) -> Option<Request> {
+        let before = self.accepted();
+        let new: Vec<String> = recipients
+            .iter()
+            .filter(|r| !before.as_ref().is_some_and(|a| a.contains(*r)))
+            .cloned()
+            .collect();
+        if before.is_some() && new.is_empty() {
+            return None;
+        }
+        Some(Request {
+            recipients: recipients.to_vec(),
+            new,
+            first_time: before.is_none(),
+        })
+    }
+
     fn remember(&self, accepted: BTreeSet<String>) -> Result<(), String> {
         let Some(path) = &self.path else { return Ok(()) };
         if let Some(dir) = path.parent() {
@@ -82,15 +113,11 @@ impl Gate {
     /// line that says which way it went.
     pub fn check(&mut self, recipients: &[String], output: &mut dyn FnMut(String)) -> Result<(), String> {
         let before = self.accepted();
-        let new: Vec<&String> = recipients
-            .iter()
-            .filter(|r| !before.as_ref().is_some_and(|a| a.contains(*r)))
-            .collect();
-        if before.is_some() && new.is_empty() {
+        let Some(Request { new, .. }) = self.pending(recipients) else {
             output("consent: accepted on an earlier run for these recipients".into());
             output_sharing(&self.sharing, output);
             return Ok(());
-        }
+        };
         let whom = if recipients.is_empty() {
             "the brain on this computer; it names no hosted service".to_string()
         } else {
@@ -100,10 +127,9 @@ impl Gate {
             output(format!("consent: accepted with --yes for {whom}"));
         } else {
             let changed = if before.is_some() {
-                let names: Vec<&str> = new.iter().map(|s| s.as_str()).collect();
                 format!(
                     " The recipients changed since you last accepted: {} is new.",
-                    names.join(", ")
+                    new.join(", ")
                 )
             } else {
                 String::new()

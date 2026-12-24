@@ -10,6 +10,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use freefall_client_core::consent::{self, Gate};
+use freefall_client_core::driver::{self, Driver, Event, Hooks};
 use freefall_client_core::fakes;
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
 use freefall_client_core::protocol::{BrainEvent, Mode};
@@ -393,4 +395,89 @@ fn a_brain_this_launch_did_not_start_is_named_unverified() {
             .any(|l| l == &format!("{} at {}", freefall_client_core::runner::NOT_VERIFIED, b.url)),
         "{out:?}"
     );
+}
+
+/// A driver on the real brain. The scripted model sends nothing anywhere, and
+/// the stored consent says so was accepted.
+fn open_driver(url: &str, name: &str) -> (Driver<WsTransport>, fakes::FakeHandles) {
+    let dir = std::env::temp_dir().join(format!("freefall-driver-e2e-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(consent::FILE);
+    std::fs::write(&path, r#"{"accepted":[]}"#).unwrap();
+    let hooks = Hooks {
+        consent: Gate::new(Some(path), false, Box::new(|_| panic!("the driver asked a person"))),
+        brain_url: url.into(),
+        base_url: Box::new(|_| None),
+        sharing: "Sharing the test screen".into(),
+        user_events: Box::new(Vec::new),
+    };
+    let (backends, h) = fakes::backends(None);
+    let t = WsTransport::connect(url, Duration::from_secs(5)).unwrap();
+    let (d, events) = Driver::open(ClientConfig::new("freefall-test/0.1"), t, backends, hooks).unwrap();
+    assert!(events.contains(&Event::Recipients(Vec::new())), "{events:?}");
+    (d, h)
+}
+
+/// One request to its end: the results, and that a task of its own finished.
+fn one_request(d: &mut Driver<WsTransport>) {
+    let events = request(d, "show me a dry run");
+    let ok = events.iter().filter(|e| matches!(e, Event::Result(r) if r.ok)).count();
+    assert!(ok >= 3, "{events:?}");
+}
+
+fn request(d: &mut Driver<WsTransport>, text: &str) -> Vec<Event> {
+    let mut events = d.send(driver::Command::Ask(text.into())).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while events.last() != Some(&Event::Idle) {
+        assert!(Instant::now() < deadline, "{text} did not end: {events:?}");
+        events.extend(d.step(Duration::from_millis(100)).unwrap());
+    }
+    let bad: Vec<_> = events
+        .iter()
+        .filter(|e| matches!(e, Event::BrainError { .. } | Event::Refused { .. }))
+        .collect();
+    assert!(bad.is_empty(), "{bad:?}");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Task { state, .. } if state == "done"))
+    );
+    events
+}
+
+/// "scroll down" runs without a model. The brain sends a label only when it
+/// changes, so a request like this can end without one.
+#[test]
+fn an_instant_request_ends_too() {
+    let Some(b) = brain() else { return };
+    let (mut d, _h) = open_driver(&b.url, "instant");
+    for text in ["scroll down", "scroll down", "show me a dry run", "scroll up"] {
+        request(&mut d, text);
+    }
+}
+
+#[test]
+fn one_session_takes_two_requests_from_the_real_brain() {
+    let Some(b) = brain() else { return };
+    let (mut d, h) = open_driver(&b.url, "two");
+    one_request(&mut d);
+    one_request(&mut d);
+    assert!(*h.grabs.borrow() >= 2, "a frame for each");
+    assert_eq!(*h.idles.borrow(), 2);
+    assert!(h.posted.borrow().is_empty(), "dry-run");
+}
+
+/// The brain drops a client that does not read for about 40 s. An idle driver
+/// that keeps stepping stays connected.
+#[test]
+#[ignore = "45 s: cargo test -p freefall-client-core --test brain_e2e -- --ignored"]
+fn an_idle_session_outlives_the_brains_keepalive() {
+    let Some(b) = brain() else { return };
+    let (mut d, _h) = open_driver(&b.url, "idle");
+    let until = Instant::now() + Duration::from_secs(45);
+    while Instant::now() < until {
+        let events = d.step(driver::MAX_STEP_GAP).unwrap();
+        assert!(!events.iter().any(|e| matches!(e, Event::Closed(_))), "{events:?}");
+    }
+    one_request(&mut d);
 }
