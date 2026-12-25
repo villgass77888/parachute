@@ -5,6 +5,7 @@
 //! What is remembered is in [`crate::memory`].
 
 use freefall_client_core::disclosure::{self, Goes};
+use freefall_client_core::memory::select::LONGEST;
 use serde_json::{Value, json};
 
 use crate::seal;
@@ -87,6 +88,45 @@ impl Remember {
     }
 }
 
+/// The page before a part of the memory goes to `to`: its title, and what it
+/// says.
+pub fn question(to: &Goes) -> (&'static str, Vec<String>) {
+    let most = format!("{},{:03}", LONGEST / 1000, LONGEST % 1000);
+    let goes = match to {
+        Goes::To(name) => format!(
+            "With each request, Parachute sends a part of your memory to {name}, together with the request. It picks \
+             what fits, and never more than {most} characters."
+        ),
+        Goes::Here | Goes::Off => format!(
+            "With each request, a part of your memory goes to the model on this PC. It picks what fits, and never more \
+             than {most} characters. Nothing of it leaves this computer."
+        ),
+    };
+    (
+        "Let Parachute use its memory?",
+        vec![
+            goes,
+            "You can read the exact text afterwards, on the Memory page. If you pick a model from another company, \
+             nothing is sent until you agree again."
+                .into(),
+            "Memory only helps to plan. Parachute still asks you before risky steps.".into(),
+        ],
+    )
+}
+
+/// The page before anything is learned.
+pub const LEARNING: (&str, [&str; 3]) = (
+    "Let Parachute learn from your requests?",
+    [
+        "It keeps what you ask and how that went, how you like things done, and what you tell it to remember. It learns \
+         only from your own words, never from what is on the screen or what a model writes.",
+        "It does not keep a request that seems to hold a password, a key or a long number. If the one app you share is \
+         a password manager, it learns nothing there.",
+        "All of it is in one file on this computer. The file is not encrypted: you can read it, and so can programs \
+         that run as you. You can delete it here at any time.",
+    ],
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +167,18 @@ mod tests {
         // The same model, at an address of another computer.
         let elsewhere = |_: &str| Some("http://192.0.2.7:11434".to_string());
         assert_eq!(here.goes_to(Some("ollama:a-model"), &elsewhere), None);
+    }
+
+    #[test]
+    fn the_question_names_who_gets_it_and_how_much() {
+        let said = |to: Goes| question(&to).1.join(" ");
+        let cloud = said(Goes::To("Anthropic".into()));
+        assert!(
+            cloud.contains("to Anthropic") && cloud.contains("1,500 characters"),
+            "{cloud}"
+        );
+        let here = said(Goes::Here);
+        assert!(here.contains("Nothing of it leaves this computer"), "{here}");
     }
 
     #[test]

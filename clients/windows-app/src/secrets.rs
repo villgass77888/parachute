@@ -4,6 +4,8 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
+use crate::seal;
+
 pub use freefall_windows::secret::Secret;
 
 /// Errors never contain a key.
@@ -18,8 +20,12 @@ pub trait SecretStore {
     fn delete(&self, name: &str) -> Result<(), String>;
     /// The names of the saved keys, in order.
     fn names(&self) -> Result<Vec<String>, String>;
+    /// All but the seal: it opens nothing, and without it the memory and the
+    /// switches would look as if another program had changed them.
     fn delete_all(&self) -> Result<(), String> {
-        self.names()?.iter().try_for_each(|name| self.delete(name))
+        let names = self.names()?;
+        let keys = names.iter().filter(|name| *name != seal::NAME);
+        keys.into_iter().try_for_each(|name| self.delete(name))
     }
 }
 
@@ -76,7 +82,8 @@ mod tests {
         store.delete("OPENAI_API_KEY").unwrap();
         store.delete("OPENAI_API_KEY").unwrap();
         assert_eq!(store.has("OPENAI_API_KEY"), Ok(false));
+        seal::key(&store).unwrap();
         store.delete_all().unwrap();
-        assert_eq!(store.names().unwrap(), Vec::<String>::new());
+        assert_eq!(store.names().unwrap(), [seal::NAME]);
     }
 }

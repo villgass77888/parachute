@@ -11,7 +11,7 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use freefall_client_core::disclosure::{Goes, Speech};
+use freefall_client_core::disclosure::{self, Goes, Speech};
 use freefall_client_core::protocol::Mode;
 use serde_json::{Value, json};
 
@@ -150,10 +150,19 @@ impl Settings {
         self.voice.goes_to(&|vendor| self.base_urls.get(vendor).cloned())
     }
 
-    /// Where a part of the user's memory goes. None: none is sent.
+    /// Who the model is from that plans the steps. `Off`: none is picked.
+    pub fn planner(&self) -> Goes {
+        let address = |vendor: &str| self.base_urls.get(vendor).cloned();
+        let provider = self.provider.as_deref().unwrap_or_default();
+        disclosure::planner_to(provider, &address)
+    }
+
+    /// Where a part of the user's memory goes. None: none is sent. A brain
+    /// that the user started cannot prove itself, so it gets none.
     pub fn memory_to(&self) -> Option<Goes> {
         let address = |vendor: &str| self.base_urls.get(vendor).cloned();
-        self.memory.goes_to(self.provider.as_deref(), &address)
+        let to = self.memory.goes_to(self.provider.as_deref(), &address);
+        to.filter(|_| self.auto_start_brain)
     }
 
     /// None when the file is no settings file of this version. The second value

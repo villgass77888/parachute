@@ -5,12 +5,14 @@
 //! A page that is higher than the window is shown in parts, cut only between
 //! its rows: no line of it is ever half hidden, and a yes is only on the last.
 
-use freefall_client_core::disclosure::Speech;
+use freefall_client_core::disclosure::{Goes, Speech};
 
 use crate::consent;
 use crate::glass::{self, Icon};
 use crate::layout::{self, Flow, Font, Ink, Kind, Measure, PLAIN, Page, Part, Tone};
+use crate::memory::Memories;
 use crate::models::{CHECKS, Form, PROVIDERS, Provider, keys};
+use crate::remember;
 use crate::session::DRIVE_READY;
 use crate::settings::{CONFIRM_WAIT_S, Capture, Display, Look, Settings};
 use crate::voice::{self, ENGINES};
@@ -31,6 +33,17 @@ pub const BACK: i32 = 252;
 pub const CLOSE: i32 = 253;
 pub const TITLE: i32 = 254;
 pub const NOTE: i32 = 255;
+pub const MEMORY: i32 = 260;
+pub const MEMORY_YES: i32 = 261;
+pub const MEMORY_NO: i32 = 262;
+pub const LEARN: i32 = 263;
+pub const LEARN_YES: i32 = 264;
+pub const LEARN_NO: i32 = 265;
+pub const SENT: i32 = 266;
+pub const OPEN_FILE: i32 = 267;
+pub const ERASE: i32 = 268;
+pub const ERASE_SURE: i32 = 269;
+pub const ERASE_NOT: i32 = 270;
 /// Plus the row.
 pub const KEY_SET: i32 = 300;
 pub const KEY_DELETE: i32 = 320;
@@ -103,10 +116,11 @@ pub enum Tab {
     Shortcuts,
     General,
     Voice,
+    Memory,
 }
 
 /// In the list at the side: its name, and what it is about.
-pub const TABS: [(Tab, Icon, &str, &str); 7] = [
+pub const TABS: [(Tab, Icon, &str, &str); 8] = [
     (
         Tab::Model,
         Icon::Robot,
@@ -149,6 +163,12 @@ pub const TABS: [(Tab, Icon, &str, &str); 7] = [
         "Voice",
         "Talk to Parachute instead of typing.",
     ),
+    (
+        Tab::Memory,
+        Icon::Bulb,
+        "Memory",
+        "What Parachute learned, so it gets faster for you. It is kept on this computer.",
+    ),
 ];
 
 impl Tab {
@@ -168,6 +188,12 @@ pub enum Over {
     Drive,
     /// The question before the microphone, for this speech-to-text.
     Microphone(String),
+    /// The question before a part of the memory goes there.
+    Memory(Goes),
+    /// The question before anything is learned.
+    Learning,
+    /// What of the memory went with the last request.
+    Sent,
 }
 
 /// All that the window shows, but not where.
@@ -190,6 +216,7 @@ pub struct View<'a> {
     pub speech: Option<Speech>,
     /// Where it would go that is asked about.
     pub asked: Option<Speech>,
+    pub memory: &'a Memories,
     /// What the last press led to; false: it went wrong.
     pub note: Option<(bool, &'a str)>,
     /// Which part of the page is shown, unless `find` is in another one.
@@ -227,6 +254,9 @@ impl View<'_> {
         {
             said += &format!(" There is no {} key yet: add it under Keys.", p.label);
         }
+        if settings.memory.on && settings.memory_to().is_none() {
+            said += " Nothing from your memory is sent there until you agree to it, under Memory.";
+        }
         said
     }
 
@@ -235,6 +265,8 @@ impl View<'_> {
         match self.over? {
             Over::Drive => Some((DRIVE_NO, DRIVE_YES, "Yes, allow Drive")),
             Over::Microphone(_) => Some((VOICE_NO, VOICE_YES, "Yes, use my microphone")),
+            Over::Memory(_) => Some((MEMORY_NO, MEMORY_YES, "Yes, use memory")),
+            Over::Learning => Some((LEARN_NO, LEARN_YES, "Yes, learn")),
             _ => None,
         }
     }
@@ -247,6 +279,9 @@ impl View<'_> {
             Some(Over::Apps) => "Which app",
             Some(Over::Drive) => "Let Parachute use your mouse and keyboard?",
             Some(Over::Microphone(_)) => voice::question(&Speech::Off).0,
+            Some(Over::Memory(to)) => remember::question(to).0,
+            Some(Over::Learning) => remember::LEARNING.0,
+            Some(Over::Sent) => "Sent last time",
         }
     }
 
@@ -260,7 +295,8 @@ impl View<'_> {
                 "The apps that are open now and those you picked before. Windows Terminal is left out: its tabs can hold \
                  other programs."
             }
-            Some(Over::Drive | Over::Microphone(_)) => "",
+            Some(Over::Sent) => "The part of your memory that went along most recently, word for word.",
+            Some(Over::Drive | Over::Microphone(_) | Over::Memory(_) | Over::Learning) => "",
         }
     }
 }
@@ -335,16 +371,18 @@ fn list(f: &mut Flow, open: Tab, narrow: bool, side: i32, height: i32) {
     f.put(PLAIN, Kind::Side, "", [0, 0, side, height]);
     f.put(PLAIN, Kind::Line, "", [side - 1, 0, 1, height]);
     let mark = if narrow { (side - 28) / 2 } else { 24 };
-    f.put(PLAIN, Kind::Mark, "", [mark, 20, 28, 28]);
+    // All of them are there on the smallest screen too, and none is too small
+    // to click.
+    let (top, first, below) = if height < 360 { (8, 42, 6) } else { (20, 66, 12) };
+    f.put(PLAIN, Kind::Mark, "", [mark, top, 28, 28]);
     if !narrow {
-        let at = [mark + 40, 24, side - mark - 48, 20];
+        let at = [mark + 40, top + 4, side - mark - 48, 20];
         f.put(PLAIN, Kind::Text(Font::Heading, Ink::Text), "Settings", at);
     }
-    // All of them are there on the smallest screen too.
-    let each = (height - 66 - 12) / TABS.len() as i32;
+    let each = (height - first - below) / TABS.len() as i32;
     let high = 40.min(each - 2);
     for (n, (tab, icon, name, _)) in TABS.iter().enumerate() {
-        let at = [12, 66 + n as i32 * (high + 2), side - 24, high];
+        let at = [12, first + n as i32 * (high + 2), side - 24, high];
         f.put(tab.id(), Kind::Entry(*icon), name, at).on = *tab == open;
     }
     if !narrow {
@@ -441,7 +479,25 @@ fn foot(view: &View) -> Foot {
             buttons: vec![save(SHORTCUTS)],
             ..Foot::default()
         },
-        Tab::Sharing | Tab::Safety | Tab::General | Tab::Voice => Foot::default(),
+        Tab::Memory if view.sure => Foot {
+            icon: Some(Icon::Warning),
+            text: "Forget everything Parachute learned? This cannot be undone.".into(),
+            ink: Some(Ink::Stopped),
+            buttons: vec![
+                (ERASE_SURE, Kind::QuietSmall(None), "Forget it all"),
+                (ERASE_NOT, Kind::QuietSmall(None), "Keep it"),
+            ],
+            ..Foot::default()
+        },
+        Tab::Memory if view.memory.there || view.memory.sent.is_some() => Foot {
+            text: "Kept in one file on this computer.".into(),
+            buttons: vec![
+                (ERASE, Kind::QuietSmall(None), "Forget everything"),
+                (OPEN_FILE, Kind::QuietSmall(None), "Open the file"),
+            ],
+            ..Foot::default()
+        },
+        Tab::Sharing | Tab::Safety | Tab::General | Tab::Voice | Tab::Memory => Foot::default(),
     }
 }
 
@@ -695,6 +751,19 @@ fn fill(b: &mut Body, view: &View) {
             let said = said.unwrap_or_default();
             texts(b, &said.iter().map(String::as_str).collect::<Vec<_>>());
         }
+        Some(Over::Memory(to)) => {
+            let said = remember::question(to).1;
+            texts(b, &said.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+        Some(Over::Learning) => texts(b, &remember::LEARNING.1),
+        Some(Over::Sent) => {
+            let sent = view.memory.sent.as_ref().map_or("", |memo| &memo.text);
+            for line in sent.lines() {
+                b.cut();
+                b.f.text(PLAIN, Font::Body, Ink::Text, line);
+                b.f.gap(8);
+            }
+        }
         None => match view.tab {
             Tab::Model => model(b, view),
             Tab::Keys => key_rows(b, view),
@@ -703,6 +772,7 @@ fn fill(b: &mut Body, view: &View) {
             Tab::Shortcuts => shortcuts(b),
             Tab::General => general(b, view.settings),
             Tab::Voice => talking(b, view),
+            Tab::Memory => remembering(b, view),
         },
     }
 }
@@ -1073,10 +1143,92 @@ fn talking(b: &mut Body, view: &View) {
     }
 }
 
+fn remembering(b: &mut Body, view: &View) {
+    let (s, memory) = (view.settings, view.memory);
+    let (planner, used) = (s.planner(), s.memory_to());
+    let panel = b.panel();
+    let using = b.switch(
+        MEMORY,
+        "Use memory",
+        "A small part, picked to fit, goes with each request.",
+        used.is_some(),
+    );
+    // Off can always be chosen.
+    using.off = used.is_none() && (planner == Goes::Off || !s.auto_start_brain);
+    b.between();
+    b.switch(
+        LEARN,
+        "Learn new things",
+        "From what you ask and how it went. Switch it off to pause learning.",
+        s.memory.learn,
+    );
+    b.end(panel);
+    b.f.gap(16);
+    b.cut();
+    let name = |goes: &Goes| match goes {
+        Goes::To(name) => name.clone(),
+        Goes::Here | Goes::Off => "this PC".into(),
+    };
+    match (&used, &s.memory.agreed) {
+        _ if !s.auto_start_brain => {
+            let text = "Memory is used only with the brain that Parachute starts itself: see General.";
+            b.f.text(PLAIN, Font::Sub, Ink::Stopped, text);
+        }
+        (Some(Goes::To(name)), _) => {
+            let text = format!("The part that fits goes to {name}, together with your request.");
+            b.f.strip(PLAIN, Icon::Globe, &text);
+        }
+        (Some(_), _) => b.f.strip(PLAIN, Icon::Lock, "Your memory stays on this PC."),
+        _ if planner == Goes::Off => {
+            let text = "Pick who plans the steps first, under Model.";
+            b.f.text(PLAIN, Font::Sub, Ink::Muted, text);
+        }
+        (None, Some(agreed)) if s.memory.on => {
+            let text = format!(
+                "You agreed to this for {}. The model is from {} now, so nothing is sent until you switch it on again.",
+                name(agreed),
+                name(&planner)
+            );
+            b.f.text(PLAIN, Font::Sub, Ink::Stopped, &text);
+        }
+        _ => {
+            b.f.text(PLAIN, Font::Sub, Ink::Muted, "Off. Nothing from your memory is sent.")
+        }
+    }
+    b.group();
+    let panel = b.panel();
+    let count = match memory.count {
+        0 => "Nothing learned yet".to_string(),
+        1 => "It remembers 1 thing".into(),
+        n => format!("It remembers {n} things"),
+    };
+    let means = match (&memory.problem, memory.outside) {
+        (Some(problem), _) => problem.clone(),
+        (None, 0) => "With learning on, say \"remember that ...\", or just use Parachute.".into(),
+        (None, 1) => "Another program changed one of them. That one is not used.".into(),
+        (None, n) => format!("Another program changed {n} of them. Those are not used."),
+    };
+    b.words(&count, &means, 0);
+    b.between();
+    let (label, kind) = ("Show", Kind::QuietSmall(Some(Icon::Opens)));
+    let wide = b.f.button_width(&kind, label);
+    let means = match memory.sent {
+        Some(_) => "The exact text that went with a request.",
+        None => "Nothing since Parachute started.",
+    };
+    let middle = b.words("Sent last time", means, wide);
+    if memory.sent.is_some() {
+        b.f.button(SENT, kind, label, b.f.right - 16, (middle - 16, 32));
+        b.f.parts.last_mut().expect("just put").name = "Show what was sent last time".into();
+    }
+    b.end(panel);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::layout::fake::{Letters, check};
+    use crate::session::Memo;
 
     /// 1080p, 1366 x 768, 1080p at 200 %, 1024 x 768 at 150 % and at 200 %.
     const SCREENS: [(i32, i32); 5] = [(1920, 1040), (1366, 720), (960, 492), (682, 464), (640, 346)];
@@ -1087,6 +1239,7 @@ mod tests {
         saved: Vec<Option<bool>>,
         screens: Vec<(Display, String)>,
         apps: Vec<String>,
+        memory: Memories,
     }
 
     impl Case {
@@ -1111,6 +1264,16 @@ mod tests {
                 ],
                 screens: screens.map(|s| (Display::Path(s.into()), s.to_string())).into(),
                 apps: (1..=14).map(|n| format!("Program {n}.exe")).collect(),
+                memory: Memories {
+                    there: true,
+                    count: 12,
+                    outside: 2,
+                    sent: Some(Memo {
+                        text: "Stated preferences:\nI use Edge".into(),
+                        to: Goes::Here,
+                    }),
+                    problem: None,
+                },
             }
         }
 
@@ -1128,6 +1291,7 @@ mod tests {
                 apps: &self.apps,
                 speech: None,
                 asked: Some(Speech::To("OpenAI".into())),
+                memory: &self.memory,
                 note: None,
                 part: 0,
                 find: None,
@@ -1139,9 +1303,20 @@ mod tests {
         page.parts.iter().map(|p| p.id).filter(|id| *id != PLAIN).collect()
     }
 
-    fn overs() -> [Over; 5] {
+    fn overs() -> [Over; 8] {
         let microphone = Over::Microphone(ENGINES[0].stt.into());
-        [Over::Providers, Over::Screens, Over::Apps, Over::Drive, microphone]
+        let memory = Over::Memory(Goes::To("Anthropic".into()));
+        let (sent, learning) = (Over::Sent, Over::Learning);
+        [
+            Over::Providers,
+            Over::Screens,
+            Over::Apps,
+            sent,
+            Over::Drive,
+            microphone,
+            memory,
+            learning,
+        ]
     }
 
     /// Every part of every page, on every screen.
@@ -1153,11 +1328,16 @@ mod tests {
                 over: Some(over),
                 ..case.view(Tab::Model)
             }));
-            for (sure, entering) in [(true, None), (false, Some(6))] {
+            let more = [
+                (Tab::Keys, true, None),
+                (Tab::Keys, false, Some(6)),
+                (Tab::Memory, true, None),
+            ];
+            for (tab, sure, entering) in more {
                 views.push(View {
                     sure,
                     entering,
-                    ..case.view(Tab::Keys)
+                    ..case.view(tab)
                 });
             }
             for mut view in views {
@@ -1197,7 +1377,20 @@ mod tests {
                 // What moves on does not come twice.
                 let fixed = PAGE..PROVIDER;
                 let always = fixed.contains(id) || (EARLIER..=NOTE).contains(id) || [WHO, SAVE, SHORTCUTS].contains(id);
-                let no = [DRIVE_NO, VOICE_NO, DELETE_ALL, DELETE_NOT, DELETE_SURE].contains(id);
+                let no = [
+                    DRIVE_NO,
+                    VOICE_NO,
+                    MEMORY_NO,
+                    LEARN_NO,
+                    DELETE_ALL,
+                    DELETE_NOT,
+                    DELETE_SURE,
+                    OPEN_FILE,
+                    ERASE,
+                    ERASE_NOT,
+                    ERASE_SURE,
+                ]
+                .contains(id);
                 let times = seen.iter().filter(|(other, _)| other == id).count();
                 assert!(always || no || times == 1, "{name}: {id} {text} is there {times} times");
             }
@@ -1233,8 +1426,13 @@ mod tests {
 
     #[test]
     fn a_yes_is_only_below_the_end_of_its_question() {
-        let (case, [.., drive, microphone]) = (Case::new("openai"), overs());
-        for (over, no, yes) in [(drive, DRIVE_NO, DRIVE_YES), (microphone, VOICE_NO, VOICE_YES)] {
+        let (case, [.., drive, microphone, memory, learning]) = (Case::new("openai"), overs());
+        for (over, no, yes) in [
+            (drive, DRIVE_NO, DRIVE_YES),
+            (microphone, VOICE_NO, VOICE_YES),
+            (memory, MEMORY_NO, MEMORY_YES),
+            (learning, LEARN_NO, LEARN_YES),
+        ] {
             let mut view = View {
                 over: Some(&over),
                 ..case.view(Tab::Safety)
@@ -1257,7 +1455,7 @@ mod tests {
             }
         }
         all(&case, |view, pages, name, _| {
-            let yes = [DRIVE_YES, VOICE_YES];
+            let yes = [DRIVE_YES, VOICE_YES, MEMORY_YES, LEARN_YES];
             let there = pages.iter().any(|p| ids(p).iter().any(|id| yes.contains(id)));
             assert_eq!(there, view.asks().is_some(), "{name}");
         });
@@ -1347,6 +1545,64 @@ mod tests {
         // There is no OpenAI key here.
         assert!(off(&case, Tab::Voice, None, VOICE));
         assert!(!off(&case, Tab::Voice, Some(Speech::To("OpenAI".into())), VOICE));
+    }
+
+    #[test]
+    fn the_memory_page_says_who_gets_it_and_when_nobody_does() {
+        let mut case = Case::new("");
+        let shown = |case: &Case, sure: bool| {
+            let view = View {
+                sure,
+                ..case.view(Tab::Memory)
+            };
+            page(&view, &Letters, SCREENS[0]).page
+        };
+        let says = |case: &Case, text: &str| shown(case, false).parts.iter().any(|p| p.text.contains(text));
+        let using = |case: &Case| {
+            let part = shown(case, false).parts.into_iter().find(|p| p.id == MEMORY).unwrap();
+            (part.on, part.off)
+        };
+        assert_eq!(using(&case), (false, true), "there is no model yet");
+        assert!(says(&case, "under Model"));
+        case.settings.provider = Some("anthropic:a-model".into());
+        assert_eq!(using(&case), (false, false));
+        assert!(says(&case, "Off. Nothing from your memory is sent."));
+        case.settings.memory.on = true;
+        case.settings.memory.agreed = Some(Goes::To("Anthropic".into()));
+        assert_eq!(using(&case), (true, false));
+        assert!(says(&case, "goes to Anthropic"));
+        // Another company was not agreed to.
+        case.settings.provider = Some("openai:a-model".into());
+        assert_eq!(using(&case), (false, false));
+        assert!(says(
+            &case,
+            "You agreed to this for Anthropic. The model is from OpenAI now"
+        ));
+        case.settings.provider = Some("anthropic:a-model".into());
+        case.settings.auto_start_brain = false;
+        assert_eq!(using(&case), (false, true));
+        assert!(says(&case, "see General"));
+        // Forgetting takes two presses, in two places of the foot.
+        let there = |sure| ids(&shown(&case, sure));
+        assert!(there(false).contains(&ERASE) && !there(false).contains(&ERASE_SURE));
+        assert!(there(true).contains(&ERASE_SURE) && !there(true).contains(&ERASE));
+        // And there has to be something.
+        case.memory = Memories::default();
+        for id in [ERASE, OPEN_FILE, SENT] {
+            assert!(!ids(&shown(&case, false)).contains(&id), "{id}");
+        }
+    }
+
+    #[test]
+    fn the_foot_of_the_model_page_says_when_the_memory_stays() {
+        let mut case = Case::new("openai");
+        let stays = |case: &Case| case.view(Tab::Model).who().contains("Nothing from your memory");
+        assert!(!stays(&case));
+        case.settings.memory.on = true;
+        case.settings.memory.agreed = Some(Goes::To("Anthropic".into()));
+        assert!(stays(&case));
+        case.settings.memory.agreed = Some(Goes::To("OpenAI".into()));
+        assert!(!stays(&case));
     }
 
     #[test]

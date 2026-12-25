@@ -1074,6 +1074,12 @@ file, read it, erase it.
 **Must not change:** `MAX_MEMORY_CHARS`; the fence; per-app notes' own file
 and rules; run logs stay free of memory.
 
+**As built, second half (`windows/memory-3-switch`).** Three differences from
+the brief. The question names 1,500 characters, the most that is ever chosen,
+not 2,000, the most the brain takes. `app_notes` moves to PR M3, where the
+notes are shown. The first-run pages say nothing about memory, because it
+cannot be on then; the Memory page, the Model page and the ask box do.
+
 **As built, first half** (everything but the pages, the disclosure and
 `app_notes`, which come with the switches):
 

@@ -13,13 +13,16 @@ use freefall_windows_app::consent;
 use freefall_windows_app::hotkey::{DEFAULT_OPEN, Hotkey};
 use freefall_windows_app::secrets::{Secret, SecretStore};
 use freefall_windows_app::settings;
+use freefall_windows_app::settings_page::Tab;
 use freefall_windows_app::win::ask_box::{ANSWER, CLOSE, FIELD, SEND, STATE, WHO};
 use freefall_windows_app::win::cred_manager::{self, CredManager};
 use freefall_windows_app::win::settings_window::{
-    CONFIRM, DRAW, DRIVE, DRIVE_NO, DRIVE_YES, LIGHT, LOOK, MODEL, ONE_APP, OPEN_KEY, PAGE, PROVIDER, PROVIDER_ROW,
-    SAVE, SCREEN_ROW, SHORTCUTS, STOP_KEY, WAIT_MORE, WHICH_SCREEN,
+    CONFIRM, DRAW, DRIVE, DRIVE_NO, DRIVE_YES, ERASE, ERASE_SURE, LEARN, LEARN_YES, LIGHT, LOOK, MEMORY, MEMORY_YES,
+    MODEL, ONE_APP, OPEN_KEY, PAGE, PROVIDER, PROVIDER_ROW, SAVE, SCREEN_ROW, SENT, SHORTCUTS, STOP_KEY, WAIT_MORE,
+    WHICH_SCREEN,
 };
 use freefall_windows_app::win::{PAGES_CLASS, SETTINGS_CLASS, TRAY_CLASS, WINDOW_CLASS, tray};
+use freefall_windows_app::{memory, seal};
 use windows::Win32::Foundation::{FILETIME, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::System::RestartManager::{
     CCH_RM_SESSION_KEY, RM_UNIQUE_PROCESS, RmEndSession, RmRegisterResources, RmShutdown, RmStartSession,
@@ -992,6 +995,116 @@ fn a_request_typed_in_the_box_runs_and_the_agent_cannot_send_one() {
             // SAFETY: as above.
             unsafe { GetWindowRect(control(SEND).unwrap(), &mut r) }.unwrap();
         }
+    }
+}
+
+/// Memory from the switch to the file and back: nothing is kept before the
+/// yes, the user's words are kept after it, and forgetting leaves no file.
+/// The demo model stays on this computer.
+#[test]
+fn memory_is_switched_on_used_and_forgotten() {
+    if !real_desktop() {
+        return;
+    }
+    let keys = CredManager::default();
+    let sealed_before = keys.names().unwrap().iter().any(|name| name == seal::NAME);
+    accepted(&[]);
+    let settings = settings::path(&app_data());
+    std::fs::write(&settings, r#"{"version": 1, "provider": "fake:demo"}"#).unwrap();
+    let kept = || {
+        let files = std::fs::read_dir(memory::folder(&app_data()))
+            .into_iter()
+            .flatten()
+            .flatten();
+        files
+            .map(|f| std::fs::read_to_string(f.path()).unwrap_or_default())
+            .collect::<String>()
+    };
+    let app = App::start_new(&["--tray"]);
+    let (tray, main) = (app.window(TRAY_CLASS), app.window(WINDOW_CLASS));
+    let theirs = click_target();
+    let ask = |text: &str| {
+        allow_front(theirs, &app);
+        post(tray, TRAY_MESSAGE, 0, NIN_SELECT as isize);
+        // SAFETY: a control of the program under test.
+        let control = |id: i32| unsafe { GetDlgItem(Some(main), id) };
+        let state = || control(STATE).map(says).unwrap_or_default();
+        until("the box in front", || {
+            pump();
+            // SAFETY: no arguments.
+            (unsafe { GetForegroundWindow() } == main).then_some(())
+        });
+        std::thread::sleep(Duration::from_millis(1500));
+        let field = control(FIELD).unwrap();
+        for unit in text.encode_utf16() {
+            post(field, WM_CHAR, unit.into(), 0);
+        }
+        until("the text", || (says(field) == text).then_some(()));
+        enter(main, 0);
+        until("the request to start", || {
+            pump();
+            (!state().contains("Nothing is running")).then_some(())
+        });
+        let start = Instant::now();
+        while state() != "Done. Nothing is running." {
+            pump();
+            assert!(start.elapsed() < Duration::from_secs(60), "{}", state());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    ask("remember that I use Firefox");
+    assert_eq!(kept(), "", "nothing before the yes");
+
+    let window = settings_window(&app);
+    let control = |id: i32| {
+        // SAFETY: a control of the program under test.
+        until("a control", || unsafe { GetDlgItem(Some(window), id) }.ok())
+    };
+    // SAFETY: as above.
+    let there = |id: i32| unsafe { GetDlgItem(Some(window), id) }.is_ok();
+    let page = || {
+        post(window, WM_COMMAND, Tab::Memory.id() as usize, 0);
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    let yes = |switch: i32, yes: i32| {
+        post(control(switch), BM_CLICK, 0, 0);
+        let button = control(yes);
+        std::thread::sleep(Duration::from_millis(900));
+        post(button, BM_CLICK, 0, 0);
+        until("the page again", || there(switch).then_some(()));
+    };
+    page();
+    assert!(!there(ERASE) && !there(SENT), "there is nothing yet");
+    yes(MEMORY, MEMORY_YES);
+    yes(LEARN, LEARN_YES);
+    until("both in the file", || {
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&settings).ok()?).ok()?;
+        (v["memory"]["use"] == true && v["memory"]["learn"] == true).then_some(())
+    });
+
+    ask("remember that I use Edge, not Chrome");
+    ask("what is on my screen?");
+    ask("what is on my screen?");
+    let text = kept();
+    assert!(text.contains("I use Edge, not Chrome"), "{text}");
+    assert!(!text.contains("Firefox"), "that was before the yes: {text}");
+
+    page();
+    assert!(there(SENT), "the last requests took it along");
+    post(control(ERASE), BM_CLICK, 0, 0);
+    std::thread::sleep(Duration::from_millis(900));
+    assert_ne!(kept(), "", "one press forgets nothing");
+    post(control(ERASE_SURE), BM_CLICK, 0, 0);
+    until("no file", || {
+        let mut left = std::fs::read_dir(memory::folder(&app_data())).into_iter().flatten();
+        left.next().is_none().then_some(())
+    });
+    page();
+    assert!(!there(ERASE) && !there(SENT));
+    drop(app);
+    if !sealed_before {
+        keys.delete(seal::NAME).unwrap();
     }
 }
 

@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::secrets::SecretStore;
 
 /// The key's name in Credential Manager.
-const NAME: &str = "state-seal";
+pub const NAME: &str = "state-seal";
 
 /// The key, made on first use.
 pub fn key(keys: &dyn SecretStore) -> Result<Secret, String> {
