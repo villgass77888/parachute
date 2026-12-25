@@ -1558,3 +1558,20 @@ or Alt, so until the drive mode is on only keys like F2 or Page Down can be lear
 
 Not done yet: how many failures there were is only counted since Parachute started, until it
 is a lesson. A deleted shortcut comes back when it works again.
+
+---
+
+Phase 2, branch `windows/memory-6-left-out`: an app that the memory stays out of.
+
+- "Apps left out" on the Memory page lists the apps that can be shared, those shared before
+  and those left out, with a switch each. In a request that shares only such an app nothing
+  is learned and nothing is sent along. What was about the app is deleted, after a question
+  in the row; "Cancel" is where the switch was. The rule itself was there since memory 2.
+- The Memory page had grown a second part. Who gets the memory is now said by the switch
+  itself instead of a strip below it, and the page is one part again.
+- **On the real desktop:** the switch, the question, its no, its yes, and back again.
+
+**It counts only when one app is shared.** With the whole screen shared the app does not know
+where a request will go, so there a left out app can still be named in a request that is kept.
+
+Not done yet: per-app notes, pausing an entry by hand, a copy of the file, and the numbers.

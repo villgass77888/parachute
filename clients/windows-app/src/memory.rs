@@ -14,7 +14,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use freefall_client_core::memory::entry::Outcome;
+use freefall_client_core::memory::entry::{Outcome, app_name};
 use freefall_client_core::memory::learn::{End, Step, corrects};
 use freefall_client_core::memory::stated::stated;
 use freefall_client_core::memory::{Class, Entry, Loaded, Memory, New, Source, from_json};
@@ -77,6 +77,13 @@ impl Memories {
     pub fn outside(&self) -> usize {
         self.entries.iter().filter(|e| e.outside).count()
     }
+
+    /// So many are about this app.
+    pub fn about(&self, app: &str) -> usize {
+        let app = app_name(app);
+        let is = |e: &&Entry| e.app.as_deref() == Some(&*app);
+        self.entries.iter().filter(is).count()
+    }
 }
 
 /// Which of the groups on the page an entry is in.
@@ -97,6 +104,8 @@ pub enum Act {
     Add(String),
     /// Do something with entry `id`, which said `seen` on the page.
     On { id: u64, seen: String, what: Do },
+    /// Delete all that is about this app.
+    ForgetApp(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,6 +201,11 @@ impl Keeper {
                 };
                 self.memory.add(new, seconds(now)).map(drop)
             }
+            Act::ForgetApp(app) => {
+                self.memory.erase_app(&app);
+                self.failed.retain(|(of, _), _| app_name(of) != app_name(&app));
+                Ok(())
+            }
             Act::On { id, seen, what } => {
                 // Another program may have written the file since the page was
                 // drawn. A yes is for what was on it.
@@ -226,18 +240,17 @@ impl Keeper {
     /// second value is what they should know.
     pub fn begin(&mut self, run: u64, what: &What, s: &Settings, now: SystemTime) -> (Memo, Option<String>) {
         self.running = None;
-        let Remember { learn, not_in, .. } = &s.memory;
+        let Remember { learn, .. } = &s.memory;
         let to = s.memory_to();
         let app = s
             .private_app
             .clone()
             .filter(|_| s.capture == crate::settings::Capture::App);
-        let bare = |name: &str| freefall_client_core::memory::entry::app_name(name);
         // What is done with passwords, and where the user said so, is not
         // looked at, and nothing goes there.
         let left_out = app
             .as_deref()
-            .is_some_and(|app| is_password_manager(app, "") || not_in.iter().any(|other| bare(other) == bare(app)));
+            .is_some_and(|app| is_password_manager(app, "") || s.memory.left_out(app));
         if (to.is_none() && !learn) || left_out {
             return (Memo::default(), None);
         }
@@ -954,5 +967,29 @@ mod tests {
         request(&mut k, 15, "close the window", &on(), Report::Stopped);
         request(&mut k, 16, "no, leave it", &in_app("excel"), Report::Done);
         assert_eq!(of(&mut k, Class::Lesson).len(), 1);
+    }
+
+    #[test]
+    fn an_app_that_is_left_out_is_forgotten_and_no_other() {
+        let f = Folder::new("left-out");
+        let mut k = f.keeper();
+        let (excel, other) = (in_app("EXCEL.EXE"), in_app("notepad"));
+        for (run, s) in [(1, &excel), (2, &other), (3, &on())] {
+            steps(&mut k, run, s, &[("press f2", None)], Report::Done);
+        }
+        assert_eq!(k.look(at(0)).about("excel.exe"), 2, "the request and the shortcut");
+        k.act(Act::ForgetApp("Excel".into()), at(0)).unwrap();
+        let look = k.look(at(0));
+        assert_eq!(
+            (look.about("excel"), look.about("notepad"), look.entries.len()),
+            (0, 2, 3)
+        );
+        assert!(!f.text().contains("excel"));
+        let mut s = excel.clone();
+        s.memory.leave_out("excel", true);
+        steps(&mut k, 4, &s, &[("press f2", None)], Report::Done);
+        assert_eq!(k.look(at(0)).about("excel"), 0);
+        s.memory.leave_out("Excel.exe", false);
+        assert!(!s.memory.left_out("excel"));
     }
 }

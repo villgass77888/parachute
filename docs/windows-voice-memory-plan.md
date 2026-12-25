@@ -1175,9 +1175,9 @@ own, not below the switches: the window shows parts instead of scrolling, and
 the list would have begun on the second part. The commands go straight from the
 window to the store, because both are on the UI thread; there is no
 `Command::Memory*`. Each carries the text that the user saw. A new entry gets
-its class from its words, so there is one "Add something". Left for the second
-half: excluding an app, erasing one class, pausing by hand, export, `stats`,
-`app_notes`.
+its class from its words, so there is one "Add something". Excluding an app
+came with `windows/memory-6-left-out`. Still left: erasing one class, pausing
+by hand, export, `stats`, `app_notes`.
 
 ---
 

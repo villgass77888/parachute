@@ -30,7 +30,7 @@ use freefall_client_core::protocol::Mode;
 use freefall_windows::win;
 use freefall_windows::winlist::RawWindow;
 use freefall_windows_app::ask_box::View;
-use freefall_windows_app::memory::Memories;
+use freefall_windows_app::memory::{Act, Memories};
 use freefall_windows_app::pill::Question;
 use freefall_windows_app::secrets::{self, Secret, SecretStore};
 use freefall_windows_app::settings::Settings;
@@ -39,9 +39,9 @@ use freefall_windows_app::shell::Event;
 use freefall_windows_app::voice::Voice;
 use freefall_windows_app::win::mark::{self, MARK_CLASS};
 use freefall_windows_app::win::settings_window::{
-    self, DELETE_ALL, DELETE_NOT, DELETE_SURE, ENGINE, ENTRY, ENTRY_SAVE, ERASE, ERASE_NOT, ERASE_SURE, Host, KEY_SET,
-    LEARN, LEARN_YES, MEMORY, MEMORY_NO, MEMORY_YES, ONE_APP, PAGE, PROVIDER, PROVIDER_ROW, SAVE, VOICE, VOICE_NO,
-    VOICE_YES,
+    self, BACK, DELETE_ALL, DELETE_NOT, DELETE_SURE, ENGINE, ENTRY, ENTRY_SAVE, ERASE, ERASE_NOT, ERASE_SURE, Host,
+    KEY_SET, LEARN, LEARN_YES, LEFT_OUT, MEMORY, MEMORY_NO, MEMORY_YES, MORE, ONE_APP, OUT_NO, OUT_ROW, OUT_YES, PAGE,
+    PROVIDER, PROVIDER_ROW, SAVE, VOICE, VOICE_NO, VOICE_YES,
 };
 use freefall_windows_app::win::window::{self, Spec, Window};
 use freefall_windows_app::win::{PILL_CLASS, SETTINGS_CLASS, WINDOW_CLASS, ask_box, pill};
@@ -580,6 +580,8 @@ struct Told {
     key_field: RefCell<Vec<bool>>,
     keys_changed: Cell<u32>,
     erased: Cell<u32>,
+    memory: RefCell<Memories>,
+    acts: RefCell<Vec<Act>>,
 }
 
 /// The store, shared with the test.
@@ -603,7 +605,7 @@ impl SecretStore for Shared {
 fn open_settings(told: &Rc<Told>, keys: &Rc<secrets::Fake>) -> HWND {
     let with = |t: &Rc<Told>| t.clone();
     let (a, b, c, d) = (with(told), with(told), with(told), with(told));
-    let e = with(told);
+    let (e, f, g) = (with(told), with(told), with(told));
     settings_window::register().unwrap();
     settings_window::open(Host {
         settings: Box::new(move || a.settings.borrow().clone()),
@@ -615,16 +617,18 @@ fn open_settings(told: &Rc<Told>, keys: &Rc<secrets::Fake>) -> HWND {
         keys_changed: Box::new(move || c.keys_changed.set(c.keys_changed.get() + 1)),
         key_field: Box::new(move |open| d.key_field.borrow_mut().push(open)),
         forget: Box::new(|| Ok(())),
-        memory: Box::new(|| Memories {
+        memory: Box::new(move || Memories {
             there: true,
-            entries: Vec::new(),
-            ..Memories::default()
+            ..f.memory.borrow().clone()
         }),
         erase: Box::new(move || {
             e.erased.set(e.erased.get() + 1);
             Ok(())
         }),
-        act: Box::new(|_| Ok(())),
+        act: Box::new(move |act| {
+            g.acts.borrow_mut().push(act);
+            Ok(())
+        }),
         open_file: Box::new(|| Ok(())),
     })
     .unwrap();
@@ -761,6 +765,46 @@ fn the_memory_page_asks_first_and_forgets_only_on_a_second_press() {
     assert!(learns());
     click(LEARN);
     assert!(!learns(), "off at once");
+
+    // Leave out an app that is not open, but was shared before.
+    let mut kept = freefall_client_core::memory::Memory::default();
+    kept.worked("made-up.exe", "f2", "change it", 0).unwrap();
+    told.memory.borrow_mut().entries = kept.entries().to_vec();
+    told.settings.borrow_mut().private_app = Some("made-up.exe".into());
+    // SAFETY: a window of this thread, or none.
+    let there = |id: i32| unsafe { GetDlgItem(Some(hwnd), id) }.is_ok();
+    let text = |hwnd: HWND| {
+        let mut name = [0; 200];
+        // SAFETY: a control of this thread and a valid buffer.
+        let n = unsafe { GetWindowTextW(hwnd, &mut name) };
+        String::from_utf16_lossy(&name[..n as usize])
+    };
+    let find = || {
+        click(LEFT_OUT);
+        loop {
+            let mine = |id: &i32| there(*id) && text(control(*id)).contains("made-up.exe");
+            if let Some(id) = (OUT_ROW..OUT_ROW + 200).find(mine) {
+                return id;
+            }
+            click(MORE);
+        }
+    };
+    let out = || told.settings.borrow().memory.left_out("MADE-UP");
+    let row = find();
+    double(row, OUT_NO);
+    assert!(!out() && there(row), "a question first");
+    click(row);
+    click(OUT_YES);
+    assert!(out());
+    assert_eq!(*told.acts.borrow(), [Act::ForgetApp("made-up.exe".into())]);
+    // Back again without a question: nothing is lost by it.
+    told.memory.borrow_mut().entries.clear();
+    click(row);
+    assert!(!out() && there(row));
+    click(row);
+    assert!(out(), "nothing to delete, nothing to ask");
+    assert_eq!(told.acts.borrow().len(), 1);
+    click(BACK);
 
     double(ERASE, ERASE_SURE);
     assert_eq!(told.erased.get(), 0, "the end of a double click");

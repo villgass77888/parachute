@@ -53,6 +53,10 @@ pub const WORDS_SAVE: i32 = 274;
 pub const WORDS_LEAVE: i32 = 275;
 pub const FORGET_ONE: i32 = 276;
 pub const KEEP_ONE: i32 = 277;
+pub const LEFT_OUT: i32 = 278;
+/// Leave this app out and forget what is about it, or not.
+pub const OUT_YES: i32 = 279;
+pub const OUT_NO: i32 = 290;
 /// All, then each group.
 pub const GROUP: i32 = 280;
 /// Plus the row.
@@ -101,6 +105,8 @@ pub const USE: i32 = 4000;
 pub const USE_LAST: i32 = 4999;
 pub const SCREEN_ROW: i32 = 450;
 pub const APP_ROW: i32 = 500;
+/// The same apps, to leave them out of the memory.
+pub const OUT_ROW: i32 = 750;
 /// So many apps are listed at most.
 pub const APPS: usize = 200;
 
@@ -214,6 +220,8 @@ pub enum Row {
     Edit(u64),
     /// It asks whether this entry is to be deleted.
     Delete(u64),
+    /// It asks whether this app is to be left out, by where it is in the list.
+    LeaveOut(usize),
 }
 
 /// What is there in place of a page.
@@ -234,6 +242,8 @@ pub enum Over {
     Sent,
     /// All that is remembered.
     Entries,
+    /// The apps, to leave some out of the memory.
+    LeftOut,
 }
 
 /// All that the window shows, but not where.
@@ -326,6 +336,7 @@ impl View<'_> {
             Some(Over::Learning) => remember::LEARNING.0,
             Some(Over::Sent) => "Sent last time",
             Some(Over::Entries) => "What it remembers",
+            Some(Over::LeftOut) => "Apps left out",
         }
     }
 
@@ -340,6 +351,10 @@ impl View<'_> {
                  other programs."
             }
             Some(Over::Sent) => "The part of your memory that went along most recently, word for word.",
+            Some(Over::LeftOut) => {
+                "When you share only such an app, nothing is learned and nothing from your memory goes along. Password \
+                 managers are always left out."
+            }
             Some(Over::Entries) => "Change or delete anything here. It counts from your next request.",
             Some(Over::Drive | Over::Microphone(_) | Over::Memory(_) | Over::Learning) => "",
         }
@@ -828,6 +843,7 @@ fn fill(b: &mut Body, view: &View) {
         }
         Some(Over::Learning) => texts(b, &remember::LEARNING.1),
         Some(Over::Entries) => entries(b, view),
+        Some(Over::LeftOut) => left_out(b, view),
         Some(Over::Sent) => {
             let sent = view.memory.sent.as_ref().map_or("", |memo| &memo.text);
             for line in sent.lines() {
@@ -1214,12 +1230,12 @@ fn remembering(b: &mut Body, view: &View) {
     let (s, memory) = (view.settings, view.memory);
     let (planner, used) = (s.planner(), s.memory_to());
     let panel = b.panel();
-    let using = b.switch(
-        MEMORY,
-        "Use memory",
-        "A small part, picked to fit, goes with each request.",
-        used.is_some(),
-    );
+    let means = match &used {
+        Some(Goes::To(name)) => format!("A small part, picked to fit, goes to {name} with each request."),
+        Some(_) => "A small part, picked to fit, goes with each request. It stays on this PC.".into(),
+        None => "A small part, picked to fit, goes with each request.".into(),
+    };
+    let using = b.switch(MEMORY, "Use memory", &means, used.is_some());
     // Off can always be chosen.
     using.off = used.is_none() && (planner == Goes::Off || !s.auto_start_brain);
     b.between();
@@ -1230,8 +1246,10 @@ fn remembering(b: &mut Body, view: &View) {
         s.memory.learn,
     );
     b.end(panel);
-    b.f.gap(16);
-    b.cut();
+    if used.is_none() || !s.auto_start_brain {
+        b.f.gap(16);
+        b.cut();
+    }
     let name = |goes: &Goes| match goes {
         Goes::To(name) => name.clone(),
         Goes::Here | Goes::Off => "this PC".into(),
@@ -1241,11 +1259,8 @@ fn remembering(b: &mut Body, view: &View) {
             let text = "Memory is used only with the brain that Parachute starts itself: see General.";
             b.f.text(PLAIN, Font::Sub, Ink::Stopped, text);
         }
-        (Some(Goes::To(name)), _) => {
-            let text = format!("The part that fits goes to {name}, together with your request.");
-            b.f.strip(PLAIN, Icon::Globe, &text);
-        }
-        (Some(_), _) => b.f.strip(PLAIN, Icon::Lock, "Your memory stays on this PC."),
+        // The switch says it.
+        (Some(_), _) => {}
         _ if planner == Goes::Off => {
             let text = "Pick who plans the steps first, under Model.";
             b.f.text(PLAIN, Font::Sub, Ink::Muted, text);
@@ -1266,12 +1281,11 @@ fn remembering(b: &mut Body, view: &View) {
     let panel = b.panel();
     let count = match memory.entries.len() {
         0 => "Nothing learned yet".to_string(),
-        1 => "It remembers 1 thing".into(),
-        n => format!("It remembers {n} things"),
+        n => format!("It remembers {}", things(n)),
     };
     let means = match (&memory.problem, memory.outside()) {
         (Some(problem), _) => problem.clone(),
-        (None, 0) => "With learning on, say \"remember that ...\", or just use Parachute.".into(),
+        (None, 0) => "To add one, say \"remember that ...\".".into(),
         (None, 1) => "Another program changed one of them. That one is not used.".into(),
         (None, n) => format!("Another program changed {n} of them. Those are not used."),
     };
@@ -1294,6 +1308,64 @@ fn remembering(b: &mut Body, view: &View) {
         b.f.button(SENT, kind, label, b.f.right - 16, (middle - 16, 32));
         b.f.parts.last_mut().expect("just put").name = "Show what was sent last time".into();
     }
+    b.between();
+    let means = match s.memory.not_in.len() {
+        0 => "None. Password managers always are.".into(),
+        _ => s.memory.not_in.join(", "),
+    };
+    let kind = Kind::QuietSmall(Some(Icon::Opens));
+    let wide = b.f.button_width(&kind, "Change");
+    let middle = b.words("Apps left out", &means, wide);
+    b.f.button(LEFT_OUT, kind, "Change", b.f.right - 16, (middle - 16, 32));
+    b.f.parts.last_mut().expect("just put").name = "Change which apps are left out".into();
+    b.end(panel);
+}
+
+/// How many things, in words.
+fn things(n: usize) -> String {
+    match n {
+        1 => "1 thing".into(),
+        n => format!("{n} things"),
+    }
+}
+
+fn left_out(b: &mut Body, view: &View) {
+    if view.apps.is_empty() {
+        let text = "No app is open that can be shared. Open the one you mean, then come back here.";
+        b.f.text(PLAIN, Font::Body, Ink::Text, text);
+        return;
+    }
+    let panel = b.panel();
+    b.f.y += EDGE;
+    for (n, app) in view.apps.iter().take(APPS).enumerate() {
+        if n > 0 {
+            b.between();
+        }
+        let about = view.memory.about(app);
+        if view.row == Some(Row::LeaveOut(n)) {
+            // From the right. What changes nothing is where the switch was.
+            let ask = [(OUT_NO, "Cancel"), (OUT_YES, "Leave out")];
+            let kind = Kind::QuietSmall(None);
+            let wide: i32 = ask.iter().map(|(_, label)| b.f.button_width(&kind, label) + 4).sum();
+            let text = format!("{} about it will be deleted. It cannot be undone.", things(about));
+            let middle = b.words(&format!("Leave {app} out?"), &text, wide);
+            let (first, mut end) = (b.f.parts.len(), b.f.right - 16);
+            for (id, label) in ask {
+                end = b.f.button(id, kind.clone(), label, end, (middle - 16, 32)) - 4;
+            }
+            b.f.parts[first..].reverse();
+            continue;
+        }
+        let out = view.settings.memory.left_out(app);
+        let means = match (out, about) {
+            (true, _) => "Left out".into(),
+            (false, 0) => String::new(),
+            (false, about) => format!("It remembers {} about it", things(about)),
+        };
+        let switch = b.switch(OUT_ROW + n as i32, app, &means, out);
+        switch.name = format!("Leave {app} out of the memory");
+    }
+    b.f.y += EDGE;
     b.end(panel);
 }
 
@@ -1585,7 +1657,7 @@ mod tests {
         all
     }
 
-    fn overs() -> [Over; 9] {
+    fn overs() -> [Over; 10] {
         let microphone = Over::Microphone(ENGINES[0].stt.into());
         let memory = Over::Memory(Goes::To("Anthropic".into()));
         let (sent, learning) = (Over::Sent, Over::Learning);
@@ -1595,6 +1667,7 @@ mod tests {
             Over::Apps,
             sent,
             Over::Entries,
+            Over::LeftOut,
             Over::Drive,
             microphone,
             memory,
@@ -1632,6 +1705,11 @@ mod tests {
                     ..case.view(Tab::Memory)
                 });
             }
+            views.push(View {
+                over: Some(&Over::LeftOut),
+                row: Some(Row::LeaveOut(0)),
+                ..case.view(Tab::Memory)
+            });
             for mut view in views {
                 let name = format!("{:?} {:?} {:?} on {work:?}", view.tab, view.over, view.row);
                 let parts = page(&view, &Letters, work).parts;
@@ -1896,6 +1974,31 @@ mod tests {
         assert!(stays(&case));
         case.settings.memory.agreed = Some(Goes::To("OpenAI".into()));
         assert!(!stays(&case));
+    }
+
+    #[test]
+    fn an_app_is_left_out_with_a_question_where_the_switch_was() {
+        let mut case = Case::new("openai");
+        case.settings.memory.leave_out(&case.apps[0].to_uppercase(), true);
+        let of = |row| {
+            page(
+                &View {
+                    over: Some(&Over::LeftOut),
+                    row,
+                    ..case.view(Tab::Memory)
+                },
+                &Letters,
+                SCREENS[0],
+            )
+            .page
+            .parts
+        };
+        let (parts, asked) = (of(None), of(Some(Row::LeaveOut(1))));
+        let get = |parts: &[Part], id: i32| parts.iter().find(|p| p.id == id).cloned();
+        assert!(get(&parts, OUT_ROW).unwrap().on && !get(&parts, OUT_ROW + 1).unwrap().on);
+        let ([x, _, w, _], [nx, _, nw, _]) = (get(&parts, OUT_ROW + 1).unwrap().at, get(&asked, OUT_NO).unwrap().at);
+        assert!(nx <= x && x + w <= nx + nw, "a double click changes nothing");
+        assert!(get(&asked, OUT_YES).is_some() && get(&asked, OUT_ROW + 1).is_none());
     }
 
     #[test]
