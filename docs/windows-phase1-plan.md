@@ -317,7 +317,7 @@ silently drops the Windows branches in core and the `platform` field.
    .venv\Scripts\python.exe scripts\ci\gate.py leaks
    .venv\Scripts\python.exe scripts\ci\gate.py conflicts
    ```
-   Baseline to hold: 420 Rust tests pass (since PR 4), clippy clean.
+   Baseline to hold: 431 Rust tests pass (since PR 5), clippy clean.
    - **Linux view** (needs yes C once: `rustup target add
      x86_64-unknown-linux-gnu --toolchain 1.98.1`). For every PR that
      touches `clients/core`, `clients/protocol`, `clients/linux` or the new
@@ -599,6 +599,8 @@ embedding program. No "approve all" switch.
 
 ### PR 5: Windows runtime: sessions, hooks, own windows, emergency release
 
+**Built**, in review. Results in the progress log.
+
 **Goal.** CI notes that building the Windows backends a second time in one
 process "is not supported yet". A tray app runs many sessions, for days.
 
@@ -625,7 +627,9 @@ process "is not supported yet". A tray app runs many sessions, for days.
 - If yes B is given: before a drive session posts its first event it sends
   one tagged mouse move of zero distance and requires the hook to report
   it within 200 ms; otherwise the session stops as on hook loss. (Windows
-  can remove a slow low-level hook without telling the process.)
+  can remove a slow low-level hook without telling the process.) *Measured:
+  the hooks never see a relative move by zero; an absolute move to the pixel
+  the pointer is on is reported every time, and the pointer stays.*
 - At the end of `win::init`, check the thread really is per-monitor v2
   (`AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(),
   DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)`; the older "awareness"

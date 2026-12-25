@@ -14,8 +14,10 @@
 //!   element lines and posted window messages for raw lines in background
 //!   mode, never moving the pointer ([`background`]); SendInput tagged with
 //!   EVENT_TAG only in drive mode, refused while a modifier is held ([`keys`]).
-//! - user monitor: low-level keyboard and mouse hooks; Esc twice stops
-//!   everything, user input takes over ([`hooks`], `win::monitor`).
+//! - user monitor: low-level keyboard and mouse hooks, one pair for each
+//!   session; Esc twice stops everything, user input takes over ([`hooks`],
+//!   `win::monitor`).
+//! - many sessions in one process: `win::Runtime`.
 //!
 //! Everything that decides something is OS-neutral and tested on any OS.
 //! The `win` module only calls the Windows APIs and is compiled on Windows
@@ -133,15 +135,15 @@ pub fn explain(error: String) -> String {
 
 #[cfg(windows)]
 fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Result<(), String> {
-    win::init()?;
+    let runtime = win::Runtime::new()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
-    let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
-    let monitor = win::monitor::Monitor::start()?;
+    let background = a.mode == freefall_client_core::protocol::Mode::Background;
+    // The session owns the monitor; the hooks come off when it ends.
+    let (backends, user_events) = runtime.session(target, background)?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
         target: target.unwrap_or(FAKE_TARGET),
-        // The session owns the monitor; the hooks come off when it ends.
-        user_events: Box::new(move || monitor.drain()),
+        user_events,
         // What is shared, printed once the user said yes.
         consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
         owner_token,

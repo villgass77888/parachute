@@ -9,6 +9,8 @@
 //! and counts as the user's, which is the safe side. Background mode posts
 //! window messages that never pass through these hooks.
 
+use std::time::Duration;
+
 use freefall_client_core::safety::{UserEvent, UserEventKind};
 
 pub const WM_KEYDOWN: u32 = 0x0100;
@@ -68,6 +70,33 @@ pub fn counts_as_user_input(e: &UserEvent) -> bool {
         )
 }
 
+/// Windows takes a slow low-level hook away without telling its program. So
+/// before the first drive input the agent sends one tagged move of zero
+/// distance: the pointer stays, and hooks that are alive report it.
+pub fn is_proof(e: &UserEvent) -> bool {
+    e.tag == freefall_client_core::safety::EVENT_TAG && e.kind == UserEventKind::MouseMove
+}
+
+/// How long the hooks may take to report the move, and how often to look.
+pub const PROOF_WAIT: Duration = Duration::from_millis(200);
+const PROOF_LOOK: Duration = Duration::from_millis(5);
+
+/// True when `seen` (a count of [`is_proof`] events) rises after `nudge`
+/// within [`PROOF_WAIT`]. `pause` sleeps.
+pub fn prove(seen: &dyn Fn() -> u64, nudge: &mut dyn FnMut(), pause: &mut dyn FnMut(Duration)) -> bool {
+    let before = seen();
+    nudge();
+    let mut waited = Duration::ZERO;
+    while seen() == before {
+        if waited >= PROOF_WAIT {
+            return false;
+        }
+        pause(PROOF_LOOK);
+        waited += PROOF_LOOK;
+    }
+    true
+}
+
 /// KBDLLHOOKSTRUCT fields to an event. `extra` is dwExtraInfo.
 pub fn keyboard(wparam: u32, vk: u32, extra: usize, t: f64) -> Option<UserEvent> {
     let kind = match wparam {
@@ -102,6 +131,8 @@ pub fn mouse(wparam: u32, extra: usize, t: f64) -> Option<UserEvent> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
     use crate::keys::EXTRA_INFO;
     use freefall_client_core::safety::{Decision, InputArbiter};
@@ -164,5 +195,34 @@ mod tests {
         assert!(!user(keyboard(WM_KEYUP, 0x10, 0, 0.0)));
         assert!(!user(mouse(WM_LBUTTONUP, 0, 0.0)));
         assert!(!user(mouse(WM_MOUSEMOVE, 0, 0.0)));
+    }
+    #[test]
+    fn only_the_agents_own_move_proves_the_hooks() {
+        assert!(is_proof(&mouse(WM_MOUSEMOVE, EXTRA_INFO, 0.0).unwrap()));
+        assert!(!is_proof(&mouse(WM_MOUSEMOVE, 0, 0.0).unwrap()), "the user's mouse");
+        assert!(!is_proof(&mouse(WM_LBUTTONDOWN, EXTRA_INFO, 0.0).unwrap()));
+    }
+
+    #[test]
+    fn hooks_that_do_not_report_the_move_in_time_are_lost() {
+        let seen = Cell::new(7);
+        let waited = Cell::new(Duration::ZERO);
+        // Reported after 20 ms.
+        let alive = prove(&|| seen.get(), &mut || {}, &mut |d| {
+            waited.set(waited.get() + d);
+            if waited.get() >= Duration::from_millis(20) {
+                seen.set(8);
+            }
+        });
+        assert!(alive);
+        assert_eq!(waited.get(), Duration::from_millis(20));
+        // Reported while it was sent: no wait at all.
+        assert!(prove(&|| seen.get(), &mut || seen.set(9), &mut |_| panic!(
+            "no need to wait"
+        )));
+        // Never reported.
+        waited.set(Duration::ZERO);
+        assert!(!prove(&|| 0, &mut || {}, &mut |d| waited.set(waited.get() + d)));
+        assert_eq!(waited.get(), PROOF_WAIT);
     }
 }

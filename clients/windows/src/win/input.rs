@@ -4,8 +4,13 @@
 //! Drive mode: SendInput records tagged with EVENT_TAG in dwExtraInfo,
 //! refused while the user holds a modifier (keys the agent holds aside), kept
 //! on the target's window in Private mode; what the agent holds is tracked
-//! and released (`keys::drive`, `Input::release_all`).
+//! and released (`keys::drive`, `Input::release_all`). The hooks prove they
+//! are alive before the first of them ([`monitor::prove`]).
+//!
+//! Neither mode ever reaches a window of this process: Parachute does not
+//! click, scroll or type into itself.
 
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
 use freefall_client_core::backend::Input;
@@ -25,7 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::{monitor, probe};
 use crate::background::{self, Msg};
-use crate::keys::{self, EXTRA_INFO, Record};
+use crate::keys::{self, Down, EXTRA_INFO, Record};
 use crate::winlist;
 
 /// Holds what the agent holds down in drive mode, so the modifier guard
@@ -35,6 +40,42 @@ pub struct WinInput {
     held: Held,
     /// The layout the keys in `held` went down with (public #1561).
     held_layout: keys::HeldLayout<HKL>,
+    /// The hooks reported this session's first move.
+    hooks_proved: bool,
+}
+
+/// What this process holds down, whichever thread or session pressed it.
+static DOWN: Mutex<Down> = Mutex::new(Down::new());
+/// How long [`emergency_release`] waits for a SendInput call to return.
+const RELEASE_WAIT: Duration = Duration::from_millis(500);
+
+/// Let go of everything the agent holds, from any thread: for a stop that
+/// cannot wait for the session thread. Returns how many records went out.
+/// It does not stop the session, which could press again: set its stop flag
+/// first (`Client::set_stop_flag`).
+pub fn emergency_release() -> Result<usize, String> {
+    let step = Duration::from_millis(5);
+    let mut waited = Duration::ZERO;
+    loop {
+        match DOWN.try_lock() {
+            Ok(down) => return release(down),
+            Err(TryLockError::Poisoned(p)) => return release(p.into_inner()),
+            Err(TryLockError::WouldBlock) if waited < RELEASE_WAIT => {
+                std::thread::sleep(step);
+                waited += step;
+            }
+            Err(TryLockError::WouldBlock) => return Err("input: a SendInput call does not return".into()),
+        }
+    }
+}
+
+fn release(mut down: MutexGuard<'_, Down>) -> Result<usize, String> {
+    let records = down.let_go();
+    let sent = send_with(&mut down, &records);
+    if sent < records.len() {
+        return Err("input: Windows blocked the emergency release".into());
+    }
+    Ok(sent)
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -44,6 +85,41 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
 /// The window is the bound instance's (same pid, same start time).
 fn owned_by(h: HWND, target: TargetBinding) -> bool {
     !h.0.is_null() && probe::pid_of(h) == target.pid && probe::start_time(target.pid) == Some(target.start_time)
+}
+
+/// The window belongs to this process.
+fn is_own(h: HWND) -> bool {
+    probe::pid_of(h) == std::process::id()
+}
+
+fn refuse_own(h: HWND) -> Result<(), String> {
+    if is_own(h) {
+        return Err(keys::OWN_WINDOW.into());
+    }
+    Ok(())
+}
+
+fn window_at(x: f64, y: f64) -> HWND {
+    // SAFETY: a plain query; callers check the window before use.
+    unsafe {
+        WindowFromPoint(POINT {
+            x: x.floor() as i32,
+            y: y.floor() as i32,
+        })
+    }
+}
+
+/// Where the pointer is, in physical pixels. None on a secure desktop.
+fn pointer() -> Option<(f64, f64)> {
+    let mut at = POINT::default();
+    // SAFETY: a valid out pointer.
+    unsafe { GetCursorPos(&mut at) }.ok()?;
+    Some((at.x as f64, at.y as f64))
+}
+
+fn front_window() -> HWND {
+    // SAFETY: a plain read; callers check the window before use.
+    unsafe { GetForegroundWindow() }
 }
 
 /// The target's control that takes keys: the thread's focus window; when
@@ -93,8 +169,8 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                     x: x.floor() as i32,
                     y: y.floor() as i32,
                 };
-                // SAFETY: plain queries; the result is checked before use.
-                let h = unsafe { WindowFromPoint(screen) };
+                let h = window_at(x, y);
+                refuse_own(h)?;
                 if !owned_by(h, target) {
                     return Err("off_target_window".into());
                 }
@@ -110,8 +186,8 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                     x: x.floor() as i32,
                     y: y.floor() as i32,
                 };
-                // SAFETY: as above.
-                let h = unsafe { WindowFromPoint(screen) };
+                let h = window_at(x, y);
+                refuse_own(h)?;
                 if !owned_by(h, target) {
                     return Err("off_target_window".into());
                 }
@@ -123,6 +199,7 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                 )?;
             }
             Msg::Key { msg, vk } => {
+                refuse_own(front_window())?;
                 let h = match focus {
                     Some(h) => h,
                     None => *focus.insert(focus_window(target)?),
@@ -133,6 +210,7 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                 post(h, msg, vk as usize, background::key_lparam(msg, scan, extended))?;
             }
             Msg::Char { unit } => {
+                refuse_own(front_window())?;
                 let h = match focus {
                     Some(h) => h,
                     None => *focus.insert(focus_window(target)?),
@@ -178,12 +256,20 @@ fn input(r: &Record) -> Option<INPUT> {
 
 /// One SendInput call; returns how many records Windows accepted.
 fn send(records: &[Record]) -> usize {
+    send_with(&mut DOWN.lock().unwrap_or_else(PoisonError::into_inner), records)
+}
+
+/// [`send`], noting in `down` what went down and up.
+fn send_with(down: &mut Down, records: &[Record]) -> usize {
     let inputs: Vec<INPUT> = records.iter().filter_map(input).collect();
     if inputs.is_empty() {
         return records.len();
     }
     // SAFETY: a slice of fully initialized INPUT records.
-    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) as usize }
+    let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) as usize };
+    // Batches are split at sleeps, so there is one input for each record.
+    down.apply(&records[..sent.min(records.len())]);
+    sent
 }
 
 /// The virtual screen and the foreground thread's keyboard layout.
@@ -196,7 +282,7 @@ fn screen_and_layout() -> (keys::VirtualScreen, HKL) {
             GetSystemMetrics(SM_CXVIRTUALSCREEN),
             GetSystemMetrics(SM_CYVIRTUALSCREEN),
         ];
-        let thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        let thread = GetWindowThreadProcessId(front_window(), None);
         (screen, GetKeyboardLayout(thread))
     }
 }
@@ -216,35 +302,29 @@ impl WinInput {
             &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,
             &keys::held_vks(&self.held),
         )?;
+        // Checked before anything is sent.
+        let (cursor, front) = (pointer().unwrap_or_default(), front_window());
+        keys::refuse_own_windows(events, cursor, &|x, y| is_own(window_at(x, y)), is_own(front))?;
         if let Some(target) = target {
             // Private mode: the pointer and the keys stay on the bound app,
-            // as in background mode. Checked before anything is sent.
-            let mut cursor = POINT::default();
-            // SAFETY: plain reads; results are checked before use.
-            let (cursor, front) = unsafe {
-                let _ = GetCursorPos(&mut cursor);
-                (cursor, GetForegroundWindow())
-            };
-            let on_target = |x: f64, y: f64| {
-                // SAFETY: a plain query; the window is checked against the target.
-                owned_by(
-                    unsafe {
-                        WindowFromPoint(POINT {
-                            x: x.floor() as i32,
-                            y: y.floor() as i32,
-                        })
-                    },
-                    target,
-                )
-            };
+            // as in background mode.
             keys::require_on_target(
                 events,
-                (cursor.x as f64, cursor.y as f64),
-                &on_target,
+                cursor,
+                &|x, y| owned_by(window_at(x, y), target),
                 owned_by(front, target),
             )?;
         }
         let (screen, front_layout) = screen_and_layout();
+        if !self.hooks_proved {
+            monitor::prove(&mut || {
+                // Not known where the pointer is: send nothing, prove nothing.
+                if let Some(Ok(there)) = pointer().map(|at| keys::move_to_itself(at, screen)) {
+                    send(&[there]);
+                }
+            })?;
+            self.hooks_proved = true;
+        }
         let layout = self.held_layout.for_batch(front_layout);
         // Checked again before each typed character after the first (#939
         // review): Esc, a takeover, a held modifier or another window in
@@ -253,9 +333,11 @@ impl WinInput {
         // SAFETY: GetAsyncKeyState only reads key state.
         let modifiers =
             |held: &Held| keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held));
-        // SAFETY: a plain read.
-        let front = || unsafe { GetForegroundWindow() }.0 as isize;
-        let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t));
+        let front = || front_window().0 as isize;
+        let on_target = |w: isize| {
+            let w = probe::hwnd(w);
+            !is_own(w) && target.is_none_or(|t| owned_by(w, t))
+        };
         let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
         let driven = keys::drive(
             events,
