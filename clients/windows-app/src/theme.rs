@@ -45,6 +45,8 @@ pub fn contrast(a: Rgb, b: Rgb) -> f64 {
 pub struct Tokens {
     pub emerald: Rgb,
     pub emerald_deep: Rgb,
+    /// In the drawn mark.
+    pub emerald_bright: Rgb,
     pub mist: Rgb,
     pub white: Rgb,
     pub canvas: Rgb,
@@ -84,6 +86,7 @@ impl Tokens {
         Ok(Tokens {
             emerald: color("emerald")?,
             emerald_deep: color("emerald_deep")?,
+            emerald_bright: color("emerald_bright")?,
             mist: color("mist")?,
             white: color("white")?,
             canvas: color("canvas")?,
@@ -115,6 +118,233 @@ impl Tokens {
         static TOKENS_READ: OnceLock<Tokens> = OnceLock::new();
         // The file is part of the program and a test reads it.
         TOKENS_READ.get_or_init(|| Tokens::read(TOKENS).expect("the built-in tokens"))
+    }
+}
+
+/// A colour laid over what is behind it, in thousandths: 1000 hides it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Paint {
+    pub rgb: Rgb,
+    pub alpha: u16,
+}
+
+impl Paint {
+    /// "#RRGGBB", or "#RRGGBB 4.5%".
+    fn parse(text: &str) -> Option<Paint> {
+        let (rgb, alpha) = match text.split_once(' ') {
+            None => (text, 1000.0),
+            Some((rgb, share)) => (rgb, share.strip_suffix('%')?.parse::<f64>().ok()? * 10.0),
+        };
+        let whole = (0.0..=1000.0).contains(&alpha).then_some(alpha.round() as u16)?;
+        Some(Paint {
+            rgb: Rgb::parse(rgb)?,
+            alpha: whole,
+        })
+    }
+
+    /// What is seen over `under`.
+    pub fn over(self, under: Rgb) -> Rgb {
+        let mix = |top: u8, under: u8| {
+            let a = u32::from(self.alpha);
+            ((u32::from(top) * a + u32::from(under) * (1000 - a) + 500) / 1000) as u8
+        };
+        let (t, u) = (self.rgb, under);
+        Rgb(mix(t.0, u.0), mix(t.1, u.1), mix(t.2, u.2))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+}
+
+/// Size, line height and weight of a kind of text, at 96 DPI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Type {
+    pub size: i32,
+    pub line: i32,
+    pub weight: i32,
+}
+
+/// The kinds of text on glass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Types {
+    pub display: Type,
+    pub title: Type,
+    pub heading: Type,
+    pub body: Type,
+    pub field: Type,
+    pub sub: Type,
+    pub caption: Type,
+    pub label: Type,
+    pub button: Type,
+    pub button_small: Type,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Radii {
+    pub card: i32,
+    pub question: i32,
+    pub compact: i32,
+    pub panel: i32,
+    pub strip: i32,
+    pub field: i32,
+    pub ask_field: i32,
+    pub segment: i32,
+    pub tile: i32,
+    pub tile_small: i32,
+    pub button: i32,
+    pub button_small: i32,
+    pub key_cap: i32,
+}
+
+/// The glass look in one theme (docs/windows-ui-design.md, section 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Glass {
+    pub tint: Rgb,
+    pub text: Rgb,
+    pub muted: Rgb,
+    pub emerald_text: Rgb,
+    pub ember_text: Rgb,
+    pub waiting_text: Rgb,
+    pub stopped_text: Rgb,
+    pub primary: Rgb,
+    pub primary_ink: Rgb,
+    pub ember: Rgb,
+    pub well: Rgb,
+    pub segment_text: Rgb,
+    pub tile_ink: Rgb,
+    pub focus: Rgb,
+    pub well_line: Paint,
+    pub panel: Paint,
+    pub panel_strong: Paint,
+    pub segment: Paint,
+    pub line: Paint,
+    pub quiet: Paint,
+    pub quiet_line: Paint,
+    pub tile: Paint,
+    pub tile_wait: Paint,
+    pub tile_stop: Paint,
+    pub tile_plain: Paint,
+    pub edge: Paint,
+    pub edge_top: Paint,
+    pub dash: Paint,
+    pub leak: Paint,
+    pub leak_live: Paint,
+    pub sheen: Paint,
+    pub grain: Paint,
+    pub shadow_far: Paint,
+    pub shadow_near: Paint,
+    /// From the card's top left corner: at once, and after a fifth of the way.
+    pub rim: [Paint; 2],
+    /// How much of the light around the card is shown.
+    pub halo_percent: u16,
+    pub radius: Radii,
+    pub space: [i32; 8],
+    pub types: Types,
+}
+
+impl Glass {
+    fn read(text: &str, theme: Theme) -> Result<Glass, String> {
+        let all: Value = serde_json::from_str(text).map_err(|e| format!("tokens.json: {e}"))?;
+        let all = &all["glass"];
+        let of = match theme {
+            Theme::Dark => &all["dark"],
+            Theme::Light => &all["light"],
+        };
+        let missing = |name: &str| format!("tokens.json: no glass {name}");
+        let parse = |v: &Value, name: &str| v.as_str().and_then(Paint::parse).ok_or(missing(name));
+        let paint = |name: &str| parse(&of[name], name);
+        let color = |name: &str| paint(name).and_then(|p| (p.alpha == 1000).then_some(p.rgb).ok_or(missing(name)));
+        let radius = |name: &str| {
+            let n = all["radius"][name].as_i64().filter(|n| (1..=100).contains(n));
+            n.map(|n| n as i32).ok_or(missing(name))
+        };
+        let kind = |name: &str| {
+            let v: Option<[i32; 3]> = serde_json::from_value(all["type"][name].clone()).ok();
+            v.map(|[size, line, weight]| Type { size, line, weight })
+                .ok_or(missing(name))
+        };
+        Ok(Glass {
+            tint: color("tint")?,
+            text: color("text")?,
+            muted: color("muted")?,
+            emerald_text: color("emerald_text")?,
+            ember_text: color("ember_text")?,
+            waiting_text: color("waiting_text")?,
+            stopped_text: color("stopped_text")?,
+            primary: color("primary")?,
+            primary_ink: color("primary_ink")?,
+            ember: color("ember")?,
+            well: color("well")?,
+            segment_text: color("segment_text")?,
+            tile_ink: color("tile_ink")?,
+            focus: color("focus")?,
+            well_line: paint("well_line")?,
+            panel: paint("panel")?,
+            panel_strong: paint("panel_strong")?,
+            segment: paint("segment")?,
+            line: paint("line")?,
+            quiet: paint("quiet")?,
+            quiet_line: paint("quiet_line")?,
+            tile: paint("tile")?,
+            tile_wait: paint("tile_wait")?,
+            tile_stop: paint("tile_stop")?,
+            tile_plain: paint("tile_plain")?,
+            edge: paint("edge")?,
+            edge_top: paint("edge_top")?,
+            dash: paint("dash")?,
+            leak: paint("leak")?,
+            leak_live: paint("leak_live")?,
+            sheen: paint("sheen")?,
+            grain: paint("grain")?,
+            shadow_far: paint("shadow_far")?,
+            shadow_near: paint("shadow_near")?,
+            rim: [parse(&of["rim"][0], "rim")?, parse(&of["rim"][1], "rim")?],
+            halo_percent: of["halo_percent"]
+                .as_u64()
+                .filter(|n| *n <= 100)
+                .ok_or(missing("halo_percent"))? as u16,
+            radius: Radii {
+                card: radius("card")?,
+                question: radius("question")?,
+                compact: radius("compact")?,
+                panel: radius("panel")?,
+                strip: radius("strip")?,
+                field: radius("field")?,
+                ask_field: radius("ask_field")?,
+                segment: radius("segment")?,
+                tile: radius("tile")?,
+                tile_small: radius("tile_small")?,
+                button: radius("button")?,
+                button_small: radius("button_small")?,
+                key_cap: radius("key_cap")?,
+            },
+            space: serde_json::from_value(all["space"].clone()).map_err(|_| missing("space"))?,
+            types: Types {
+                display: kind("display")?,
+                title: kind("title")?,
+                heading: kind("heading")?,
+                body: kind("body")?,
+                field: kind("field")?,
+                sub: kind("sub")?,
+                caption: kind("caption")?,
+                label: kind("label")?,
+                button: kind("button")?,
+                button_small: kind("button_small")?,
+            },
+        })
+    }
+
+    /// The look this program was built with.
+    pub fn get(theme: Theme) -> &'static Glass {
+        static READ: OnceLock<[Glass; 2]> = OnceLock::new();
+        // The file is part of the program and a test reads it.
+        let read = |theme| Glass::read(TOKENS, theme).expect("the built-in look");
+        let both = READ.get_or_init(|| [read(Theme::Dark), read(Theme::Light)]);
+        &both[theme as usize]
     }
 }
 
@@ -242,6 +472,71 @@ mod tests {
         ] {
             let c = contrast(text, fill);
             assert!(c >= 4.5, "{name}: {c:.2}");
+        }
+    }
+
+    #[test]
+    fn the_glass_look_reads_and_a_broken_one_says_what_is_missing() {
+        let (dark, light) = (Glass::get(Theme::Dark), Glass::get(Theme::Light));
+        assert_eq!((dark.tint, light.tint), (Rgb(0x0B, 0x15, 0x12), Rgb(0xF6, 0xFB, 0xF8)));
+        assert_eq!(dark.sheen.alpha, 45);
+        assert_eq!((dark.space[0], dark.space[7]), (4, 32));
+        assert_eq!(dark.types.title.size, 22);
+        for (have, bad, missing) in [
+            ("\"halo_percent\": 80", "\"halo_percent\": 180", "halo_percent"),
+            ("\"tint\": \"#0B1512\"", "\"tint\": \"#0B1512 50%\"", "tint"),
+            ("\"#FFFFFF 11%\"", "\"#FFFFFF 11\"", "well_line"),
+        ] {
+            let e = Glass::read(&TOKENS.replace(have, bad), Theme::Dark).unwrap_err();
+            assert_eq!(e, format!("tokens.json: no glass {missing}"));
+        }
+    }
+
+    #[test]
+    fn a_colour_is_laid_over_another() {
+        let half = Paint::parse("#FF0000 50%").unwrap();
+        assert_eq!(half.over(Rgb(0, 0, 200)), Rgb(128, 0, 100));
+        assert_eq!(Paint::parse("#010203").unwrap().over(Rgb(9, 9, 9)), Rgb(1, 2, 3));
+        for wrong in ["#FFF", "#FFFFFF 101%", "#FFFFFF -1%", "#FFFFFF x%", "#FFFFFF 5"] {
+            assert_eq!(Paint::parse(wrong), None, "{wrong}");
+        }
+    }
+
+    /// Every text on everything it can stand on, at the brightest or darkest
+    /// place of the card.
+    #[test]
+    fn text_on_glass_can_be_read() {
+        for theme in [Theme::Dark, Theme::Light] {
+            let g = Glass::get(theme);
+            let lit = |leak: Paint| [leak.over(g.tint), g.sheen.over(leak.over(g.tint))];
+            let mut cards = vec![g.tint, g.sheen.over(g.tint)];
+            cards.extend(lit(g.leak));
+            cards.extend(lit(g.leak_live));
+            let mut fills = cards.clone();
+            for paint in [g.panel, g.panel_strong, g.quiet] {
+                fills.extend(cards.iter().map(|card| paint.over(*card)));
+            }
+            fills.push(g.well);
+            let check = |name: &str, text: Rgb, fill: Rgb| {
+                let c = contrast(text, fill);
+                assert!(c >= 4.5, "{theme:?} {name} on {fill:?}: {c:.2}");
+            };
+            for fill in fills {
+                check("text", g.text, fill);
+                check("muted", g.muted, fill);
+                check("emerald", g.emerald_text, fill);
+                check("ember", g.ember_text, fill);
+                check("waiting", g.waiting_text, fill);
+                check("stopped", g.stopped_text, fill);
+            }
+            for card in &cards {
+                check("a tile's icon", g.tile_ink, g.tile.over(*card));
+                check("a waiting tile", g.waiting_text, g.tile_wait.over(*card));
+                check("a stopped tile", g.stopped_text, g.tile_stop.over(*card));
+                check("a plain tile", g.muted, g.tile_plain.over(*card));
+                check("a chosen segment", g.segment_text, g.segment.over(g.well));
+            }
+            check("the main button", g.primary_ink, g.primary);
         }
     }
 
