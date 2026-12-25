@@ -1090,6 +1090,12 @@ fn memory_is_switched_on_used_and_forgotten() {
     assert!(text.contains("I use Edge, not Chrome"), "{text}");
     assert!(!text.contains("Firefox"), "that was before the yes: {text}");
 
+    // On a small screen the box lies over the settings.
+    post(main, WM_CLOSE, 0, 0);
+    // SAFETY: a window of the program under test.
+    until("the box to go", || {
+        (!unsafe { IsWindowVisible(main) }.as_bool()).then_some(())
+    });
     page();
     assert!(there(SENT), "the last requests took it along");
     // The list: write one, and the agent's hand does nothing here.
