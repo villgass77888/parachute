@@ -184,6 +184,7 @@ OS. `src/win/` only calls Windows.
 | `settings.rs` | the settings, their defaults and their file |
 | `secrets.rs` | what a key store does, and one in memory for tests |
 | `consent.rs`, `first_run.rs` | the yes and who it covers; the pages that ask for it |
+| `consent_page.rs` | where everything is on those pages: who receives data never needs scrolling |
 | `self_test.rs` | `--self-test` |
 | `models.rs` | the providers, their starting models, and the form that picks one |
 | `supervisor.rs`, `brain_log.rs` | when the brain starts, restarts and stops; its log |

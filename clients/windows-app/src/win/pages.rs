@@ -2,7 +2,7 @@
 //! request, and the question when someone new would receive data.
 //!
 //! Text and buttons are Windows' own controls, so Tab, Enter, Esc and a screen
-//! reader work. Only their colours are ours.
+//! reader work. [`crate::consent_page`] says where they are.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -12,34 +12,29 @@ use std::time::{Duration, Instant};
 use freefall_client_core::consent::Request;
 use freefall_windows::capability::Capability;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, MSG, PostMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
-    SetWindowTextW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DPICHANGED,
-    WM_DRAWITEM, WM_ERASEBKGND, WM_PAINT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WS_CAPTION, WS_CLIPCHILDREN, WS_POPUP,
-    WS_SYSMENU,
+    DefWindowProcW, GetWindowRect, MSG, PostMessageW, SetForegroundWindow, SetWindowTextW, WM_APP, WM_CLOSE,
+    WM_COMMAND, WM_DPICHANGED, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WS_EX_NOREDIRECTIONBITMAP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
 use super::app::window_icons;
-use super::controls::{Controls, Told, told};
-use super::paint::{self, Button, Look};
+use super::controls::{Told, told};
+use super::sheet::{Form, STYLE, Sheet};
 use super::tray::Icon;
-use super::window::{self, Spec, Window};
+use super::window::{self, Monitor, Spec};
+use crate::ask_box::keep_inside;
+use crate::consent_page::{self, BACK, HEADER, LEAVE, MAIN};
 use crate::first_run::{Outcome, Page, Pages, Press};
-use crate::theme::{Style, Tokens};
 
 pub const PAGES_CLASS: PCWSTR = w!("ParachutePages");
 
-const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_CLIPCHILDREN.0);
-/// The inside at 96 DPI. It grows when a page needs more.
-const WIDTH: i32 = 480;
-const HEIGHT: i32 = 440;
-const BUTTON: (i32, i32) = (104, 34);
+const FORM: Form = Form {
+    radius: 28,
+    header: HEADER,
+    half: false,
+};
 
-const MAIN: i32 = 100;
-const BACK: i32 = 101;
-const LEAVE: i32 = 102;
 /// A button was pressed: its id and page, and how long the page was there. It
 /// is posted, because the answer destroys the very button that sent it.
 const PRESSED: u32 = WM_APP + 1;
@@ -50,11 +45,11 @@ type Store = Box<dyn Fn(&[String]) -> Result<(), String>>;
 type Closed = Box<dyn Fn(bool)>;
 
 struct Open {
-    window: Window,
+    sheet: Sheet,
     pages: RefCell<Pages>,
-    look: RefCell<Look>,
+    /// All pages come, not only the one that names the companies.
+    first_time: bool,
     icons: RefCell<Option<[Icon; 2]>>,
-    controls: Controls,
     /// Counts the pages drawn: a press for an earlier one is dropped.
     drawn: Cell<u16>,
     shown: Cell<Instant>,
@@ -87,135 +82,106 @@ pub fn open(request: Request, capturing: bool, store: Store, closed: Closed) -> 
         class: PAGES_CLASS,
         title: w!("Parachute"),
         style: STYLE,
-        ex_style: WINDOW_EX_STYLE(0),
+        ex_style: WS_EX_NOREDIRECTIONBITMAP,
         rect: [0; 4],
         owner: None,
     })?;
     let at = window::pointer_monitor();
     let open = Rc::new(Open {
+        first_time: request.first_time,
         pages: RefCell::new(Pages::new(request)),
-        look: RefCell::new(Look::new(at.dpi)),
         icons: RefCell::new(window_icons(window.hwnd)),
-        controls: Controls::new(window.hwnd),
+        sheet: Sheet::new(window, at.dpi, FORM)?,
         drawn: Cell::new(0),
         shown: Cell::new(Instant::now()),
         checks: RefCell::new(None),
         store,
         closed,
-        window,
     });
     OPEN.set(Some(open.clone()));
-    let (width, height) = open.layout();
-    at.centre(open.window.hwnd, STYLE, width, height);
-    if !open.window.show(capturing) {
-        OPEN.set(None);
+    open.layout(&at);
+    open.centre(&at);
+    if !open.sheet.window.show(capturing) {
+        OPEN.take();
         return Err("The question cannot be shown while a task runs. Try again.".into());
     }
+    open.sheet.appear();
+    // A press is too soon counted from now, when the page can be read.
+    open.shown.set(Instant::now());
     open.front();
     Ok(())
 }
 
 /// The app is leaving: no answer.
 pub fn close() {
-    OPEN.set(None);
+    // Not `set(None)`: that drops the window while its place is still in use,
+    // and the window's last messages look there.
+    OPEN.take();
 }
 
 /// Tab, Enter and Esc in this window. True when `msg` is done with.
 pub fn takes(msg: &MSG) -> bool {
-    current().is_some_and(|open| open.controls.takes(msg))
+    current().is_some_and(|open| open.sheet.controls.takes(msg))
 }
 
 impl Open {
     fn front(&self) {
         // SAFETY: our own window.
         unsafe {
-            let _ = SetForegroundWindow(self.window.hwnd);
+            let _ = SetForegroundWindow(self.sheet.hwnd());
         }
         self.focus();
     }
 
     fn focus(&self) {
         let leave = self.pages.borrow().view().focus_leave;
-        self.controls.focus(if leave { LEAVE } else { MAIN });
+        self.sheet.controls.focus(if leave { LEAVE } else { MAIN });
     }
 
-    /// Make the page's controls; the size of the inside they need.
-    fn layout(&self) -> (i32, i32) {
-        self.controls.clear();
-        let view = self.pages.borrow().view();
-        let look = self.look.borrow();
-        let [tight, small, gap, _, margin] = Tokens::get().space.map(|s| look.px(s));
-        let width = look.px(WIDTH);
-        let mut y = margin;
-        let mut after_title = false;
-        for block in &view.blocks {
-            y += match block.style {
-                Style::Body if after_title => gap,
-                Style::Title => 0,
-                Style::Heading => gap,
-                Style::Body => tight,
-                Style::Muted | Style::Problem => small,
-            };
-            let r = RECT {
-                left: margin,
-                top: y,
-                right: width - margin,
-                bottom: y,
-            };
-            y += self.controls.text(&look, block.style, &block.text, r);
-            after_title = block.style == Style::Title;
+    /// In the middle of the screen `on`.
+    fn centre(&self, on: &Monitor) {
+        let (w, h) = self.sheet.size();
+        if let Some((_, [left, top, right, bottom])) = on.sides() {
+            // Its top can always be reached.
+            let y = (top + bottom - h) / 2;
+            self.sheet.place(((left + right - w) / 2, y.max(top)));
         }
+    }
 
-        let (across, high) = (look.px(BUTTON.0), look.px(BUTTON.1));
-        let height = (y + margin + high + margin).max(look.px(HEIGHT));
-        let top = height - margin - high;
-        // From the left as Tab goes: Not now; then Back and the main one at the right.
-        let right = width - margin - across;
-        let wanted = [
-            (view.leave, LEAVE, margin),
-            (view.back.then_some("Back"), BACK, right - small - across),
-            (Some(view.main), MAIN, right),
-        ];
-        for (label, id, left) in wanted {
-            let Some(label) = label else { continue };
-            let r = RECT {
-                left,
-                top,
-                right: left + across,
-                bottom: top + high,
-            };
-            let kind = if id == MAIN { Button::Main } else { Button::Plain };
-            self.controls.button(&look, kind, label, id, r);
-        }
+    /// Make the page and its controls, for the screen `on`.
+    fn layout(&self, on: &Monitor) {
+        let pages = self.pages.borrow();
+        let view = pages.view();
+        let work = on.sides().map_or(i32::MAX, |(_, work)| {
+            let high = i64::from(work[3] - work[1]) * 96 / i64::from(self.sheet.dpi().max(1));
+            high as i32
+        });
+        let page = consent_page::page(&view, pages.page(), self.first_time, &self.sheet.sizes(), work);
+        self.sheet.set(page, false);
         // A screen reader says the title when the page changes.
         if let Some(title) = view.blocks.first() {
             // SAFETY: our own window and a string that outlives the call.
             unsafe {
-                let _ = SetWindowTextW(self.window.hwnd, &HSTRING::from(format!("Parachute: {}", title.text)));
+                let _ = SetWindowTextW(self.sheet.hwnd(), &HSTRING::from(format!("Parachute: {}", title.text)));
             }
         }
         self.drawn.set(self.drawn.get().wrapping_add(1));
         self.shown.set(Instant::now());
-        (width, height)
     }
 
-    /// The page changed: its controls, and the height it needs.
+    /// The page changed. The window stays where it is, all of it on screen.
     fn redraw(&self) {
-        let (width, height) = self.layout();
-        let (width, height) = window::outer(STYLE, width, height, self.look.borrow().dpi);
-        // SAFETY: our own window.
+        let on = Monitor::of(self.sheet.hwnd());
+        self.layout(&on);
+        let mut r = RECT::default();
+        // SAFETY: our own window and a valid out pointer.
         unsafe {
-            let _ = SetWindowPos(
-                self.window.hwnd,
-                None,
-                0,
-                0,
-                width,
-                height,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-            let _ = InvalidateRect(Some(self.window.hwnd), None, true);
+            let _ = GetWindowRect(self.sheet.hwnd(), &mut r);
         }
+        let there = (r.left, r.top);
+        let at = on.sides().map(|(_, work)| keep_inside(there, work, self.sheet.size()));
+        self.sheet.place(at.unwrap_or(there));
+        self.sheet.repaint();
         self.focus();
     }
 
@@ -224,7 +190,7 @@ impl Open {
         let which = id as usize | usize::from(self.drawn.get()) << 16;
         // SAFETY: our own window; no pointers.
         unsafe {
-            let _ = PostMessageW(Some(self.window.hwnd), PRESSED, WPARAM(which), LPARAM(after));
+            let _ = PostMessageW(Some(self.sheet.hwnd()), PRESSED, WPARAM(which), LPARAM(after));
         }
     }
 
@@ -255,12 +221,20 @@ impl Open {
         }
     }
 
+    /// Other sizes or colours.
+    fn restyle(&self, dpi: u32) {
+        if let Err(e) = self.sheet.restyle(dpi) {
+            eprintln!("pages: {e}");
+        }
+        self.redraw();
+    }
+
     /// Look on a thread of its own: it can take a moment, and it joins COM in
     /// a way a thread with windows must not.
     fn check(&self) {
         let (tell, heard) = channel();
         self.checks.replace(Some(heard));
-        let to = self.window.hwnd.0 as isize;
+        let to = self.sheet.hwnd().0 as isize;
         std::thread::spawn(move || {
             let _ = tell.send(freefall_windows::win::capability::look());
             // SAFETY: if the window is gone, this only fails.
@@ -272,17 +246,12 @@ impl Open {
 }
 
 extern "system" fn pages_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    let Some(open) = current().filter(|o| o.window.hwnd == hwnd) else {
+    let Some(open) = current().filter(|o| o.sheet.hwnd() == hwnd) else {
         // SAFETY: default handling.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     };
     match msg {
-        WM_PAINT => paint::paint(hwnd, &open.look.borrow(), |_| ()),
-        // WM_PAINT covers all of it.
-        WM_ERASEBKGND => return LRESULT(1),
-        WM_CTLCOLORSTATIC => return open.controls.colors(&open.look.borrow(), wparam, lparam),
-        WM_DRAWITEM => open.controls.draw(&open.look.borrow(), lparam),
-        WM_COMMAND => match told(wparam, &open.controls) {
+        WM_COMMAND => match told(wparam, &open.sheet.controls) {
             Told::Pressed(id) => open.post_press(id),
             Told::Escape => open.post_press(LEAVE),
             Told::Other(..) => {}
@@ -302,24 +271,16 @@ extern "system" fn pages_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
         WM_DPICHANGED => {
             // SAFETY: Windows passes the rectangle it suggests.
             let r = unsafe { *(lparam.0 as *const RECT) };
-            // SAFETY: our own window.
-            unsafe {
-                let _ = SetWindowPos(hwnd, None, r.left, r.top, 0, 0, SWP_NOZORDER | SWP_NOACTIVATE);
-            }
-            let old = open.look.replace(Look::new((wparam.0 & 0xFFFF) as u32));
             open.icons.replace(window_icons(hwnd));
-            open.redraw();
-            // The controls that used its fonts are gone.
-            drop(old);
+            open.restyle((wparam.0 & 0xFFFF) as u32);
+            open.sheet.place((r.left, r.top));
         }
-        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
-            let dpi = open.look.borrow().dpi;
-            let old = open.look.replace(Look::new(dpi));
-            open.redraw();
-            drop(old);
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => open.restyle(open.sheet.dpi()),
+        _ => {
+            let answer = open.sheet.message(msg, wparam, lparam);
+            // SAFETY: default handling for everything else.
+            return answer.unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) });
         }
-        // SAFETY: default handling for everything else.
-        _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
     LRESULT(0)
 }

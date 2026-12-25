@@ -14,6 +14,7 @@ pub mod ask_box;
 pub mod autostart;
 pub mod brain_log;
 pub mod consent;
+pub mod consent_page;
 pub mod filter;
 pub mod first_run;
 pub mod glass;

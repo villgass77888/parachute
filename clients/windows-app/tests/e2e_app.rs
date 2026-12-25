@@ -34,13 +34,14 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BM_CLICK, CB_SETCURSEL, CBN_SELENDOK, CreateWindowExW, DestroyWindow, DispatchMessageW,
-    FindWindowExW, FindWindowW, GWL_EXSTYLE, GetDlgItem, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongW,
-    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, MSG, PBT_APMSUSPEND,
-    PM_REMOVE, PeekMessageW, PostMessageW, RegisterWindowMessageW, SMTO_BLOCK, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SendMessageTimeoutW, SendMessageW, SetForegroundWindow, SetWindowPos, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CHAR,
-    WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_GETTEXT, WM_KEYDOWN, WM_KEYUP,
-    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETTEXT, WM_WTSSESSION_CHANGE, WS_BORDER, WS_EX_TOPMOST, WS_POPUP,
-    WS_VISIBLE, WTS_SESSION_LOCK,
+    FindWindowExW, FindWindowW, GUITHREADINFO, GWL_EXSTYLE, GetDlgCtrlID, GetDlgItem, GetForegroundWindow,
+    GetGUIThreadInfo, GetWindowDisplayAffinity, GetWindowLongW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, MSG, PBT_APMSUSPEND, PM_REMOVE, PeekMessageW,
+    PostMessageW, RegisterWindowMessageW, SMTO_BLOCK, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW,
+    SendMessageW, SetForegroundWindow, SetWindowPos, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND,
+    WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_GETTEXT, WM_KEYDOWN, WM_KEYUP, WM_POWERBROADCAST,
+    WM_QUERYENDSESSION, WM_SETTEXT, WM_WTSSESSION_CHANGE, WS_BORDER, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    WTS_SESSION_LOCK,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
@@ -490,9 +491,24 @@ impl Asked {
         String::from_utf16_lossy(&text[..n])
     }
 
+    /// The id of the button that has the keyboard.
+    fn focus(&self) -> i32 {
+        let mut gui = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the window of the program under test; a valid out pointer.
+        unsafe {
+            GetGUIThreadInfo(GetWindowThreadProcessId(self.0, None), &mut gui).unwrap();
+            GetDlgCtrlID(gui.hwndFocus)
+        }
+    }
+
     /// Click the main button, once it counts. `extra` as in [`click`].
     fn press(&self, wait_ms: u64, extra: usize) {
         std::thread::sleep(Duration::from_millis(wait_ms));
+        // Again: while it was just coming up, that can get lost.
+        topmost(self.0);
         // SAFETY: the window of the program under test; a valid out pointer.
         unsafe {
             let button = GetDlgItem(Some(self.0), 100).unwrap();
@@ -522,6 +538,7 @@ fn nothing_opens_before_the_first_yes_and_the_agent_cannot_give_it() {
     assert!(asked.title().contains("Welcome"), "the agent's click does nothing");
     asked.press(0, 0);
     assert!(asked.title().contains("with whom"), "{}", asked.title());
+    assert_eq!(asked.focus(), 102, "Enter by habit is a no");
     asked.press(0, 0);
     assert!(asked.title().contains("with whom"), "too soon after the page came");
     asked.press(800, 0);
@@ -534,6 +551,21 @@ fn nothing_opens_before_the_first_yes_and_the_agent_cannot_give_it() {
     asked.press(0, 0);
     until("the main window", || visible(main).then_some(()));
     assert!(find(PAGES_CLASS, app.0.id()).is_none());
+}
+
+/// It once ended in a crash, not in an exit.
+#[test]
+fn quitting_with_the_question_open_ends_well_and_is_no_yes() {
+    if !real_desktop() {
+        return;
+    }
+    let file = consent::path(&app_data());
+    let mut app = App::start_new(&[]);
+    let tray = app.window(TRAY_CLASS);
+    Asked::by(&app);
+    post(tray, WM_ENDSESSION, 1, 0);
+    assert_eq!(app.exited(), 0);
+    assert!(!file.exists());
 }
 
 #[test]
