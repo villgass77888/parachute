@@ -21,6 +21,19 @@ pub const FILE: &str = "client-consent.json";
 /// Shows the question and reads the answer; None when no one can answer.
 pub type Ask = Box<dyn FnMut(&str) -> Option<String>>;
 
+/// What the user said to a [`Request`] in a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Accept,
+    Decline,
+    /// No one could be asked, or no one answered yet.
+    NoOne,
+}
+
+/// Shows a request in a window. It returns at once: when the answer comes
+/// later it says [`Answer::NoOne`], and the yes is stored with [`Gate::record`].
+pub type Dialog = Box<dyn FnMut(&Request) -> Answer>;
+
 /// Names the recipients and asks for a yes, once per recipient set.
 pub struct Gate {
     /// Where the accepted set is kept. None: nothing is remembered (no home).
@@ -30,12 +43,14 @@ pub struct Gate {
     /// Shows the question and reads the answer. None: no one can answer
     /// (no terminal, end of input).
     ask: Ask,
+    /// Asks instead of `ask`, in an app without a terminal.
+    dialog: Option<Dialog>,
     /// What is shared and how to stop, printed once the user said yes.
     sharing: Option<String>,
 }
 
 /// What still needs the user's yes ([`Gate::pending`]).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     /// Everyone who would receive the screen, text or audio. Empty: it all
     /// stays on this computer, which still needs the first yes.
@@ -57,7 +72,34 @@ impl Gate {
             path,
             yes,
             ask,
+            dialog: None,
             sharing: None,
+        }
+    }
+
+    /// The gate of an app with windows: the same rules, asked through `ask`.
+    pub fn with_dialog(path: PathBuf, ask: Dialog) -> Self {
+        Gate {
+            dialog: Some(ask),
+            ..Gate::new(Some(path), false, Box::new(|_| None))
+        }
+    }
+
+    /// Keep the user's yes to `recipients`, next to those accepted before.
+    pub fn record(&self, recipients: &[String]) -> Result<(), String> {
+        let mut accepted = self.accepted().unwrap_or_default();
+        accepted.extend(recipients.iter().cloned());
+        self.remember(accepted)
+    }
+
+    /// Take back every yes: the next run asks as if it were the first.
+    pub fn forget(&self) -> Result<(), String> {
+        let Some(path) = &self.path else { return Ok(()) };
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("cannot forget the consent in {}: {e}", path.display()))
+            }
+            _ => Ok(()),
         }
     }
 
@@ -113,7 +155,7 @@ impl Gate {
     /// line that says which way it went.
     pub fn check(&mut self, recipients: &[String], output: &mut dyn FnMut(String)) -> Result<(), String> {
         let before = self.accepted();
-        let Some(Request { new, .. }) = self.pending(recipients) else {
+        let Some(request) = self.pending(recipients) else {
             output("consent: accepted on an earlier run for these recipients".into());
             output_sharing(&self.sharing, output);
             return Ok(());
@@ -125,11 +167,17 @@ impl Gate {
         };
         if self.yes {
             output(format!("consent: accepted with --yes for {whom}"));
+        } else if let Some(dialog) = &mut self.dialog {
+            match dialog(&request) {
+                Answer::Accept => output(format!("consent: accepted for {whom}")),
+                Answer::Decline => return Err("no screen sent: you did not accept".into()),
+                Answer::NoOne => return Err("no screen sent: Parachute needs your yes before the first frame".into()),
+            }
         } else {
             let changed = if before.is_some() {
                 format!(
                     " The recipients changed since you last accepted: {} is new.",
-                    new.join(", ")
+                    request.new.join(", ")
                 )
             } else {
                 String::new()
@@ -155,9 +203,7 @@ impl Gate {
             }
             output(format!("consent: accepted for {whom}"));
         }
-        let mut accepted = before.unwrap_or_default();
-        accepted.extend(recipients.iter().cloned());
-        self.remember(accepted)?;
+        self.record(recipients)?;
         output_sharing(&self.sharing, output);
         Ok(())
     }
@@ -333,6 +379,81 @@ mod tests {
         let (mut g, asked) = gate(&path, false, &[]);
         g.check(&names(&["OpenAI"]), &mut |_| {}).unwrap();
         assert!(asked.borrow().is_empty(), "the new yes replaced it");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A gate with a window that gives `answers` in order and records each request.
+    fn window(path: &Path, answers: &[Answer]) -> (Gate, Rc<RefCell<Vec<Request>>>) {
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let log = asked.clone();
+        let mut answers = answers.to_vec();
+        answers.reverse();
+        let ask = Box::new(move |r: &Request| {
+            log.borrow_mut().push(r.clone());
+            answers.pop().unwrap_or(Answer::NoOne)
+        });
+        (Gate::with_dialog(path.to_path_buf(), ask), asked)
+    }
+
+    #[test]
+    fn a_window_asks_once_per_recipient_set_and_names_what_is_new() {
+        let d = dir("window");
+        let path = d.join(FILE);
+        let (mut g, asked) = window(&path, &[Answer::Accept, Answer::Accept]);
+        let mut out = Vec::new();
+        for to in [
+            &["Anthropic"][..],
+            &["Anthropic"],
+            &["Anthropic", "OpenAI"],
+            &["OpenAI"],
+        ] {
+            g.check(&names(to), &mut |l| out.push(l)).unwrap();
+        }
+        let request = |to: &[&str], new: &[&str], first_time| Request {
+            recipients: names(to),
+            new: names(new),
+            first_time,
+        };
+        assert_eq!(
+            *asked.borrow(),
+            [
+                request(&["Anthropic"], &["Anthropic"], true),
+                request(&["Anthropic", "OpenAI"], &["OpenAI"], false)
+            ]
+        );
+        assert_eq!(out[0], "consent: accepted for Anthropic");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_window_without_a_yes_sends_nothing_and_remembers_nothing() {
+        let d = dir("window-no");
+        let path = d.join(FILE);
+        let (mut g, asked) = window(&path, &[Answer::Decline, Answer::NoOne]);
+        for _ in 0..2 {
+            let err = g.check(&names(&["OpenAI"]), &mut |_| {}).unwrap_err();
+            assert!(err.starts_with("no screen sent"), "{err}");
+        }
+        assert!(g.check(&[], &mut |_| {}).is_err(), "all local needs the first yes too");
+        assert_eq!(asked.borrow().len(), 3);
+        assert!(!path.exists());
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(&path, b"{not json").unwrap();
+        assert!(g.pending(&[]).unwrap().first_time, "an unreadable file is no yes");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_yes_stored_later_counts_and_can_be_taken_back() {
+        let d = dir("record");
+        let (g, asked) = window(&d.join(FILE), &[]);
+        g.record(&names(&["Anthropic"])).unwrap();
+        g.record(&names(&["OpenAI"])).unwrap();
+        assert_eq!(g.pending(&names(&["OpenAI", "Anthropic"])), None, "both are kept");
+        g.forget().unwrap();
+        g.forget().unwrap();
+        assert!(g.pending(&[]).unwrap().first_time);
+        assert!(asked.borrow().is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

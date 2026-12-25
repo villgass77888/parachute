@@ -582,3 +582,42 @@ one.
 
 Not wired to a window yet: nothing may start a brain before the consent step of
 PR 10. PR 12 connects it, and its notes and Retry are shown from there.
+
+---
+
+## Phase 1, PR 10: first run and recipient consent (25 December 2026)
+
+Branch `windows/p1-10-consent`, on top of PR 9.
+
+- `consent.rs` in the core gains `Answer`, `Gate::with_dialog`, `Gate::record`
+  and `Gate::forget`. The terminal's text and tests are unchanged.
+- `consent.rs` in the app: `Cleared` is a launch whose every recipient was
+  accepted. Only `Consent::clear` makes one, and the supervisor takes nothing
+  else.
+- `first_run.rs`: the pages and their rules, pure. `win/pages.rs` shows them
+  with Windows' own text and button controls, so Tab, Enter, Esc and a screen
+  reader work.
+- `win::capability::look` in `freefall-windows`: capture, UI Automation, the
+  stop keys, and whether the program is elevated. It takes no picture.
+- `--self-test`, first half.
+
+**The brief had a gap, closed here.** With PR 9 as it was, a changed model would
+have restarted a running brain with another company's key before the question.
+`Want` and `Changed` now need a `Cleared` launch, and `Revoked` stops a brain
+the yes no longer covers.
+
+**Decided here:** the yes is kept after the page on how to stop, not on
+"I agree", so no page can be skipped. "I agree" does not count for 0.7 seconds
+and never has the keyboard first. The main window opens only after the yes.
+
+**Tests.** Every way through the pages, seven presses long, for a first run and
+for a new company: none ends in a yes without the recipients shown and accepted.
+On the real desktop: the agent's tagged click on "Next" does nothing, a click
+too soon does not agree, Esc keeps nothing, and the window is in no capture. All
+11 screen tests of the app and the three with the real brain pass.
+
+A screen test found that Windows sends a quick second click on an owner-drawn
+button as a double click, which the window ignored. Fixed.
+
+Not seen here: the pages at another display scale (both screens are at 100 %),
+in high contrast, or with a screen reader.

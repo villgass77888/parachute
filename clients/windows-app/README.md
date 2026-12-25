@@ -9,6 +9,7 @@ the brain, capture anything or take requests. Those parts come one at a time
 parachute-app             # into the tray, with its window open
 parachute-app --tray      # into the tray only
 parachute-app --version
+parachute-app --self-test # shows that nothing starts before your yes
 ```
 
 - Click the icon to open the window, right-click it for the menu. Closing the
@@ -18,6 +19,20 @@ parachute-app --version
 - Only one Parachute runs. Starting it again brings up the first.
 - Windows 10 version 2004 (build 19041) or later. Older versions cannot keep a
   window out of a capture.
+
+## Your yes comes first
+
+The first time you open Parachute it shows what it does, what is shared and
+with whom, and how to stop it. Then it checks whether this computer can do it.
+No brain starts and nothing is captured or sent before you agree. Closing the
+window means no, and it asks again next time.
+
+What you accepted is in `%APPDATA%\Parachute\consent.json`, one entry for each
+company. A model or a safety check from another company asks again and says who
+is new. The terminal client keeps its own list; a yes there does not count here.
+
+"I agree" does not count in the first 0.7 seconds after its page appears, so
+the second click of a double click cannot give it.
 
 ## Settings and keys
 
@@ -32,7 +47,8 @@ settings window comes later.
 ## The brain
 
 The app will start its own brain and stop it (`supervisor.rs`; nothing asks for
-one yet, because the consent window comes first). That brain gets
+one yet). It takes only a launch that `consent.rs` has cleared, so there is no
+way to a brain without your yes. That brain gets
 
 - a fresh owner token for every start, which it has to prove;
 - only the saved keys that the chosen models use;
@@ -57,10 +73,13 @@ OS. `src/win/` only calls Windows.
 | `hotkey.rs` | shortcuts as text; Esc and the usual ones are refused |
 | `settings.rs` | the settings, their defaults and their file |
 | `secrets.rs` | what a key store does, and one in memory for tests |
+| `consent.rs`, `first_run.rs` | the yes and who it covers; the pages that ask for it |
+| `self_test.rs` | `--self-test` |
 | `supervisor.rs`, `brain_log.rs` | when the brain starts, restarts and stops; its log |
 | `filter.rs` | which messages never reach a window: the agent's own input |
 | `theme.rs` | colours, sizes and fonts from `assets/parachute/tokens.json` |
 | `tooltip.rs`, `ico.rs`, `args.rs` | the tray text, icon files, the command line |
+| `win/pages.rs` | the window of the consent pages |
 | `win/window.rs` | the one function that makes a top-level window |
 | `win/cred_manager.rs` | keys in Windows Credential Manager |
 | `win/app.rs`, `win/tray.rs`, `win/paint.rs` | the message loop, the tray icon and menu, painting |

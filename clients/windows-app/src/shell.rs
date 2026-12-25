@@ -2,6 +2,7 @@
 //! (`win::app`) turns what happened into an [`Event`] and carries out the
 //! [`Effect`]s; it decides nothing.
 
+use freefall_client_core::consent::Request;
 use freefall_client_core::protocol::Mode;
 
 use crate::settings::Settings;
@@ -32,6 +33,8 @@ pub enum Event {
     /// The stop shortcut.
     StopPressed,
     Menu(Command),
+    /// The user's yes was kept and its window closed.
+    ConsentStored,
     /// Explorer started again: the tray is empty.
     TaskbarCreated,
 }
@@ -42,6 +45,8 @@ pub enum Effect {
     ShowIcon,
     RemoveIcon,
     OpenWindow,
+    /// Show who would receive data and ask. Nothing is sent before the yes.
+    AskConsent(Request),
     StopTask,
     /// The settings changed.
     SaveSettings,
@@ -82,6 +87,8 @@ pub struct Shell {
     open_key_set: bool,
     /// What went wrong last, for the window.
     problem: Option<String>,
+    /// What the user has not said yes to.
+    pending: Option<Request>,
 }
 
 impl Shell {
@@ -95,6 +102,20 @@ impl Shell {
             running: false,
             open_key_set: false,
             problem: None,
+            pending: None,
+        }
+    }
+
+    /// What still needs a yes with these settings; None: nothing does.
+    pub fn consent_pending(&mut self, request: Option<Request>) {
+        self.pending = request;
+    }
+
+    /// The window to open: the question comes first while there is one.
+    fn open(&self) -> Effect {
+        match &self.pending {
+            Some(request) => Effect::AskConsent(request.clone()),
+            None => Effect::OpenWindow,
         }
     }
 
@@ -120,12 +141,12 @@ impl Shell {
 
     pub fn on(&mut self, event: Event) -> Vec<Effect> {
         match event {
-            Event::Started { open: true } => vec![Effect::ShowIcon, Effect::OpenWindow],
+            Event::Started { open: true } => vec![Effect::ShowIcon, self.open()],
             Event::Started { open: false } | Event::TaskbarCreated => vec![Effect::ShowIcon],
-            Event::Activated | Event::SecondLaunch => vec![Effect::OpenWindow],
+            Event::Activated | Event::SecondLaunch | Event::ConsentStored => vec![self.open()],
             Event::StopPressed => self.stop(),
             Event::Menu(command) if !self.allows(command) => Vec::new(),
-            Event::Menu(Command::Open) => vec![Effect::OpenWindow],
+            Event::Menu(Command::Open) => vec![self.open()],
             Event::Menu(Command::Stop) => self.stop(),
             Event::Menu(Command::Mode(mode)) => {
                 self.settings.mode = mode;
@@ -318,6 +339,27 @@ mod tests {
             ..Settings::default()
         });
         assert_eq!(drive.mode(), Mode::DryRun, "not built yet");
+    }
+
+    #[test]
+    fn the_question_comes_before_the_window_until_it_is_answered() {
+        let request = Request {
+            recipients: vec!["Anthropic".into()],
+            new: vec!["Anthropic".into()],
+            first_time: true,
+        };
+        let mut s = shell(false);
+        s.consent_pending(Some(request.clone()));
+        for event in [Event::Activated, Event::SecondLaunch, Event::Menu(Command::Open)] {
+            assert_eq!(s.on(event), [Effect::AskConsent(request.clone())]);
+        }
+        assert_eq!(
+            s.on(Event::Started { open: false }),
+            [Effect::ShowIcon],
+            "sign-in asks nothing"
+        );
+        s.consent_pending(None);
+        assert_eq!(s.on(Event::ConsentStored), [Effect::OpenWindow]);
     }
 
     #[test]

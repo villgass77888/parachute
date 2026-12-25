@@ -8,25 +8,27 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use freefall_windows::keys::EXTRA_INFO;
+use freefall_windows_app::consent;
 use freefall_windows_app::hotkey::{DEFAULT_OPEN, Hotkey};
 use freefall_windows_app::secrets::{Secret, SecretStore};
 use freefall_windows_app::settings;
 use freefall_windows_app::win::cred_manager::{self, CredManager};
-use freefall_windows_app::win::{TRAY_CLASS, WINDOW_CLASS, tray};
+use freefall_windows_app::win::{PAGES_CLASS, TRAY_CLASS, WINDOW_CLASS, tray};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-    MOUSEINPUT, RegisterHotKey, SendInput, UnregisterHotKey, VK_DOWN, VK_RETURN, VK_RIGHT, VK_UP,
+    MOUSEINPUT, RegisterHotKey, SendInput, UnregisterHotKey, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_RIGHT, VK_UP,
 };
 use windows::Win32::UI::Shell::{
     NIM_DELETE, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CreateWindowExW, DispatchMessageW, FindWindowExW, FindWindowW, GetCursorPos,
-    GetForegroundWindow, GetTitleBarInfo, GetWindowDisplayAffinity, GetWindowRect, GetWindowThreadProcessId,
-    HWND_TOPMOST, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW, RegisterWindowMessageW, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SetCursorPos, SetWindowPos, TITLEBARINFO, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CLOSE,
-    WM_CONTEXTMENU, WM_KEYDOWN, WM_KEYUP, WS_BORDER, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WindowFromPoint,
+    AllowSetForegroundWindow, CreateWindowExW, DispatchMessageW, FindWindowExW, FindWindowW, GetCursorPos, GetDlgItem,
+    GetForegroundWindow, GetTitleBarInfo, GetWindowDisplayAffinity, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
+    RegisterWindowMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursorPos, SetWindowPos, TITLEBARINFO,
+    WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_KEYDOWN, WM_KEYUP, WS_BORDER, WS_EX_TOPMOST, WS_POPUP,
+    WS_VISIBLE, WindowFromPoint,
 };
 use windows::core::{PCWSTR, w};
 
@@ -51,8 +53,21 @@ fn program(args: &[&str]) -> Command {
 /// The program under test; killed when the test ends, however it ends.
 struct App(Child);
 
+/// As after an earlier run where the user accepted `names`.
+fn accepted(names: &[&str]) {
+    let file = consent::path(&app_data());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, format!(r#"{{"accepted": {names:?}}}"#)).unwrap();
+}
+
 impl App {
+    /// With the first run behind it.
     fn start(args: &[&str]) -> App {
+        accepted(&[]);
+        App::start_new(args)
+    }
+
+    fn start_new(args: &[&str]) -> App {
         // SAFETY: static name.
         let running = unsafe { FindWindowW(TRAY_CLASS, None) };
         assert!(running.is_err(), "quit the Parachute that is running first");
@@ -234,9 +249,12 @@ fn it_says_its_version_and_refuses_other_arguments() {
         (code, said.trim()),
         (Some(0), concat!("Parachute ", env!("CARGO_PKG_VERSION")))
     );
+    let (code, said) = run(&["--self-test"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("before the yes no brain starts"), "{said}");
     let (code, said) = run(&["--text", "open notepad"]);
     assert_eq!(code, Some(2));
-    assert!(said.contains("--tray or --version"), "{said}");
+    assert!(said.contains("--tray, --version"), "{said}");
 }
 
 #[test]
@@ -323,6 +341,112 @@ fn the_settings_give_the_shortcut_and_keep_the_mode() {
         saved.contains(r#""confirm_wait_s": 5"#) && saved.contains("Ctrl+Alt+Shift+F11"),
         "{saved}"
     );
+}
+
+/// The consent window: its page, and its buttons.
+struct Asked(HWND);
+
+impl Asked {
+    fn by(app: &App) -> Asked {
+        let hwnd = until("the question", || find(PAGES_CLASS, app.0.id()).filter(|w| visible(*w)));
+        assert!(excluded(hwnd), "in no capture");
+        // Other apps' windows must not be where this test clicks.
+        // SAFETY: a window of the program under test.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+        }
+        .unwrap();
+        Asked(hwnd)
+    }
+
+    fn title(&self) -> String {
+        let mut text = [0; 200];
+        // SAFETY: a buffer with its length.
+        let n = unsafe { GetWindowTextW(self.0, &mut text) } as usize;
+        String::from_utf16_lossy(&text[..n])
+    }
+
+    /// Click the main button, once it counts. `extra` as in [`click`].
+    fn press(&self, wait_ms: u64, extra: usize) {
+        std::thread::sleep(Duration::from_millis(wait_ms));
+        // SAFETY: the window of the program under test; a valid out pointer.
+        unsafe {
+            let button = GetDlgItem(Some(self.0), 100).unwrap();
+            let mut r = RECT::default();
+            GetWindowRect(button, &mut r).unwrap();
+            let at = POINT {
+                x: (r.left + r.right) / 2,
+                y: (r.top + r.bottom) / 2,
+            };
+            click(button, at, extra);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[test]
+fn nothing_opens_before_the_first_yes_and_the_agent_cannot_give_it() {
+    if !real_desktop() {
+        return;
+    }
+    let file = consent::path(&app_data());
+    let app = App::start_new(&[]);
+    let main = app.window(WINDOW_CLASS);
+    let asked = Asked::by(&app);
+    assert!(asked.title().contains("Welcome") && !visible(main));
+    asked.press(800, EXTRA_INFO);
+    assert!(asked.title().contains("Welcome"), "the agent's click does nothing");
+    asked.press(0, 0);
+    assert!(asked.title().contains("with whom"), "{}", asked.title());
+    asked.press(0, 0);
+    assert!(asked.title().contains("with whom"), "too soon after the page came");
+    asked.press(800, 0);
+    assert!(asked.title().contains("How to stop"), "{}", asked.title());
+    assert!(!file.exists() && !visible(main), "not all pages yet");
+    asked.press(0, 0);
+    assert!(asked.title().contains("Can this computer"), "{}", asked.title());
+    assert!(std::fs::read_to_string(&file).unwrap().contains("accepted"));
+    std::thread::sleep(Duration::from_millis(1500));
+    asked.press(0, 0);
+    until("the main window", || visible(main).then_some(()));
+    assert!(find(PAGES_CLASS, app.0.id()).is_none());
+}
+
+#[test]
+fn a_new_company_is_asked_about_and_no_means_no() {
+    if !real_desktop() {
+        return;
+    }
+    accepted(&["OpenAI"]);
+    let settings = settings::path(&app_data());
+    std::fs::write(settings, r#"{"version": 1, "provider": "anthropic:a-model"}"#).unwrap();
+    let kept = || std::fs::read_to_string(consent::path(&app_data())).unwrap();
+    let app = App::start_new(&[]);
+    let (tray, main) = (app.window(TRAY_CLASS), app.window(WINDOW_CLASS));
+    let asked = Asked::by(&app);
+    assert!(asked.title().contains("Someone new"), "{}", asked.title());
+    // Esc is a no.
+    // SAFETY: the window of the program under test.
+    let leave = unsafe { GetDlgItem(Some(asked.0), 102) }.unwrap();
+    post(leave, WM_KEYDOWN, VK_ESCAPE.0.into(), 0);
+    until("the question gone", || {
+        find(PAGES_CLASS, app.0.id()).is_none().then_some(())
+    });
+    assert!(!visible(main) && !kept().contains("Anthropic"));
+
+    post(tray, TRAY_MESSAGE, 0, NIN_SELECT as isize);
+    let asked = Asked::by(&app);
+    asked.press(800, 0);
+    until("the main window", || visible(main).then_some(()));
+    assert!(kept().contains("Anthropic") && kept().contains("OpenAI"), "{}", kept());
 }
 
 /// Windows Credential Manager itself, under names the app never uses.

@@ -2,31 +2,27 @@
 //! the shortcut and the message loop.
 
 use std::cell::{Cell, RefCell};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
+use freefall_client_core::consent::Request;
 use freefall_windows::hooks::{Pumped, pumped};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
-use windows::Win32::Graphics::Gdi::{
-    DT_LEFT, DT_SINGLELINE, DT_TOP, DT_VCENTER, DT_WORDBREAK, GetMonitorInfoW, InvalidateRect,
-    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
-};
+use windows::Win32::Graphics::Gdi::{DT_LEFT, DT_SINGLELINE, DT_TOP, DT_VCENTER, DT_WORDBREAK, InvalidateRect};
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
-use windows::Win32::UI::HiDpi::{
-    AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI,
-};
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_ESCAPE,
 };
 use windows::Win32::UI::Shell::NIN_SELECT;
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CallNextHookEx, DI_NORMAL, DefWindowProcW, DispatchMessageW, DrawIconEx, FindWindowW,
-    GetCursorPos, GetMessageExtraInfo, GetMessageW, GetWindowThreadProcessId, HHOOK, HICON, ICON_BIG, ICON_SMALL,
-    IsWindowVisible, KillTimer, MSG, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON,
-    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowPos,
+    GetMessageExtraInfo, GetMessageW, GetWindowThreadProcessId, HHOOK, ICON_BIG, ICON_SMALL, IsWindowVisible,
+    KillTimer, MSG, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON, SWP_NOACTIVATE,
+    SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowPos,
     SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WH_MSGFILTER, WINDOW_EX_STYLE,
     WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_ENTERIDLE,
     WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_PAINT, WM_SETICON, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_TIMER,
@@ -34,9 +30,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+use super::pages;
 use super::paint::{self, Canvas, Look};
 use super::tray::{self, Icon};
 use super::window::{self, Spec, Window};
+use crate::consent::{self, Consent};
 use crate::filter;
 use crate::hotkey::Hotkey;
 use crate::settings::{self, Store};
@@ -115,6 +113,8 @@ fn call_the_first() {
 struct App {
     shell: RefCell<Shell>,
     store: RefCell<Store>,
+    consent: Consent,
+    consent_file: PathBuf,
     tray: Window,
     main: Window,
     look: RefCell<Look>,
@@ -183,6 +183,7 @@ pub fn run(open: bool) -> Result<(), String> {
     );
     window::register(TRAY_CLASS, Some(tray_proc))?;
     window::register(WINDOW_CLASS, Some(main_proc))?;
+    pages::register()?;
     // Hidden, but top-level: a message-only window never hears that Explorer
     // started again or that Windows is closing.
     let tray = window::create(&Spec {
@@ -219,9 +220,12 @@ pub fn run(open: bool) -> Result<(), String> {
     if let Some(problem) = stop_taken.or(problem) {
         shell.problem(problem);
     }
+    let consent_file = consent::path(Path::new(&app_data));
     let app = Rc::new(App {
         shell: RefCell::new(shell),
         store: RefCell::new(store),
+        consent: Consent::new(consent_file.clone()),
+        consent_file,
         tray,
         main,
         look: RefCell::new(Look::new(dpi)),
@@ -238,7 +242,7 @@ pub fn run(open: bool) -> Result<(), String> {
     // SAFETY: the message loop of this thread.
     unsafe {
         while pumped(GetMessageW(&mut msg, None, 0, 0).0) == Pumped::Message {
-            if dropped(&msg) {
+            if dropped(&msg) || pages::takes(&msg) {
                 continue;
             }
             let _ = TranslateMessage(&msg);
@@ -249,6 +253,7 @@ pub fn run(open: bool) -> Result<(), String> {
         }
     }
     tray::remove(app.tray.hwnd);
+    pages::close();
     // Before the windows go: their last messages must not come back here.
     APP.set(None);
     Ok(())
@@ -268,15 +273,40 @@ fn hotkey(owner: HWND, id: i32, key: Hotkey) -> bool {
     .is_ok()
 }
 
+/// Give a window Parachute's icons. They must live as long as it shows them.
+pub fn window_icons(hwnd: HWND) -> Option<[Icon; 2]> {
+    // SAFETY: a window of this thread; the caller keeps the icons.
+    unsafe {
+        let dpi = GetDpiForWindow(hwnd);
+        let icon = |metric| Icon::new(APP_ICON, GetSystemMetricsForDpi(metric, dpi)).ok();
+        let icons = [icon(SM_CXSMICON)?, icon(SM_CXICON)?];
+        for (which, icon) in [ICON_SMALL, ICON_BIG].into_iter().zip(&icons) {
+            SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(which as usize)),
+                Some(LPARAM(icon.0.0 as isize)),
+            );
+        }
+        Some(icons)
+    }
+}
+
 impl App {
     fn on(&self, event: Event) {
         // The borrow ends here: an effect can bring the next event.
-        let effects = self.shell.borrow_mut().on(event);
+        let effects = {
+            let mut shell = self.shell.borrow_mut();
+            let pending = self.consent.pending(&consent::recipients(shell.settings()));
+            shell.consent_pending(pending);
+            shell.on(event)
+        };
         for effect in effects {
             match effect {
                 Effect::ShowIcon => self.show_icon(),
                 Effect::RemoveIcon => tray::remove(self.tray.hwnd),
                 Effect::OpenWindow => self.open(),
+                Effect::AskConsent(request) => self.ask(request),
                 Effect::StopTask => {}
                 Effect::SaveSettings => {
                     let saved = self.store.borrow_mut().save(self.shell.borrow().settings());
@@ -318,22 +348,22 @@ impl App {
     }
 
     fn window_icons(&self) {
-        // SAFETY: our own window; the old icons live until the new ones are set.
-        unsafe {
-            let dpi = GetDpiForWindow(self.main.hwnd);
-            let icon = |metric| Icon::new(APP_ICON, GetSystemMetricsForDpi(metric, dpi));
-            let (Ok(small), Ok(large)) = (icon(SM_CXSMICON), icon(SM_CXICON)) else {
-                return;
-            };
-            for (which, HICON(handle)) in [(ICON_SMALL, small.0), (ICON_BIG, large.0)] {
-                SendMessageW(
-                    self.main.hwnd,
-                    WM_SETICON,
-                    Some(WPARAM(which as usize)),
-                    Some(LPARAM(handle as isize)),
-                );
+        if let Some(icons) = window_icons(self.main.hwnd) {
+            *self.icons.borrow_mut() = Some(icons);
+        }
+    }
+
+    /// Ask who may receive data. The answer comes back as an event.
+    fn ask(&self, request: Request) {
+        let consent = Consent::new(self.consent_file.clone());
+        let store = Box::new(move |names: &[String]| consent.record(names));
+        let closed = Box::new(|stored| {
+            if let Some(app) = app().filter(|_| stored) {
+                app.on(Event::ConsentStored);
             }
-            *self.icons.borrow_mut() = Some([small, large]);
+        });
+        if let Err(problem) = pages::open(request, store, closed) {
+            self.shell.borrow_mut().problem(problem);
         }
     }
 
@@ -342,28 +372,8 @@ impl App {
         // SAFETY: our own window and valid out pointers.
         unsafe {
             if !IsWindowVisible(self.main.hwnd).as_bool() {
-                let mut at = POINT::default();
-                let _ = GetCursorPos(&mut at);
-                let monitor = MonitorFromPoint(at, MONITOR_DEFAULTTOPRIMARY);
-                let mut info = MONITORINFO {
-                    cbSize: size_of::<MONITORINFO>() as u32,
-                    ..Default::default()
-                };
-                let (mut dpi, mut dpi_y) = (96, 96);
-                let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
-                if GetMonitorInfoW(monitor, &mut info).as_bool() {
-                    let (width, height) = outer(dpi);
-                    let work = info.rcWork;
-                    let _ = SetWindowPos(
-                        self.main.hwnd,
-                        None,
-                        work.left + (work.right - work.left - width) / 2,
-                        work.top + (work.bottom - work.top - height) / 2,
-                        width,
-                        height,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
-                }
+                let at = window::pointer_monitor();
+                at.centre(self.main.hwnd, STYLE, scale(WIDTH, at.dpi), scale(HEIGHT, at.dpi));
             }
             // No session exists yet, so nothing captures.
             if self.main.show(false) {
@@ -450,20 +460,6 @@ impl App {
         };
         c.text(note, &look.caption, ink, foot, one);
     }
-}
-
-/// The main window with its frame, at `dpi`.
-fn outer(dpi: u32) -> (i32, i32) {
-    let mut r = RECT {
-        right: scale(WIDTH, dpi),
-        bottom: scale(HEIGHT, dpi),
-        ..Default::default()
-    };
-    // SAFETY: a valid in and out structure.
-    unsafe {
-        let _ = AdjustWindowRectExForDpi(&mut r, STYLE, false, WINDOW_EX_STYLE(0), dpi);
-    }
-    (r.right - r.left, r.bottom - r.top)
 }
 
 /// The two halves of a packed point: screen coordinates, so signed.

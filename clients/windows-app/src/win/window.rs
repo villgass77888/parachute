@@ -1,12 +1,14 @@
 //! The one place that makes a top-level window. Each is left out of every
 //! capture, and Windows is asked whether it really is.
 
-use windows::Win32::Foundation::{HINSTANCE, HWND};
+use windows::Win32::Foundation::{HINSTANCE, HWND, POINT, RECT};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetWindowDisplayAffinity, HCURSOR, IDC_ARROW, LoadCursorW, RegisterClassW, SW_HIDE,
-    SW_SHOW, SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW,
-    WNDPROC,
+    CreateWindowExW, DestroyWindow, GetCursorPos, GetWindowDisplayAffinity, HCURSOR, IDC_ARROW, LoadCursorW,
+    RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
+    WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW, WNDPROC,
 };
 use windows::core::PCWSTR;
 
@@ -78,6 +80,68 @@ pub fn create(spec: &Spec) -> Result<Window, String> {
             && affinity == WDA_EXCLUDEFROMCAPTURE.0
     };
     Ok(Window { hwnd, excluded })
+}
+
+/// A window whose inside is `width` by `height`, with its frame.
+pub fn outer(style: WINDOW_STYLE, width: i32, height: i32, dpi: u32) -> (i32, i32) {
+    let mut r = RECT {
+        right: width,
+        bottom: height,
+        ..Default::default()
+    };
+    // SAFETY: a valid in and out structure.
+    unsafe {
+        let _ = AdjustWindowRectExForDpi(&mut r, style, false, WINDOW_EX_STYLE(0), dpi);
+    }
+    (r.right - r.left, r.bottom - r.top)
+}
+
+/// A screen a window can go on.
+pub struct Monitor {
+    pub dpi: u32,
+    /// Without the taskbar; None when Windows does not say.
+    work: Option<RECT>,
+}
+
+/// The screen the pointer is on.
+pub fn pointer_monitor() -> Monitor {
+    let mut at = POINT::default();
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let (mut dpi, mut dpi_y) = (96, 96);
+    // SAFETY: valid out pointers.
+    let known = unsafe {
+        let _ = GetCursorPos(&mut at);
+        let monitor = MonitorFromPoint(at, MONITOR_DEFAULTTOPRIMARY);
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
+        GetMonitorInfoW(monitor, &mut info).as_bool()
+    };
+    Monitor {
+        dpi,
+        work: known.then_some(info.rcWork),
+    }
+}
+
+impl Monitor {
+    /// Put a window whose inside is `width` by `height` in the middle.
+    pub fn centre(&self, hwnd: HWND, style: WINDOW_STYLE, width: i32, height: i32) {
+        let Some(work) = self.work else { return };
+        let (width, height) = outer(style, width, height, self.dpi);
+        // SAFETY: a window of this thread.
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                work.left + (work.right - work.left - width) / 2,
+                (work.top + (work.bottom - work.top - height) / 2).max(work.top),
+                width,
+                height,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
 }
 
 impl Window {
