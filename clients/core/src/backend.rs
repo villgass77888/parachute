@@ -6,7 +6,7 @@ use std::time::Instant;
 use crate::draw::board::{Item, Rect};
 use crate::draw::place::{Screen, TextMeasure};
 use crate::plan::PlannedEvent;
-use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
+use crate::privacy::{self, AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
 
 /// One encoded frame.
@@ -61,6 +61,19 @@ pub trait Accessibility {
     /// that shows `region` at `frame` size. Reads only that process.
     /// Windows: UI Automation. Linux: AT-SPI.
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String>;
+    /// Where the password fields of `target` are, in pixels of that frame.
+    /// `tree` is what `tree` just returned for the same region. A backend that
+    /// may leave parts of a big tree out finds them another way, or fails: a
+    /// failure counts as a password field everywhere.
+    fn secure_fields(
+        &mut self,
+        _target: TargetBinding,
+        _region: [f64; 4],
+        _frame: [u32; 2],
+        tree: &[AxNode],
+    ) -> Result<Vec<[i64; 4]>, String> {
+        Ok(privacy::secure_fields(tree))
+    }
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
@@ -121,6 +134,8 @@ pub trait Overlay {
     fn show(&mut self, item: &Item);
     /// Move the pointer here.
     fn point(&mut self, pointed: Pointed);
+    /// Take the pointer away.
+    fn unpoint(&mut self);
     /// Take the drawings with these keys away.
     fn remove(&mut self, keys: &[u64]);
     /// Take everything away, the pointer too.

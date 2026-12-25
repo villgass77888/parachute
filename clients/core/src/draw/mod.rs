@@ -9,7 +9,7 @@ mod parse;
 pub mod place;
 pub mod text;
 
-pub use parse::parse;
+pub use parse::{is_draw, parse};
 
 pub const MAX_LABEL: usize = 120;
 pub const MAX_CARD: usize = 600;

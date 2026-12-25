@@ -8,8 +8,8 @@
 //!
 //! | State | Commands | `step` |
 //! |---|---|---|
-//! | idle | `Ask`, `AnswerConfirm`, `HoldConfirm`, `Close` | reads the brain, sends no frame |
-//! | pending (a task runs) | `AnswerConfirm`, `HoldConfirm`, `Close` | a frame every second |
+//! | idle | `Ask`, `AnswerConfirm`, `HoldConfirm`, `ClearDrawings`, `PauseDrawing`, `Close` | reads the brain, sends no frame |
+//! | pending (a task runs) | all but `Ask` | a frame every second |
 //! | stopped (Esc twice, the stop flag, the frame guard) | `Close` | reads the brain only |
 //! | closed | none | an error |
 //!
@@ -49,6 +49,10 @@ pub enum Command {
     },
     /// The pointer is over the question: pause its countdown.
     HoldConfirm(bool),
+    /// Take every drawing off the screen.
+    ClearDrawings,
+    /// Draw nothing until it is off again.
+    PauseDrawing(bool),
     Close,
 }
 
@@ -223,15 +227,17 @@ impl<T: Transport> Driver<T> {
                 }
             }
             Command::AnswerConfirm { id, approve } => {
-                self.confirming(&mut events, |c| c.answer_confirm(&id, approve))?;
+                self.on_client(&mut events, |c| c.answer_confirm(&id, approve))?;
             }
-            Command::HoldConfirm(on) => self.confirming(&mut events, |c| c.hold_confirm(on))?,
+            Command::HoldConfirm(on) => self.on_client(&mut events, |c| c.hold_confirm(on))?,
+            Command::ClearDrawings => self.on_client(&mut events, Client::clear_by_user)?,
+            Command::PauseDrawing(on) => self.on_client(&mut events, |c| c.pause_drawing(on))?,
             Command::Close => {}
         }
         Ok(events)
     }
 
-    fn confirming(
+    fn on_client(
         &mut self,
         events: &mut Vec<Event>,
         act: impl FnOnce(&mut Client<T>) -> Result<(), String>,
@@ -904,6 +910,14 @@ mod tests {
         question(&mut d, &mut brain, "k1");
         assert_eq!(end(&d.send(answer(true)).unwrap()), None, "too soon");
         d.send(Command::HoldConfirm(true)).unwrap();
+        // The drawing commands do not end the question.
+        for command in [
+            Command::ClearDrawings,
+            Command::PauseDrawing(true),
+            Command::PauseDrawing(false),
+        ] {
+            assert_eq!(d.send(command), Ok(vec![]));
+        }
         std::thread::sleep(confirm::SETTLE);
         assert_eq!(
             end(&d.send(answer(true)).unwrap()),
@@ -930,6 +944,7 @@ mod tests {
         d.stop_flag().store(true, Ordering::SeqCst);
         steps(&mut d);
         assert_eq!(d.send(answer(true)), Err("session stopped: open a new one".into()));
+        assert!(d.send(Command::ClearDrawings).is_err());
     }
 
     #[test]
