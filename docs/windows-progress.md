@@ -822,3 +822,31 @@ Drive can not be pressed; a shortcut another program holds, Esc and a bare F5 ar
 refused while the old shortcut keeps working. The sign-in value is written, read
 and removed under a test key of its own; the real Run key was not touched, so a
 real sign-in is **not tested**.
+
+---
+
+## Phase 1, PR 16: the draw model, reading a line (25 December 2026)
+
+Branch `windows/p1-16-draw-parser`, on top of PR 15. Nothing is drawn yet and the
+clients still do not say that they can draw.
+
+- `clients/core/src/draw/`: `mod.rs` has the types, `parse.rs` reads one line of
+  `x-draw` in the form the brain sends, `text.rs` flattens links and finds text
+  that asks for a password or a code.
+- Ink keeps the points the pen goes through, not its moves. Lengths, colours
+  (alpha at least 40), icons, ids and every point inside the frame are checked
+  here again, whatever the brain did.
+- No regular expressions and no new crate: the asking test is a scan over words.
+
+**Tested against the brain itself:** `draw_lines_parity.rs` runs the recorded
+cases of the brain's parser (kept in step by a Python test). About 1,600 draw
+lines are read to the same drawing, and no line the brain refuses is drawn. The
+draw lines it refuses for asking for a secret are all refused here.
+
+**Stricter than the brain, on purpose:**
+- A tab counts as a space, so "the verification<tab>code" in an answer is refused.
+- A letter outside ASCII ends a word, a curly apostrophe is an apostrophe, and
+  "whats" and "key in" ask too.
+
+The ask box's question (PR 14) now uses the same list of characters that do not
+show; it grew by a few.

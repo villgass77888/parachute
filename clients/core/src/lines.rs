@@ -166,7 +166,7 @@ fn tokens(rest: &str) -> impl Iterator<Item = &str> {
 
 /// A whole or decimal number in the i32 range, rounded half to even like the
 /// Python and Swift parsers. No exponents.
-fn int(tok: Option<&str>) -> Result<i64, String> {
+pub(crate) fn int(tok: Option<&str>) -> Result<i64, String> {
     let t = tok.ok_or("missing number")?;
     let unsigned = t.strip_prefix('-').unwrap_or(t);
     let (whole, part) = unsigned.split_once('.').unwrap_or((unsigned, "0"));
@@ -184,7 +184,7 @@ fn int(tok: Option<&str>) -> Result<i64, String> {
 }
 
 /// `#N` and what follows it.
-fn element_id(rest: &str) -> Result<(u32, &str), String> {
+pub(crate) fn element_id(rest: &str) -> Result<(u32, &str), String> {
     let digits = rest.strip_prefix('#').ok_or("missing #N")?;
     let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
     let (n, tail) = digits.split_at(end);
@@ -226,7 +226,7 @@ fn unquote(s: &str) -> Result<String, String> {
 }
 
 /// The escapes inside quotes: `\\ \" \' \n \t`; any other stays as it is.
-fn unescape(inner: &str) -> String {
+pub(crate) fn unescape(inner: &str) -> String {
     let mut out = String::new();
     let mut chars = inner.chars();
     while let Some(c) = chars.next() {
@@ -267,7 +267,7 @@ fn digit(c: char) -> Option<char> {
 }
 
 /// Whitespace as Python's `\s` and `str.split()` see it.
-fn is_space(c: char) -> bool {
+pub(crate) fn is_space(c: char) -> bool {
     c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
 }
 

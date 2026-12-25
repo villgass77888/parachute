@@ -10,6 +10,7 @@ pub mod backend;
 pub mod confirm;
 pub mod consent;
 pub mod disclosure;
+pub mod draw;
 pub mod driver;
 pub mod fakes;
 pub mod lines;
