@@ -20,7 +20,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::NIN_SELECT;
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CallNextHookEx, DI_NORMAL, DefWindowProcW, DispatchMessageW, DrawIconEx, FindWindowW,
-    GetMessageExtraInfo, GetMessageW, GetWindowThreadProcessId, HHOOK, HICON, ICON_BIG, ICON_SMALL, IsWindowVisible,
+    GetMessageExtraInfo, GetMessageW, GetWindowThreadProcessId, HHOOK, ICON_BIG, ICON_SMALL, IsWindowVisible,
     KillTimer, MSG, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON, SWP_NOACTIVATE,
     SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowPos,
     SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WH_MSGFILTER, WINDOW_EX_STYLE,
