@@ -36,12 +36,17 @@ pub fn grown([x, y, w, h]: Rect, by: f64) -> Rect {
 /// Where a drawing is on the screen, in global physical pixels.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Placed {
-    /// The bounds of the shape itself, without its words.
+    /// The bounds of the shape itself, without its words. Of a label, a text
+    /// and a card: the element or the point it is about.
     pub rect: Rect,
     /// The ends of a line or an arrow, the points of a stroke and of ink.
     pub points: Vec<(f64, f64)>,
     /// Where a badge, a text and a card are attached.
     pub anchor: (f64, f64),
+    /// Its label, text or card.
+    pub words: Option<Rect>,
+    /// How many pixels a point is on its monitor.
+    pub scale: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -221,6 +226,8 @@ mod tests {
                 rect: [0.0, 0.0, 10.0, 10.0],
                 points: vec![],
                 anchor: (5.0, 10.0),
+                words: None,
+                scale: 1.0,
             },
             region: [0.0, 0.0, 100.0, 100.0],
             start,

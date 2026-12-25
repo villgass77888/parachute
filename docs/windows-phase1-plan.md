@@ -317,7 +317,7 @@ silently drops the Windows branches in core and the `platform` field.
    .venv\Scripts\python.exe scripts\ci\gate.py leaks
    .venv\Scripts\python.exe scripts\ci\gate.py conflicts
    ```
-   Baseline to hold: 594 Rust tests pass (since PR 17), clippy clean.
+   Baseline to hold: 609 Rust tests pass (since PR 18), clippy clean.
    - **Linux view** (needs yes C once: `rustup target add
      x86_64-unknown-linux-gnu --toolchain 1.98.1`). For every PR that
      touches `clients/core`, `clients/protocol`, `clients/linux` or the new
@@ -1088,6 +1088,8 @@ remembers the frame region it was placed from.
 `DrawClientTests.swift`.
 
 ### PR 18: Draw model C: geometry and layout
+
+**Built**, in review. Results in the progress log.
 
 **Do.** Frame pixels to global physical pixels through `plan::Mapping` (add
 the size scaling it lacks); placement of labels and cards; arrow shapes;
