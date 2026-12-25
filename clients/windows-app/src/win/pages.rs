@@ -11,30 +11,27 @@ use std::time::{Duration, Instant};
 
 use freefall_client_core::consent::Request;
 use freefall_windows::capability::Capability;
-use freefall_windows::hooks::WM_KEYDOWN;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{HDC, InvalidateRect};
-use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FLAGS, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_RETURN, VK_SPACE};
+use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BN_CLICKED, BN_DOUBLECLICKED, BS_OWNERDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetDlgCtrlID, HMENU,
-    IDCANCEL, IDOK, IsDialogMessageW, MSG, PostMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW,
-    SetForegroundWindow, SetWindowPos, SetWindowTextW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_PAINT, WM_SETFONT, WM_SETTINGCHANGE,
-    WM_SYSCOLORCHANGE, WS_CAPTION, WS_CHILD, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    DefWindowProcW, MSG, PostMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
+    SetWindowTextW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DPICHANGED,
+    WM_DRAWITEM, WM_ERASEBKGND, WM_PAINT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WS_CAPTION, WS_CLIPCHILDREN, WS_POPUP,
+    WS_SYSMENU,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
 use super::app::window_icons;
-use super::paint::{self, Font, Look};
+use super::controls::{Controls, Told, told};
+use super::paint::{self, Button, Look};
 use super::tray::Icon;
 use super::window::{self, Spec, Window};
-use crate::first_run::{Outcome, Page, Pages, Press, Style};
-use crate::theme::Tokens;
+use crate::first_run::{Outcome, Page, Pages, Press};
+use crate::theme::{Style, Tokens};
 
 pub const PAGES_CLASS: PCWSTR = w!("ParachutePages");
 
-const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0);
+const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_CLIPCHILDREN.0);
 /// The inside at 96 DPI. It grows when a page needs more.
 const WIDTH: i32 = 480;
 const HEIGHT: i32 = 440;
@@ -48,8 +45,6 @@ const LEAVE: i32 = 102;
 const PRESSED: u32 = WM_APP + 1;
 /// The checks are done.
 const CHECKED: u32 = WM_APP + 2;
-/// Text that shows `&` as it is (SS_NOPREFIX in winuser.h).
-const NO_PREFIX: u32 = 0x80;
 
 type Store = Box<dyn Fn(&[String]) -> Result<(), String>>;
 type Closed = Box<dyn Fn(bool)>;
@@ -59,8 +54,7 @@ struct Open {
     pages: RefCell<Pages>,
     look: RefCell<Look>,
     icons: RefCell<Option<[Icon; 2]>>,
-    texts: RefCell<Vec<(HWND, Style)>>,
-    buttons: RefCell<Vec<HWND>>,
+    controls: Controls,
     /// Counts the pages drawn: a press for an earlier one is dropped.
     drawn: Cell<u16>,
     shown: Cell<Instant>,
@@ -100,8 +94,7 @@ pub fn open(request: Request, store: Store, closed: Closed) -> Result<(), String
         pages: RefCell::new(Pages::new(request)),
         look: RefCell::new(Look::new(at.dpi)),
         icons: RefCell::new(window_icons(window.hwnd)),
-        texts: RefCell::default(),
-        buttons: RefCell::default(),
+        controls: Controls::new(window.hwnd),
         drawn: Cell::new(0),
         shown: Cell::new(Instant::now()),
         checks: RefCell::new(None),
@@ -125,15 +118,7 @@ pub fn close() {
 
 /// Tab, Enter and Esc in this window. True when `msg` is done with.
 pub fn takes(msg: &MSG) -> bool {
-    let Some(open) = current() else { return false };
-    let held = msg.message == WM_KEYDOWN && msg.lParam.0 & (1 << 30) != 0;
-    let presses = [VK_RETURN, VK_SPACE].iter().any(|k| msg.wParam.0 == usize::from(k.0));
-    if held && presses && open.buttons.borrow().contains(&msg.hwnd) {
-        // A key held down does not walk through the pages.
-        return true;
-    }
-    // SAFETY: a message of this thread and our own window.
-    unsafe { IsDialogMessageW(open.window.hwnd, msg) }.as_bool()
+    current().is_some_and(|open| open.controls.takes(msg))
 }
 
 impl Open {
@@ -147,74 +132,19 @@ impl Open {
 
     fn focus(&self) {
         let leave = self.pages.borrow().view().focus_leave;
-        let id = if leave { LEAVE } else { MAIN };
-        let button = self.button(id);
-        if let Some(button) = button {
-            // SAFETY: a button of our own window.
-            unsafe {
-                let _ = SetFocus(Some(button));
-            }
-        }
-    }
-
-    fn button(&self, id: i32) -> Option<HWND> {
-        // SAFETY: buttons of our own window.
-        let is = |b: &&HWND| unsafe { GetDlgCtrlID(**b) } == id;
-        self.buttons.borrow().iter().find(is).copied()
-    }
-
-    fn control(&self, class: PCWSTR, text: &str, style: u32, id: i32, r: RECT, font: &Font) -> Option<HWND> {
-        // SAFETY: a system class and a string that outlives the call; the
-        // control goes with our window, the font outlives the control.
-        unsafe {
-            let hwnd = CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                class,
-                &HSTRING::from(text),
-                WINDOW_STYLE(style) | WS_CHILD | WS_VISIBLE,
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
-                Some(self.window.hwnd),
-                Some(HMENU(id as isize as *mut _)),
-                Some(window::instance()),
-                None,
-            )
-            .ok()?;
-            SendMessageW(
-                hwnd,
-                WM_SETFONT,
-                Some(WPARAM(font.handle().0 as usize)),
-                Some(LPARAM(0)),
-            );
-            Some(hwnd)
-        }
+        self.controls.focus(if leave { LEAVE } else { MAIN });
     }
 
     /// Make the page's controls; the size of the inside they need.
     fn layout(&self) -> (i32, i32) {
-        let old: Vec<HWND> = self
-            .buttons
-            .take()
-            .into_iter()
-            .chain(self.texts.take().into_iter().map(|(h, _)| h))
-            .collect();
-        for hwnd in old {
-            // SAFETY: a control of our own window.
-            unsafe {
-                let _ = DestroyWindow(hwnd);
-            }
-        }
+        self.controls.clear();
         let view = self.pages.borrow().view();
         let look = self.look.borrow();
         let [tight, small, gap, _, margin] = Tokens::get().space.map(|s| look.px(s));
         let width = look.px(WIDTH);
         let mut y = margin;
-        let mut texts = Vec::new();
         let mut after_title = false;
         for block in &view.blocks {
-            let font = font(&look, block.style);
             y += match block.style {
                 Style::Body if after_title => gap,
                 Style::Title => 0,
@@ -222,20 +152,15 @@ impl Open {
                 Style::Body => tight,
                 Style::Muted | Style::Problem => small,
             };
-            let height = paint::text_height(self.window.hwnd, &block.text, font, width - 2 * margin);
             let r = RECT {
                 left: margin,
                 top: y,
                 right: width - margin,
-                bottom: y + height,
+                bottom: y,
             };
-            if let Some(hwnd) = self.control(w!("STATIC"), &block.text, NO_PREFIX, -1, r, font) {
-                texts.push((hwnd, block.style));
-            }
-            y += height;
+            y += self.controls.text(&look, block.style, &block.text, r);
             after_title = block.style == Style::Title;
         }
-        self.texts.replace(texts);
 
         let (across, high) = (look.px(BUTTON.0), look.px(BUTTON.1));
         let height = (y + margin + high + margin).max(look.px(HEIGHT));
@@ -247,7 +172,6 @@ impl Open {
             (view.back.then_some("Back"), BACK, right - small - across),
             (Some(view.main), MAIN, right),
         ];
-        let mut buttons = Vec::new();
         for (label, id, left) in wanted {
             let Some(label) = label else { continue };
             let r = RECT {
@@ -256,10 +180,9 @@ impl Open {
                 right: left + across,
                 bottom: top + high,
             };
-            let style = BS_OWNERDRAW as u32 | WS_TABSTOP.0;
-            buttons.extend(self.control(w!("BUTTON"), label, style, id, r, &look.body));
+            let kind = if id == MAIN { Button::Main } else { Button::Plain };
+            self.controls.button(&look, kind, label, id, r);
         }
-        self.buttons.replace(buttons);
         // A screen reader says the title when the page changes.
         if let Some(title) = view.blocks.first() {
             // SAFETY: our own window and a string that outlives the call.
@@ -342,32 +265,6 @@ impl Open {
             }
         });
     }
-
-    fn draw_button(&self, item: &DRAWITEMSTRUCT) {
-        let look = self.look.borrow();
-        let main = item.CtlID == MAIN as u32;
-        let is = |state: ODS_FLAGS| item.itemState.0 & state.0 != 0;
-        let label = {
-            let view = self.pages.borrow().view();
-            match item.CtlID as i32 {
-                MAIN => view.main,
-                BACK => "Back",
-                _ => view.leave.unwrap_or_default(),
-            }
-        };
-        let focus = is(ODS_FOCUS) && !is(ODS_NOFOCUSRECT);
-        let down = is(ODS_SELECTED);
-        paint::button(item.hDC, &look, item.rcItem, label, main, focus, down);
-    }
-}
-
-fn font(look: &Look, style: Style) -> &Font {
-    match style {
-        Style::Title => &look.title,
-        Style::Heading => &look.heading,
-        Style::Body | Style::Problem => &look.body,
-        Style::Muted => &look.caption,
-    }
 }
 
 extern "system" fn pages_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -379,35 +276,12 @@ extern "system" fn pages_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
         WM_PAINT => paint::paint(hwnd, &open.look.borrow(), |_| ()),
         // WM_PAINT covers all of it.
         WM_ERASEBKGND => return LRESULT(1),
-        WM_CTLCOLORSTATIC => {
-            let control = HWND(lparam.0 as *mut _);
-            let style = open.texts.borrow().iter().find(|(h, _)| *h == control).map(|(_, s)| *s);
-            let palette = open.look.borrow().palette;
-            let ink = match style {
-                Some(Style::Muted) => palette.text_muted,
-                Some(Style::Problem) => palette.stopped,
-                _ => palette.text,
-            };
-            let brush = paint::control_colors(HDC(wparam.0 as *mut _), ink, palette.canvas);
-            return LRESULT(brush.0 as isize);
-        }
-        // SAFETY: Windows passes the structure, which lives during the message.
-        WM_DRAWITEM => open.draw_button(unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) }),
-        // A quick second click arrives as a double click; it is a click too.
-        WM_COMMAND => match (wparam.0 & 0xFFFF) as i32 {
-            id @ (MAIN | BACK | LEAVE) if [BN_CLICKED, BN_DOUBLECLICKED].contains(&((wparam.0 >> 16) as u32)) => {
-                open.post_press(id)
-            }
-            // Enter: the button that has the keyboard, never another one.
-            id if id == IDOK.0 => {
-                // SAFETY: no arguments; any handle may be asked.
-                let id = unsafe { GetDlgCtrlID(GetFocus()) };
-                if open.button(id).is_some() {
-                    open.post_press(id);
-                }
-            }
-            id if id == IDCANCEL.0 => open.post_press(LEAVE),
-            _ => {}
+        WM_CTLCOLORSTATIC => return open.controls.colors(&open.look.borrow(), wparam, lparam),
+        WM_DRAWITEM => open.controls.draw(&open.look.borrow(), lparam),
+        WM_COMMAND => match told(wparam, &open.controls) {
+            Told::Pressed(id) => open.post_press(id),
+            Told::Escape => open.post_press(LEAVE),
+            Told::Other(..) => {}
         },
         WM_CLOSE => open.post_press(LEAVE),
         PRESSED if wparam.0 >> 16 == usize::from(open.drawn.get()) => {

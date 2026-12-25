@@ -79,11 +79,16 @@ pub enum Change {
     Reconnect,
     /// Another brain, so a new session too.
     Restart,
+    /// Someone new would receive data: stop what runs and ask first.
+    Ask,
 }
 
-pub fn change(old: &Setup, new: &Setup) -> Change {
+/// What `new` leads to. `accepted`: the user said yes to everyone in it.
+pub fn change(old: &Setup, new: &Setup, accepted: bool) -> Change {
     let app = |s: &Setup| s.private_app.clone().filter(|_| s.capture == Capture::App);
-    if !old.launch.same_brain(&new.launch) {
+    if !accepted {
+        Change::Ask
+    } else if !old.launch.same_brain(&new.launch) {
         Change::Restart
     } else if (old.mode, old.capture, old.display) != (new.mode, new.capture, new.display) || app(old) != app(new) {
         Change::Reconnect
@@ -502,7 +507,7 @@ mod tests {
         let after = |f: &dyn Fn(&mut Setup)| {
             let mut new = old.clone();
             f(&mut new);
-            change(&old, &new)
+            change(&old, &new, true)
         };
         assert_eq!(after(&|_| ()), Change::Nothing);
         assert_eq!(
@@ -518,6 +523,26 @@ mod tests {
             s.launch = with("ollama:b");
         };
         assert_eq!(after(&restart), Change::Restart);
+        let key = |s: &mut Setup| {
+            s.launch = with("openai:a");
+            s.launch.keys.insert("OPENAI_API_KEY".into(), made_up("new"));
+        };
+        assert_eq!(after(&key), Change::Restart);
+        let mut other_key = old.clone();
+        other_key.launch.keys.insert("OPENAI_API_KEY".into(), made_up("unused"));
+        assert_eq!(
+            change(&old, &other_key, true),
+            Change::Nothing,
+            "a key this model does not use"
+        );
+        let mut address = old.clone();
+        address
+            .launch
+            .base_urls
+            .insert("ollama".into(), "https://box.example/v1".into());
+        assert_eq!(change(&old, &address, true), Change::Restart);
+        assert_eq!(change(&old, &address, false), Change::Ask);
+        assert_eq!(change(&old, &old, false), Change::Ask, "a yes taken back");
     }
 
     #[test]

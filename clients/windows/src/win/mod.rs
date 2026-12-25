@@ -111,6 +111,16 @@ pub fn find_target(name: &str) -> Result<TargetBinding, String> {
     )
 }
 
+/// The running apps `--private NAME` could share, topmost first.
+pub fn shareable_apps() -> Vec<String> {
+    winlist::shareable(
+        &probe::raw_windows(),
+        std::process::id(),
+        &probe::memo_start_time(),
+        &probe::image_path,
+    )
+}
+
 /// Capture, UI Automation, input and the process probe. `target` is the
 /// bound instance in Private mode; None for full screen.
 pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backends, String> {

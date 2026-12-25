@@ -13,7 +13,8 @@ use freefall_windows_app::hotkey::{DEFAULT_OPEN, Hotkey};
 use freefall_windows_app::secrets::{Secret, SecretStore};
 use freefall_windows_app::settings;
 use freefall_windows_app::win::cred_manager::{self, CredManager};
-use freefall_windows_app::win::{PAGES_CLASS, TRAY_CLASS, WINDOW_CLASS, tray};
+use freefall_windows_app::win::settings_window::{MODEL, ONE_APP, PAGE, PROVIDER, SAVE};
+use freefall_windows_app::win::{PAGES_CLASS, SETTINGS_CLASS, TRAY_CLASS, WINDOW_CLASS, tray};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
@@ -23,12 +24,12 @@ use windows::Win32::UI::Shell::{
     NIM_DELETE, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CreateWindowExW, DispatchMessageW, FindWindowExW, FindWindowW, GetCursorPos, GetDlgItem,
-    GetForegroundWindow, GetTitleBarInfo, GetWindowDisplayAffinity, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
-    RegisterWindowMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursorPos, SetWindowPos, TITLEBARINFO,
-    WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_KEYDOWN, WM_KEYUP, WS_BORDER, WS_EX_TOPMOST, WS_POPUP,
-    WS_VISIBLE, WindowFromPoint,
+    AllowSetForegroundWindow, CB_SETCURSEL, CBN_SELENDOK, CreateWindowExW, DispatchMessageW, FindWindowExW,
+    FindWindowW, GetCursorPos, GetDlgItem, GetForegroundWindow, GetTitleBarInfo, GetWindowDisplayAffinity,
+    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, MSG, PM_REMOVE,
+    PeekMessageW, PostMessageW, RegisterWindowMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
+    SetCursorPos, SetWindowPos, TITLEBARINFO, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU,
+    WM_KEYDOWN, WM_KEYUP, WS_BORDER, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WindowFromPoint,
 };
 use windows::core::{PCWSTR, w};
 
@@ -159,6 +160,13 @@ fn menu(app: &App, tray: HWND, at: POINT) -> HWND {
     let packed = (at.x as u16 as usize) | (at.y as u16 as usize) << 16;
     post(tray, TRAY_MESSAGE, packed, WM_CONTEXTMENU as isize);
     until("the menu", || find(w!("#32768"), app.0.id()).filter(|m| visible(*m)))
+}
+
+/// Other apps' windows must not be where a test clicks.
+fn topmost(hwnd: HWND) {
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    // SAFETY: a window of the program under test.
+    unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }.unwrap();
 }
 
 /// Click `on` at `at` as the user (`extra` 0) or as the agent, then put the
@@ -350,20 +358,7 @@ impl Asked {
     fn by(app: &App) -> Asked {
         let hwnd = until("the question", || find(PAGES_CLASS, app.0.id()).filter(|w| visible(*w)));
         assert!(excluded(hwnd), "in no capture");
-        // Other apps' windows must not be where this test clicks.
-        // SAFETY: a window of the program under test.
-        unsafe {
-            SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            )
-        }
-        .unwrap();
+        topmost(hwnd);
         Asked(hwnd)
     }
 
@@ -447,6 +442,76 @@ fn a_new_company_is_asked_about_and_no_means_no() {
     asked.press(800, 0);
     until("the main window", || visible(main).then_some(()));
     assert!(kept().contains("Anthropic") && kept().contains("OpenAI"), "{}", kept());
+}
+
+/// The whole way: the menu, the settings window, the file, the question.
+#[test]
+fn a_model_picked_in_the_settings_is_saved_and_asked_about() {
+    if !real_desktop() {
+        return;
+    }
+    let file = || std::fs::read_to_string(settings::path(&app_data())).unwrap_or_default();
+    let app = App::start(&["--tray"]);
+    // From below: Quit, Settings.
+    let from_menu = menu(&app, app.window(TRAY_CLASS), POINT { x: 400, y: 400 });
+    for key in [VK_UP, VK_UP, VK_RETURN] {
+        post(from_menu, WM_KEYDOWN, key.0.into(), 0);
+        post(from_menu, WM_KEYUP, key.0.into(), 0);
+    }
+    let window = until("the settings", || {
+        find(SETTINGS_CLASS, app.0.id()).filter(|w| visible(*w))
+    });
+    assert!(excluded(window));
+    // SAFETY: a control of the program under test.
+    let control = |id: i32| unsafe { GetDlgItem(Some(window), id) }.unwrap();
+
+    // A field's own menu is a window as well. It opens only for the user, so
+    // after a real click.
+    let mut r = RECT::default();
+    topmost(window);
+    // SAFETY: a window of the program under test; a valid out pointer.
+    unsafe { GetWindowRect(control(MODEL), &mut r) }.unwrap();
+    let middle = POINT {
+        x: (r.left + r.right) / 2,
+        y: (r.top + r.bottom) / 2,
+    };
+    click(control(MODEL), middle, 0);
+    post(control(MODEL), WM_CONTEXTMENU, 0, -1);
+    let of_field = until("the field's menu", || {
+        find(w!("#32768"), app.0.id()).filter(|m| visible(*m))
+    });
+    until("a menu no capture sees", || excluded(of_field).then_some(()));
+    post(of_field, WM_KEYDOWN, VK_ESCAPE.0.into(), 0);
+    until("the menu gone", || (!visible(of_field)).then_some(()));
+
+    // SAFETY: a message without pointers to the program under test.
+    unsafe { SendMessageW(control(PROVIDER), CB_SETCURSEL, Some(WPARAM(1)), None) };
+    post(window, WM_COMMAND, PROVIDER as usize | (CBN_SELENDOK as usize) << 16, 0);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!file().contains("openai"), "not before Save");
+    post(window, WM_COMMAND, SAVE as usize, 0);
+    until("the model in the file", || {
+        file().contains(r#""provider": "openai:gpt-6-luna""#).then_some(())
+    });
+    let asked = Asked::by(&app);
+    assert!(asked.title().contains("Someone new"), "{}", asked.title());
+
+    // One app instead of the screen counts at once, without Save.
+    post(window, WM_COMMAND, (PAGE + 2) as usize, 0);
+    std::thread::sleep(Duration::from_millis(500));
+    post(window, WM_COMMAND, ONE_APP as usize, 0);
+    until("one app in the file", || {
+        file().contains(r#""capture": "app""#).then_some(())
+    });
+
+    // The page is made anew after each choice.
+    std::thread::sleep(Duration::from_millis(500));
+    // Esc closes the settings, and only them.
+    post(control(ONE_APP), WM_KEYDOWN, VK_ESCAPE.0.into(), 0);
+    until("the settings gone", || {
+        find(SETTINGS_CLASS, app.0.id()).is_none().then_some(())
+    });
+    assert!(visible(asked.0));
 }
 
 /// Windows Credential Manager itself, under names the app never uses.

@@ -299,6 +299,38 @@ fn refusal(name: &str) -> Option<String> {
     None
 }
 
+/// The apps Private mode can share now, by executable name, topmost first:
+/// what the app's picker offers. Not Parachute, not the programs it refuses,
+/// not the desktop, and no password manager.
+pub fn shareable(
+    raws: &[RawWindow],
+    me: u32,
+    start_time: &dyn Fn(u32) -> Option<u64>,
+    image: &dyn Fn(u32) -> Option<String>,
+) -> Vec<String> {
+    let shell: Vec<isize> = raws
+        .iter()
+        .filter(|w| is_shell_window(&w.class))
+        .map(|w| w.hwnd)
+        .collect();
+    let mut names: Vec<String> = Vec::new();
+    for (hwnd, w) in window_infos(raws, start_time) {
+        if !w.on_screen || w.owner.pid == me || shell.contains(&hwnd) {
+            continue;
+        }
+        let Some(path) = image(w.owner.pid) else { continue };
+        let file = path.rsplit(['\\', '/']).next().unwrap_or(&path);
+        let name = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+        if refusal(name).is_none()
+            && !is_password_manager(name, "")
+            && !names.iter().any(|n| n.eq_ignore_ascii_case(name))
+        {
+            names.push(name.to_string());
+        }
+    }
+    names
+}
+
 /// The most windows a no-match report lists.
 const MAX_CONSIDERED: usize = 40;
 /// The most characters of a window title a no-match report shows.
@@ -439,6 +471,32 @@ mod tests {
             password_manager_rects(&raws, &exe, &title),
             vec![[0.0, 0.0, 400.0, 300.0], [0.0, 400.0, 300.0, 200.0]]
         );
+    }
+
+    #[test]
+    fn the_picker_offers_each_app_once_and_never_one_it_may_not_share() {
+        let at = |n: i32| [n * 10, 0, n * 10 + 500, 300];
+        let mut raws: Vec<RawWindow> = (1..=10).map(|n| raw(n as isize, n as u32, at(n))).collect();
+        raws[8].iconic = true;
+        raws[9].class = "Progman".into();
+        raws.push(raw(11, ME, at(11)));
+        let exe = |pid: u32| {
+            let file = match pid {
+                1 => "notepad.exe",
+                2 => "Notepad.exe",
+                3 => "WindowsTerminal.exe",
+                4 => "ApplicationFrameHost.exe",
+                5 => "parachute-app.exe",
+                6 => "1Password.exe",
+                7 => "my.tool.exe",
+                8 => return None,
+                9 => "minimized.exe",
+                10 => "explorer.exe",
+                _ => "a-test.exe",
+            };
+            Some(format!(r"C:\apps\{file}"))
+        };
+        assert_eq!(shareable(&raws, ME, &|_| Some(1), &exe), ["notepad", "my.tool"]);
     }
 
     #[test]

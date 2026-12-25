@@ -118,6 +118,17 @@ impl Tokens {
     }
 }
 
+/// The kinds of text in a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Style {
+    Title,
+    Heading,
+    Body,
+    Muted,
+    /// Something is wrong.
+    Problem,
+}
+
 /// A size at 96 DPI on a screen with `dpi`.
 pub fn scale(size: i32, dpi: u32) -> i32 {
     ((i64::from(size) * i64::from(dpi) + 48) / 96) as i32
@@ -129,12 +140,17 @@ pub struct Palette {
     pub canvas: Rgb,
     pub card: Rgb,
     pub line: Rgb,
+    /// Around a field.
+    pub line_strong: Rgb,
     pub text: Rgb,
     pub text_muted: Rgb,
     /// Stopped, refused, failed.
     pub stopped: Rgb,
     pub action: Rgb,
     pub action_text: Rgb,
+    /// The page that is open, among others.
+    pub selected: Rgb,
+    pub selected_text: Rgb,
 }
 
 /// The user's colours when Windows high contrast is on.
@@ -154,21 +170,27 @@ impl Palette {
                 canvas: s.window,
                 card: s.window,
                 line: s.window_text,
+                line_strong: s.window_text,
                 text: s.window_text,
                 text_muted: s.window_text,
                 stopped: s.window_text,
                 action: s.highlight,
                 action_text: s.highlight_text,
+                selected: s.highlight,
+                selected_text: s.highlight_text,
             },
             None => Palette {
                 canvas: tokens.canvas,
                 card: tokens.white,
                 line: tokens.line,
+                line_strong: tokens.line_strong,
                 text: tokens.ink,
                 text_muted: tokens.ink_muted,
                 stopped: tokens.stopped,
                 action: tokens.emerald,
                 action_text: tokens.white,
+                selected: tokens.mist,
+                selected_text: tokens.emerald_deep,
             },
         }
     }
@@ -207,7 +229,7 @@ mod tests {
             ("muted on canvas", p.text_muted, p.canvas),
             ("muted on a card", p.text_muted, p.card),
             ("the main button", p.action_text, p.action),
-            ("deep on mist", t.emerald_deep, t.mist),
+            ("the open page", p.selected_text, p.selected),
             ("ember note", t.ember_ink, t.ember_wash),
             ("waiting on a card", t.waiting, p.card),
             ("stopped on a card", t.stopped, p.card),

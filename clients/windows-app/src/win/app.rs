@@ -19,25 +19,27 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::NIN_SELECT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CallNextHookEx, DI_NORMAL, DefWindowProcW, DispatchMessageW, DrawIconEx, FindWindowW,
-    GetMessageExtraInfo, GetMessageW, GetWindowThreadProcessId, HHOOK, ICON_BIG, ICON_SMALL, IsWindowVisible,
-    KillTimer, MSG, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON, SWP_NOACTIVATE,
-    SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowPos,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WH_MSGFILTER, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_ENTERIDLE,
-    WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_PAINT, WM_SETICON, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_TIMER,
-    WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP, WS_SYSMENU,
+    AllowSetForegroundWindow, CallNextHookEx, DI_NORMAL, DefWindowProcW, DispatchMessageW, DrawIconEx, FindWindowExW,
+    FindWindowW, GetMessageExtraInfo, GetMessageW, GetWindowThreadProcessId, HHOOK, ICON_BIG, ICON_SMALL,
+    IsWindowVisible, KillTimer, MSG, MSGF_MENU, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SM_CXICON,
+    SM_CXSMICON, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity,
+    SetWindowPos, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WH_MSGFILTER,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION,
+    WM_ENTERIDLE, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_PAINT, WM_SETICON, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE,
+    WM_TIMER, WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP, WS_SYSMENU,
 };
 use windows::core::{PCWSTR, w};
 
+use super::cred_manager::CredManager;
 use super::pages;
 use super::paint::{self, Canvas, Look};
+use super::settings_window::{self, Host};
 use super::tray::{self, Icon};
 use super::window::{self, Spec, Window};
 use crate::consent::{self, Consent};
 use crate::filter;
 use crate::hotkey::Hotkey;
-use crate::settings::{self, Store};
+use crate::settings::{self, Settings, Store};
 use crate::shell::{Effect, Event, Shell};
 use crate::theme::{Tokens, scale};
 
@@ -146,8 +148,26 @@ fn dropped(msg: &MSG) -> bool {
     filter::drop_message(msg.message, extra.0 as usize, posted())
 }
 
+/// Keep the menus this thread shows out of every capture. A field's own menu
+/// tells only the field that it is open.
+fn exclude_menus() {
+    let mut after = None;
+    // SAFETY: a static name; a window that goes away ends the search.
+    unsafe {
+        while let Ok(menu) = FindWindowExW(None, after, w!("#32768"), None) {
+            if GetWindowThreadProcessId(menu, None) == GetCurrentThreadId() {
+                let _ = SetWindowDisplayAffinity(menu, WDA_EXCLUDEFROMCAPTURE);
+            }
+            after = Some(menu);
+        }
+    }
+}
+
 /// Menus and message boxes run their own loop, which `run`'s does not see.
 extern "system" fn modal_filter(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == MSGF_MENU as i32 {
+        exclude_menus();
+    }
     // SAFETY: for a code of 0 or more, Windows passes the message being handled.
     unsafe {
         if code >= 0 && dropped(&*(lparam.0 as *const MSG)) {
@@ -184,6 +204,7 @@ pub fn run(open: bool) -> Result<(), String> {
     window::register(TRAY_CLASS, Some(tray_proc))?;
     window::register(WINDOW_CLASS, Some(main_proc))?;
     pages::register()?;
+    settings_window::register()?;
     // Hidden, but top-level: a message-only window never hears that Explorer
     // started again or that Windows is closing.
     let tray = window::create(&Spec {
@@ -242,7 +263,7 @@ pub fn run(open: bool) -> Result<(), String> {
     // SAFETY: the message loop of this thread.
     unsafe {
         while pumped(GetMessageW(&mut msg, None, 0, 0).0) == Pumped::Message {
-            if dropped(&msg) || pages::takes(&msg) {
+            if dropped(&msg) || pages::takes(&msg) || settings_window::takes(&msg) {
                 continue;
             }
             let _ = TranslateMessage(&msg);
@@ -254,6 +275,7 @@ pub fn run(open: bool) -> Result<(), String> {
     }
     tray::remove(app.tray.hwnd);
     pages::close();
+    settings_window::close();
     // Before the windows go: their last messages must not come back here.
     APP.set(None);
     Ok(())
@@ -307,6 +329,8 @@ impl App {
                 Effect::RemoveIcon => tray::remove(self.tray.hwnd),
                 Effect::OpenWindow => self.open(),
                 Effect::AskConsent(request) => self.ask(request),
+                Effect::OpenSettings => self.open_settings(),
+                Effect::CheckConsent => self.on(Event::ConsentDue),
                 Effect::StopTask => {}
                 Effect::SaveSettings => {
                     let saved = self.store.borrow_mut().save(self.shell.borrow().settings());
@@ -351,6 +375,40 @@ impl App {
         if let Some(icons) = window_icons(self.main.hwnd) {
             *self.icons.borrow_mut() = Some(icons);
         }
+    }
+
+    fn open_settings(&self) {
+        let consent = Consent::new(self.consent_file.clone());
+        let tell = |event: Event| {
+            if let Some(app) = app() {
+                app.on(event);
+            }
+        };
+        let opened = settings_window::open(Host {
+            settings: Box::new(|| app().map(|a| a.shell.borrow().settings().clone()).unwrap_or_default()),
+            save: Box::new(|new| match app() {
+                Some(app) => app.change(new),
+                None => Err("Parachute is closing.".into()),
+            }),
+            keys: Box::new(CredManager::default()),
+            keys_changed: Box::new(|| ()),
+            key_field: Box::new(move |open| tell(Event::KeyField(open))),
+            forget: Box::new(move || {
+                consent.forget()?;
+                tell(Event::Revoked);
+                Ok(())
+            }),
+        });
+        if let Err(problem) = opened {
+            self.shell.borrow_mut().problem(problem);
+        }
+    }
+
+    /// Keep new settings, then use them: never settings that were not kept.
+    fn change(&self, new: Settings) -> Result<(), String> {
+        self.store.borrow_mut().save(&new)?;
+        self.on(Event::SettingsChanged(Box::new(new)));
+        Ok(())
     }
 
     /// Ask who may receive data. The answer comes back as an event.

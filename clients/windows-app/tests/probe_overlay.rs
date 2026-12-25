@@ -8,9 +8,11 @@
 //! to it: the same window, allowed into the capture, is in the frame.
 #![cfg(windows)]
 
+use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::rc::Rc;
 use std::time::Duration;
 
 use freefall_client_core::backend::{Backends, Frame};
@@ -20,6 +22,12 @@ use freefall_client_core::privacy::{self, CaptureScope};
 use freefall_client_core::protocol::Mode;
 use freefall_windows::win;
 use freefall_windows::winlist::RawWindow;
+use freefall_windows_app::secrets::{self, Secret, SecretStore};
+use freefall_windows_app::settings::Settings;
+use freefall_windows_app::win::SETTINGS_CLASS;
+use freefall_windows_app::win::settings_window::{
+    self, DELETE_ALL, DELETE_NOT, DELETE_SURE, ENTRY, ENTRY_SAVE, Host, KEY_SET, ONE_APP, PAGE, PROVIDER, SAVE,
+};
 use freefall_windows_app::win::window::{self, Spec, Window};
 use windows::Win32::Foundation::{COLORREF, HMODULE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F};
@@ -38,11 +46,15 @@ use windows::Win32::Graphics::Imaging::{
     WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::UI::Controls::{COMBOBOXINFO, GetComboBoxInfo};
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DispatchMessageW, GetForegroundWindow, GetWindowThreadProcessId, LWA_ALPHA, MSG, PM_REMOVE,
-    PeekMessageW, RegisterClassW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SetLayeredWindowAttributes,
-    SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_EX_STYLE, WNDCLASSW, WS_EX_LAYERED,
+    CB_SETCURSEL, CB_SHOWDROPDOWN, CBN_SELENDOK, DefWindowProcW, DispatchMessageW, FindWindowW, GetDlgItem,
+    GetForegroundWindow, GetWindowDisplayAffinity, GetWindowTextLengthW, GetWindowThreadProcessId, HWND_TOPMOST,
+    IsWindowVisible, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOSIZE, SendMessageW, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowPos,
+    ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_EX_STYLE, WM_CHAR, WM_COMMAND, WNDCLASSW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     WS_OVERLAPPEDWINDOW, WS_POPUP, WindowFromPoint,
 };
@@ -201,6 +213,11 @@ impl Overlay {
 
 /// How much of the block's place is magenta in a frame of the main display.
 fn magenta(b: &mut Backends) -> f64 {
+    magenta_in(b, BLOCK)
+}
+
+/// The same for the place `at` (left, top, width, height).
+fn magenta_in(b: &mut Backends, at: [i32; 4]) -> f64 {
     let display = b.capture.display_bounds(1).unwrap();
     let plan = privacy::plan_capture(&CaptureScope::FullScreen { display: 1 }, display, &[]).unwrap();
     // The first frame of a stream may be older than the window.
@@ -212,8 +229,8 @@ fn magenta(b: &mut Backends) -> f64 {
     let edge = |v: i32| (f64::from(v) * scale) as usize;
     let (mut hits, mut all) = (0, 0);
     // A little inside, away from the block's edges.
-    for y in edge(BLOCK[1] + 8)..edge(BLOCK[1] + BLOCK[3] - 8) {
-        for x in edge(BLOCK[0] + 8)..edge(BLOCK[0] + BLOCK[2] - 8) {
+    for y in edge(at[1] + 8)..edge(at[1] + at[3] - 8) {
+        for x in edge(at[0] + 8)..edge(at[0] + at[2] - 8) {
             let p = &rows[y * stride + x * 3..][..3];
             all += 1;
             hits += usize::from(p[0] > 200 && p[1] < 60 && p[2] > 200);
@@ -389,4 +406,189 @@ fn an_ordinary_topmost_window_is_in_no_frame_either() {
     assert_eq!(hidden, 0.0);
     in_captures(&own, false);
     assert!(listed(&own).1.excluded_from_capture);
+}
+
+/// Whether Windows leaves a window out of every capture.
+fn left_out(hwnd: HWND) -> bool {
+    let mut affinity = 0;
+    // SAFETY: a valid out pointer.
+    unsafe { GetWindowDisplayAffinity(hwnd, &mut affinity) }.is_ok() && affinity == WDA_EXCLUDEFROMCAPTURE.0
+}
+
+/// What the settings window did to the app.
+#[derive(Default)]
+struct Told {
+    settings: RefCell<Settings>,
+    key_field: RefCell<Vec<bool>>,
+    keys_changed: Cell<u32>,
+}
+
+/// The settings window itself, over a magenta block, with a store in memory.
+/// The key is made up here; nothing reaches Credential Manager.
+#[test]
+fn the_settings_and_a_key_being_typed_are_in_no_frame() {
+    if !real_desktop() {
+        return;
+    }
+    /// The store, shared with the test.
+    struct Shared(Rc<secrets::Fake>);
+    impl SecretStore for Shared {
+        fn save(&self, name: &str, key: &Secret) -> Result<(), String> {
+            self.0.save(name, key)
+        }
+        fn read(&self, name: &str) -> Result<Option<Secret>, String> {
+            self.0.read(name)
+        }
+        fn delete(&self, name: &str) -> Result<(), String> {
+            self.0.delete(name)
+        }
+        fn names(&self) -> Result<Vec<String>, String> {
+            self.0.names()
+        }
+    }
+    let runtime = win::Runtime::new().unwrap();
+    register();
+    let mut screen = runtime.backends(None, false).unwrap();
+    // Larger than the settings window, so that its shadow falls inside too.
+    let behind = [100, 60, 800, 800];
+    let own = window::create(&Spec {
+        class: w!("ParachuteProbe"),
+        title: w!("behind the settings"),
+        style: WS_POPUP,
+        ex_style: WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+        rect: behind,
+    })
+    .unwrap();
+    in_captures(&own, true);
+    // SAFETY: a window of this thread.
+    unsafe {
+        let _ = ShowWindow(own.hwnd, SW_SHOWNOACTIVATE);
+    }
+    settle();
+
+    let (told, keys) = (Rc::new(Told::default()), Rc::new(secrets::Fake::default()));
+    let with = |t: &Rc<Told>| t.clone();
+    let (a, b, c, d) = (with(&told), with(&told), with(&told), with(&told));
+    settings_window::register().unwrap();
+    settings_window::open(Host {
+        settings: Box::new(move || a.settings.borrow().clone()),
+        save: Box::new(move |s| {
+            b.settings.replace(s);
+            Ok(())
+        }),
+        keys: Box::new(Shared(keys.clone())),
+        keys_changed: Box::new(move || c.keys_changed.set(c.keys_changed.get() + 1)),
+        key_field: Box::new(move |open| d.key_field.borrow_mut().push(open)),
+        forget: Box::new(|| Ok(())),
+    })
+    .unwrap();
+    // SAFETY: static name; windows of this thread.
+    let hwnd = unsafe {
+        let hwnd = FindWindowW(SETTINGS_CLASS, None).unwrap();
+        SetWindowPos(hwnd, Some(HWND_TOPMOST), 160, 120, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE).unwrap();
+        hwnd
+    };
+    settle();
+    assert!(left_out(hwnd));
+    // SAFETY: a control of this thread's window.
+    let control = |id: i32| unsafe { GetDlgItem(Some(hwnd), id) }.unwrap();
+    let press = |id: i32| {
+        // SAFETY: messages without pointers, to this thread's windows.
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_COMMAND,
+                Some(WPARAM(id as usize)),
+                Some(LPARAM(control(id).0 as isize)),
+            )
+        };
+        settle();
+    };
+
+    // The provider's list drops down as a window of its own.
+    let mut info = COMBOBOXINFO {
+        cbSize: size_of::<COMBOBOXINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: a control of this thread; a sized out structure.
+    unsafe {
+        SendMessageW(control(PROVIDER), CB_SHOWDROPDOWN, Some(WPARAM(1)), None);
+        GetComboBoxInfo(control(PROVIDER), &mut info).unwrap();
+        assert!(IsWindowVisible(info.hwndList).as_bool());
+    }
+    settle();
+    let list = magenta_in(&mut screen, behind);
+    println!(
+        "the model page with its list open: {list}, list left out: {}",
+        left_out(info.hwndList)
+    );
+    // SAFETY: as above.
+    unsafe { SendMessageW(control(PROVIDER), CB_SHOWDROPDOWN, Some(WPARAM(0)), None) };
+    settle();
+    assert_eq!(list, 1.0, "neither the window nor its list");
+
+    // Pick OpenAI and save.
+    // SAFETY: as above.
+    unsafe {
+        SendMessageW(control(PROVIDER), CB_SETCURSEL, Some(WPARAM(1)), None);
+        let chosen = WPARAM(PROVIDER as usize | (CBN_SELENDOK as usize) << 16);
+        SendMessageW(hwnd, WM_COMMAND, Some(chosen), None);
+    }
+    settle();
+    press(SAVE);
+    assert_eq!(told.settings.borrow().provider.as_deref(), Some("openai:gpt-6-luna"));
+
+    // The Keys page, and a key typed into the field of its second row.
+    press(PAGE + 1);
+    press(KEY_SET + 1);
+    assert_eq!(*told.key_field.borrow(), [true]);
+    let made_up = ["made", "up", "value"].join("-");
+    for unit in made_up.encode_utf16() {
+        // SAFETY: a message without pointers.
+        unsafe { SendMessageW(control(ENTRY), WM_CHAR, Some(WPARAM(unit.into())), None) };
+    }
+    settle();
+    // SAFETY: a control of this thread.
+    assert_eq!(unsafe { GetWindowTextLengthW(control(ENTRY)) }, made_up.len() as i32);
+    let hidden = magenta_in(&mut screen, behind);
+    // The opposite, so that the frame is known to be of this place.
+    // SAFETY: a window of this thread.
+    let affinity = |to| unsafe { SetWindowDisplayAffinity(hwnd, to) }.unwrap();
+    affinity(WDA_NONE);
+    settle();
+    let shown = magenta_in(&mut screen, behind);
+    affinity(WDA_EXCLUDEFROMCAPTURE);
+    settle();
+    let again = magenta_in(&mut screen, behind);
+    println!("magenta where the keys page is: left out {hidden}, allowed {shown}, left out again {again}");
+    assert!(shown < 0.6, "it really is on screen: {shown}");
+    assert_eq!((hidden, again), (1.0, 1.0), "neither the window nor what is typed");
+
+    press(ENTRY_SAVE);
+    assert_eq!(*told.key_field.borrow(), [true, false]);
+    assert_eq!(told.keys_changed.get(), 1);
+    assert!(keys.read("OPENAI_API_KEY").unwrap() == Some(Secret::new(made_up).unwrap()));
+    assert_eq!(keys.names().unwrap(), ["OPENAI_API_KEY"]);
+
+    // Delete all asks once more; Keep them keeps them.
+    press(DELETE_ALL);
+    assert_eq!(keys.names().unwrap().len(), 1);
+    press(DELETE_NOT);
+    press(DELETE_ALL);
+    press(DELETE_SURE);
+    assert_eq!(keys.names().unwrap().len(), 0);
+
+    // Another page closes the field, whatever is in it.
+    press(KEY_SET);
+    press(PAGE + 2);
+    assert_eq!(*told.key_field.borrow(), [true, false, true, false]);
+    // The keyboard arriving at the other round button does not choose it.
+    let before = told.settings.borrow().clone();
+    // SAFETY: a control of this thread.
+    unsafe {
+        let _ = SetFocus(Some(control(ONE_APP)));
+    }
+    settle();
+    assert_eq!(*told.settings.borrow(), before);
+    settings_window::close();
 }

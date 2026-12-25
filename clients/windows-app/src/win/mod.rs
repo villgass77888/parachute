@@ -2,9 +2,11 @@
 //! does it.
 
 mod app;
+mod controls;
 pub mod cred_manager;
 mod pages;
 mod paint;
+pub mod settings_window;
 pub mod tray;
 pub mod window;
 
@@ -22,6 +24,7 @@ use crate::args::Start;
 pub use app::TRAY_CLASS;
 pub use app::WINDOW_CLASS;
 pub use pages::PAGES_CLASS;
+pub use settings_window::SETTINGS_CLASS;
 
 pub fn run(start: Result<Start, String>) -> i32 {
     let start = match start {
