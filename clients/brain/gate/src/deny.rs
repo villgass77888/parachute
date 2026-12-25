@@ -170,7 +170,7 @@ pub fn prose_start(text: &str) -> bool {
 }
 
 /// Python `_MARKS`: one invisible mark (`_INVISIBLE_MARKS`).
-fn marks_re() -> &'static Regex {
+pub(crate) fn marks_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(&format!("[{}]", pypatterns::INVISIBLE_MARKS)).expect("marks class compiles"))
 }

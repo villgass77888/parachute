@@ -6,8 +6,9 @@
 //! in `server/dispatch.py`, verdict for verdict and reason for reason
 //! (`tests/parity.rs`).
 //!
-//! Not here yet (later phases): the decider risk score, the name floor, the
-//! fast path and the rest of ordered verdicts.
+//! Not here yet (later phases): the decider risk score, the name floor,
+//! Parachute's own state in a target or in a line typed in pieces, the fast
+//! path and the rest of ordered verdicts.
 
 use std::collections::BTreeSet;
 
@@ -16,6 +17,7 @@ use crate::deny::{
     DEFENDER_REASON, ESCAPED_REASON, ansi_c_spells_command, deny_text, normalize_for_deny, windows_asks,
     windows_deny_text,
 };
+use crate::own::{OWN_STATE_REASON, names_own_state};
 
 /// The client's OS (session.create `platform`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +54,7 @@ impl Platform {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Command {
     pub verb: String,
-    /// `type` and `el_type`.
+    /// `type`, `el_type` and `open`.
     pub text: Option<String>,
     /// `press`: the keys pressed together.
     pub keys: Option<Vec<String>>,
@@ -348,6 +350,9 @@ impl Rules {
                 "starts another Parachute agent with its checks off",
             ));
         }
+        if names_own_state(text) {
+            return Some(Verdict::new(Action::Deny, OWN_STATE_REASON));
+        }
         // After the agent deny, as in Python: "sc stop WinDefend && freefall
         // run --yes-live" is refused, not asked.
         if self.platform == Platform::Windows && windows_asks(text) {
@@ -385,6 +390,9 @@ impl Rules {
                     }
                 }
             }
+        }
+        if cmd.verb == "open" && names_own_state(cmd.text.as_deref().unwrap_or("")) {
+            return Some(Verdict::new(Action::Deny, OWN_STATE_REASON));
         }
         let keys = self.keys_down(cmd, held);
         let non_modifier = keys.iter().any(|k| !MODIFIER_KEYS.contains(&k.as_str()));
@@ -525,6 +533,26 @@ mod tests {
                 .rule_check(&press(&["cmd", "r"]), &[])
                 .is_none()
         );
+    }
+
+    #[test]
+    fn parachutes_own_files_are_refused_to_type_and_to_open() {
+        for platform in [Platform::Macos, Platform::Windows, Platform::Linux] {
+            let rules = Rules::new(platform);
+            for verb in ["type", "el_type", "open"] {
+                let line = |text: &str| Command {
+                    verb: verb.into(),
+                    text: Some(text.into()),
+                    ..Command::default()
+                };
+                let v = rules
+                    .rule_check(&line(r"%APPDATA%\Parachute\settings.json"), &[])
+                    .unwrap();
+                assert_eq!((v.action, v.reason.as_str()), (Action::Deny, OWN_STATE_REASON));
+                let other = line(r"%APPDATA%\Code\User\settings.json");
+                assert!(rules.rule_check(&other, &[]).is_none());
+            }
+        }
     }
 
     #[test]
