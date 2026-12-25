@@ -1,0 +1,392 @@
+//! What the overlay, the ask box and the confirmation rest on, asked of
+//! Windows itself before anything is built on it: a window left out of every
+//! capture, that clicks pass through and that never takes the focus.
+//!
+//! Needs `FREEFALL_WINDOWS_E2E=1` and one process per test. For about two
+//! seconds it shows a magenta block and captures the main display in memory;
+//! nothing is saved or sent. Each "is not in the frame" has its opposite next
+//! to it: the same window, allowed into the capture, is in the frame.
+#![cfg(windows)]
+
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use freefall_client_core::backend::{Backends, Frame};
+use freefall_client_core::lines::Button;
+use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::privacy::{self, CaptureScope};
+use freefall_client_core::protocol::Mode;
+use freefall_windows::win;
+use freefall_windows::winlist::RawWindow;
+use freefall_windows_app::win::window::{self, Spec, Window};
+use windows::Win32::Foundation::{COLORREF, HMODULE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F};
+use windows::Win32::Graphics::Direct2D::{D2D1CreateDevice, ID2D1DeviceContext};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice};
+use windows::Win32::Graphics::DirectComposition::{
+    DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionDevice2, IDCompositionSurface,
+    IDCompositionTarget, IDCompositionVisual2,
+};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM};
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Gdi::{CreateSolidBrush, UpdateWindow};
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat24bppBGR, IWICImagingFactory, WICBitmapDitherTypeNone,
+    WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows::Win32::UI::WindowsAndMessaging::{
+    DefWindowProcW, DispatchMessageW, GetForegroundWindow, GetWindowThreadProcessId, LWA_ALPHA, MSG, PM_REMOVE,
+    PeekMessageW, RegisterClassW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SetLayeredWindowAttributes,
+    SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_EX_STYLE, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_OVERLAPPEDWINDOW, WS_POPUP, WindowFromPoint,
+};
+use windows::core::{Interface, w};
+
+/// The magenta block and the fixture under it, in pixels of the main display.
+const BLOCK: [i32; 4] = [300, 300, 440, 200];
+/// The middle of the fixture's button, see clients/windows/src/bin/fixture.rs.
+const BUTTON: POINT = POINT { x: 471, y: 428 };
+
+fn real_desktop() -> bool {
+    std::env::var("FREEFALL_WINDOWS_E2E").as_deref() == Ok("1")
+}
+
+extern "system" fn plain(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: default handling.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// Handle messages for a moment, long enough for the screen to change.
+fn settle() {
+    for _ in 0..25 {
+        let mut msg = MSG::default();
+        // SAFETY: this thread's own messages.
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn register() {
+    // SAFETY: a static name; the brush lives as long as the process.
+    unsafe {
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(plain),
+            hInstance: window::instance(),
+            lpszClassName: w!("ParachuteProbe"),
+            hbrBackground: CreateSolidBrush(COLORREF(0x00FF_00FF)),
+            ..Default::default()
+        };
+        assert_ne!(RegisterClassW(&class), 0);
+    }
+}
+
+fn in_captures(w: &Window, yes: bool) {
+    let affinity = if yes { WDA_NONE } else { WDA_EXCLUDEFROMCAPTURE };
+    // SAFETY: a window of this process.
+    unsafe { SetWindowDisplayAffinity(w.hwnd, affinity) }.unwrap();
+    settle();
+}
+
+/// The overlay as it will be: a layered, click-through, topmost window over
+/// the whole display, drawn by DirectComposition.
+struct Overlay {
+    window: Window,
+    device: IDCompositionDevice2,
+    surface: IDCompositionSurface,
+    _alive: (IDCompositionTarget, IDCompositionVisual2),
+}
+
+impl Overlay {
+    fn new(display: [f64; 4]) -> Overlay {
+        let window = window::create(&Spec {
+            class: w!("ParachuteProbe"),
+            title: w!("overlay probe"),
+            style: WS_POPUP,
+            ex_style: WS_EX_LAYERED
+                | WS_EX_TRANSPARENT
+                | WS_EX_TOPMOST
+                | WS_EX_NOACTIVATE
+                | WS_EX_TOOLWINDOW
+                | WS_EX_NOREDIRECTIONBITMAP,
+            rect: display.map(|v| v as i32),
+        })
+        .unwrap();
+        assert!(window.excluded());
+        // SAFETY: COM objects that release themselves; valid out pointers.
+        unsafe {
+            SetLayeredWindowAttributes(window.hwnd, COLORREF(0), 255, LWA_ALPHA).unwrap();
+            let mut d3d = None;
+            // A computer without a graphics card (GitHub's) draws with WARP.
+            [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP]
+                .into_iter()
+                .find(|kind| {
+                    D3D11CreateDevice(
+                        None,
+                        *kind,
+                        HMODULE::default(),
+                        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                        None,
+                        D3D11_SDK_VERSION,
+                        Some(&mut d3d),
+                        None,
+                        None,
+                    )
+                    .is_ok()
+                })
+                .unwrap();
+            let dxgi: IDXGIDevice = d3d.unwrap().cast().unwrap();
+            let d2d = D2D1CreateDevice(&dxgi, None).unwrap();
+            let desktop: IDCompositionDesktopDevice = DCompositionCreateDevice2(&d2d).unwrap();
+            let device: IDCompositionDevice2 = desktop.cast().unwrap();
+            let target = desktop.CreateTargetForHwnd(window.hwnd, true).unwrap();
+            let visual = device.CreateVisual().unwrap();
+            let surface = device
+                .CreateSurface(
+                    BLOCK[2] as u32,
+                    BLOCK[3] as u32,
+                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                    DXGI_ALPHA_MODE_PREMULTIPLIED,
+                )
+                .unwrap();
+            visual.SetContent(&surface).unwrap();
+            visual.SetOffsetX2(BLOCK[0] as f32 - display[0] as f32).unwrap();
+            visual.SetOffsetY2(BLOCK[1] as f32 - display[1] as f32).unwrap();
+            target.SetRoot(&visual).unwrap();
+            let overlay = Overlay {
+                window,
+                device,
+                surface,
+                _alive: (target, visual),
+            };
+            overlay.draw();
+            overlay
+        }
+    }
+
+    fn draw(&self) {
+        // SAFETY: the surface is drawn on this thread only.
+        unsafe {
+            let mut at = POINT::default();
+            let dc: ID2D1DeviceContext = self.surface.BeginDraw(None, &mut at).unwrap();
+            assert_eq!(dc.GetPixelFormat().alphaMode, D2D1_ALPHA_MODE_PREMULTIPLIED);
+            dc.Clear(Some(&D2D1_COLOR_F {
+                r: 1.0,
+                g: 0.0,
+                b: 1.0,
+                a: 1.0,
+            }));
+            self.surface.EndDraw().unwrap();
+            self.device.Commit().unwrap();
+        }
+    }
+
+    fn show(&self) {
+        // SAFETY: a window of this thread.
+        unsafe {
+            let _ = ShowWindow(self.window.hwnd, SW_SHOWNOACTIVATE);
+        }
+        settle();
+    }
+}
+
+/// How much of the block's place is magenta in a frame of the main display.
+fn magenta(b: &mut Backends) -> f64 {
+    let display = b.capture.display_bounds(1).unwrap();
+    let plan = privacy::plan_capture(&CaptureScope::FullScreen { display: 1 }, display, &[]).unwrap();
+    // The first frame of a stream may be older than the window.
+    let _ = b.capture.grab(1, &plan).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let frame = b.capture.grab(1, &plan).unwrap();
+    let (rows, stride) = pixels(&frame);
+    let scale = f64::from(frame.width) / display[2];
+    let edge = |v: i32| (f64::from(v) * scale) as usize;
+    let (mut hits, mut all) = (0, 0);
+    // A little inside, away from the block's edges.
+    for y in edge(BLOCK[1] + 8)..edge(BLOCK[1] + BLOCK[3] - 8) {
+        for x in edge(BLOCK[0] + 8)..edge(BLOCK[0] + BLOCK[2] - 8) {
+            let p = &rows[y * stride + x * 3..][..3];
+            all += 1;
+            hits += usize::from(p[0] > 200 && p[1] < 60 && p[2] > 200);
+        }
+    }
+    hits as f64 / all as f64
+}
+
+/// The frame's pixels, three bytes each: blue, green, red.
+fn pixels(frame: &Frame) -> (Vec<u8>, usize) {
+    // SAFETY: COM is ready on this thread; the buffer has the size given.
+    unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap();
+        let stream = SHCreateMemStream(Some(&frame.jpeg)).unwrap();
+        let decoder = factory
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+            .unwrap();
+        let bgr = factory.CreateFormatConverter().unwrap();
+        bgr.Initialize(
+            &decoder.GetFrame(0).unwrap(),
+            &GUID_WICPixelFormat24bppBGR,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )
+        .unwrap();
+        let stride = frame.width as usize * 3;
+        let mut out = vec![0; stride * frame.height as usize];
+        bgr.CopyPixels(std::ptr::null(), stride as u32, &mut out).unwrap();
+        (out, stride)
+    }
+}
+
+fn listed(w: &Window) -> (usize, RawWindow) {
+    let all = win::probe::raw_windows();
+    let at = all.iter().position(|r| r.hwnd == w.hwnd.0 as isize).unwrap();
+    (at, all[at].clone())
+}
+
+struct Fixture {
+    child: Child,
+    out: BufReader<std::process::ChildStdout>,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn fixture() -> Fixture {
+    let exe = Path::new(env!("CARGO_BIN_EXE_parachute-app")).with_file_name("freefall-fixture.exe");
+    assert!(exe.is_file(), "build it first: cargo build -p freefall-windows");
+    let mut child = Command::new(exe)
+        .args(["--topmost", "--at", &format!("{},{}", BLOCK[0], BLOCK[1])])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    assert!(line.starts_with("ready"), "{line}");
+    Fixture { child, out }
+}
+
+#[test]
+fn the_overlay_is_in_no_frame_and_clicks_pass_through_it() {
+    if !real_desktop() {
+        return;
+    }
+    let runtime = win::Runtime::new().unwrap();
+    register();
+    let mut screen = runtime.backends(None, false).unwrap();
+    let display = screen.capture.display_bounds(1).unwrap();
+    let mut under = fixture();
+    let target = win::find_target("freefall-fixture").unwrap();
+    assert_eq!(target.pid, under.child.id());
+
+    // SAFETY: no arguments.
+    let front = || unsafe { GetForegroundWindow() }.0 as isize;
+    let before = front();
+    let overlay = Overlay::new(display);
+    overlay.show();
+    overlay.draw();
+    settle();
+    assert_eq!(front(), before, "3: showing and drawing takes no focus");
+
+    let (hidden, (_, raw)) = (magenta(&mut screen), listed(&overlay.window));
+    in_captures(&overlay.window, true);
+    let shown = magenta(&mut screen);
+    in_captures(&overlay.window, false);
+    let again = magenta(&mut screen);
+    println!("1: magenta in the frame: excluded {hidden}, allowed {shown}, excluded again {again}");
+    assert!(shown > 0.98, "the overlay really is on screen: {shown}");
+    assert_eq!((hidden, again), (0.0, 0.0), "1: in no frame");
+    assert!(raw.see_through && raw.excluded_from_capture, "4: {raw:?}");
+
+    // SAFETY: a point and a window that may go away.
+    let owner = unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(WindowFromPoint(BUTTON), Some(&mut pid));
+        pid
+    };
+    assert_eq!(owner, target.pid, "2: the window under the overlay is the one found");
+    let mut app = runtime.backends(Some(target), true).unwrap();
+    let click = [
+        PlannedEvent::MouseMove {
+            x: f64::from(BUTTON.x),
+            y: f64::from(BUTTON.y),
+        },
+        PlannedEvent::MouseDown { button: Button::Left },
+        PlannedEvent::MouseUp { button: Button::Left },
+    ];
+    app.input.post(&click, Mode::Background, Some(target)).unwrap();
+    let mut line = String::new();
+    under.out.read_line(&mut line).unwrap();
+    assert!(line.starts_with("pressed"), "2: a click under the overlay: {line}");
+    drop(under);
+
+    let large = window::create(&Spec {
+        class: w!("STATIC"),
+        title: w!("maximised probe"),
+        style: WS_OVERLAPPEDWINDOW,
+        ex_style: WINDOW_EX_STYLE(0),
+        rect: [100, 100, 600, 400],
+    })
+    .unwrap();
+    // SAFETY: a window of this thread.
+    unsafe {
+        let _ = ShowWindow(large.hwnd, SW_SHOWMAXIMIZED);
+    }
+    settle();
+    assert!(
+        listed(&overlay.window).0 < listed(&large).0,
+        "5: above a maximised window"
+    );
+    in_captures(&overlay.window, true);
+    let above = magenta(&mut screen);
+    println!("5: magenta over a maximised window: {above}");
+    assert!(above > 0.98, "5: and seen there: {above}");
+}
+
+#[test]
+fn an_ordinary_topmost_window_is_in_no_frame_either() {
+    if !real_desktop() {
+        return;
+    }
+    let runtime = win::Runtime::new().unwrap();
+    register();
+    let mut screen = runtime.backends(None, false).unwrap();
+    let own = window::create(&Spec {
+        class: w!("ParachuteProbe"),
+        title: w!("ask box probe"),
+        style: WS_POPUP,
+        ex_style: WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+        rect: BLOCK,
+    })
+    .unwrap();
+    // SAFETY: a window of this thread.
+    unsafe {
+        let _ = ShowWindow(own.hwnd, SW_SHOWNOACTIVATE);
+        let _ = UpdateWindow(own.hwnd);
+    }
+    settle();
+    let hidden = magenta(&mut screen);
+    in_captures(&own, true);
+    let shown = magenta(&mut screen);
+    println!("magenta in the frame: excluded {hidden}, allowed {shown}");
+    assert!(shown > 0.98, "it really is on screen: {shown}");
+    assert_eq!(hidden, 0.0);
+    in_captures(&own, false);
+    assert!(listed(&own).1.excluded_from_capture);
+}
