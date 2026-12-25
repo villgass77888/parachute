@@ -2,6 +2,7 @@
 //! does it.
 
 mod app;
+pub mod cred_manager;
 mod paint;
 pub mod tray;
 pub mod window;

@@ -2,6 +2,7 @@
 //! the shortcut and the message loop.
 
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -37,7 +38,8 @@ use super::paint::{self, Canvas, Look};
 use super::tray::{self, Icon};
 use super::window::{self, Spec, Window};
 use crate::filter;
-use crate::hotkey::DEFAULT_OPEN;
+use crate::hotkey::Hotkey;
+use crate::settings::{self, Store};
 use crate::shell::{Effect, Event, Shell};
 use crate::theme::{Tokens, scale};
 
@@ -54,6 +56,7 @@ const TRAY_MESSAGE: u32 = WM_APP + 1;
 /// The icon chosen with the keyboard (NIN_SELECT | NINF_KEY in shellapi.h).
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const HOTKEY_OPEN: i32 = 1;
+const HOTKEY_STOP: i32 = 2;
 /// Explorer did not take the icon: ask again every two seconds.
 const RETRY_ICON: usize = 1;
 const RETRY_MS: u32 = 2000;
@@ -111,6 +114,7 @@ fn call_the_first() {
 
 struct App {
     shell: RefCell<Shell>,
+    store: RefCell<Store>,
     tray: Window,
     main: Window,
     look: RefCell<Look>,
@@ -196,24 +200,28 @@ pub fn run(open: bool) -> Result<(), String> {
         rect: [0, 0, WIDTH, HEIGHT],
     })?;
     // SAFETY: static names and our own window.
-    let (taskbar_created, show, key_set, dpi) = unsafe {
-        let key = RegisterHotKey(
-            Some(tray.hwnd),
-            HOTKEY_OPEN,
-            HOT_KEY_MODIFIERS(DEFAULT_OPEN.modifiers) | MOD_NOREPEAT,
-            u32::from(DEFAULT_OPEN.vk),
-        );
+    let (taskbar_created, show, dpi) = unsafe {
         (
             RegisterWindowMessageW(w!("TaskbarCreated")),
             RegisterWindowMessageW(SHOW_MESSAGE),
-            key.is_ok(),
             GetDpiForWindow(main.hwnd),
         )
     };
-    let mut shell = Shell::new(DEFAULT_OPEN);
+    let app_data = std::env::var_os("APPDATA").ok_or("Windows names no folder for settings (APPDATA)")?;
+    let (store, settings, problem) = Store::open(settings::path(Path::new(&app_data)));
+    let key_set = hotkey(tray.hwnd, HOTKEY_OPEN, settings.hotkey_open);
+    let stop_taken = settings
+        .hotkey_stop
+        .filter(|stop| !hotkey(tray.hwnd, HOTKEY_STOP, *stop))
+        .map(|stop| format!("{stop} is in use by another app, so it stops nothing. Esc twice does."));
+    let mut shell = Shell::new(settings);
     shell.open_key_registered(key_set);
+    if let Some(problem) = stop_taken.or(problem) {
+        shell.problem(problem);
+    }
     let app = Rc::new(App {
         shell: RefCell::new(shell),
+        store: RefCell::new(store),
         tray,
         main,
         look: RefCell::new(Look::new(dpi)),
@@ -236,12 +244,28 @@ pub fn run(open: bool) -> Result<(), String> {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        let _ = UnregisterHotKey(Some(app.tray.hwnd), HOTKEY_OPEN);
+        for id in [HOTKEY_OPEN, HOTKEY_STOP] {
+            let _ = UnregisterHotKey(Some(app.tray.hwnd), id);
+        }
     }
     tray::remove(app.tray.hwnd);
     // Before the windows go: their last messages must not come back here.
     APP.set(None);
     Ok(())
+}
+
+/// Take a shortcut for the whole desktop. False when another app has it.
+fn hotkey(owner: HWND, id: i32, key: Hotkey) -> bool {
+    // SAFETY: a window of this thread.
+    unsafe {
+        RegisterHotKey(
+            Some(owner),
+            id,
+            HOT_KEY_MODIFIERS(key.modifiers) | MOD_NOREPEAT,
+            u32::from(key.vk),
+        )
+    }
+    .is_ok()
 }
 
 impl App {
@@ -254,6 +278,12 @@ impl App {
                 Effect::RemoveIcon => tray::remove(self.tray.hwnd),
                 Effect::OpenWindow => self.open(),
                 Effect::StopTask => {}
+                Effect::SaveSettings => {
+                    let saved = self.store.borrow_mut().save(self.shell.borrow().settings());
+                    if let Err(problem) = saved {
+                        self.shell.borrow_mut().problem(problem);
+                    }
+                }
                 // SAFETY: ends this thread's message loop.
                 Effect::Exit => unsafe { PostQuitMessage(0) },
             }
@@ -414,7 +444,11 @@ impl App {
             right: c.width - margin,
             bottom: c.height - margin,
         };
-        c.text(&summary.shortcut, &look.caption, look.palette.text_muted, foot, one);
+        let (note, ink) = match &summary.problem {
+            Some(problem) => (problem, look.palette.stopped),
+            None => (&summary.shortcut, look.palette.text_muted),
+        };
+        c.text(note, &look.caption, ink, foot, one);
     }
 }
 
@@ -452,6 +486,7 @@ extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             _ => {}
         },
         WM_HOTKEY if wparam.0 == HOTKEY_OPEN as usize => app.on(Event::Activated),
+        WM_HOTKEY if wparam.0 == HOTKEY_STOP as usize => app.on(Event::StopPressed),
         // Our menu is a window too: keep it out of every capture.
         // SAFETY: Windows passes the menu's window.
         WM_ENTERIDLE => unsafe {
