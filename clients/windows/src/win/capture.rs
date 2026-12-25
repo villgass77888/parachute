@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{Capture, Frame};
+use freefall_client_core::draw::place::Screen;
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo, black_out};
 use freefall_client_core::protocol::DisplayInfo;
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
@@ -32,6 +33,7 @@ use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
 use windows::core::{BOOL, Interface};
 
@@ -42,6 +44,8 @@ use crate::winlist;
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(2);
+/// Ending a capture takes a few milliseconds.
+const CLOSE_WAIT: Duration = Duration::from_secs(1);
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("capture: {what}: {e}")
@@ -204,9 +208,27 @@ impl Stream {
 }
 
 impl Drop for Stream {
+    /// Windows' own `Close` can hang for good when the captured window went
+    /// away just before (build 26300: once in about 30 times). The session must
+    /// not hang with it, so another thread closes. A window that is gone shows
+    /// nothing more; for any other this waits until the capture has ended.
     fn drop(&mut self) {
-        let _ = self.session.Close();
-        let _ = self.pool.Close();
+        let (session, pool) = (self.session.clone(), self.pool.clone());
+        let (done, ended) = std::sync::mpsc::channel();
+        let close = move || {
+            let _ = session.Close();
+            let _ = pool.Close();
+            let _ = done.send(());
+        };
+        match std::thread::Builder::new().name("capture-close".into()).spawn(close) {
+            Ok(_) => {
+                let _ = ended.recv_timeout(CLOSE_WAIT);
+            }
+            Err(_) => {
+                let _ = self.session.Close();
+                let _ = self.pool.Close();
+            }
+        }
     }
 }
 
@@ -242,6 +264,26 @@ fn monitors() -> Vec<Monitor> {
         .map(|(handle, _, r)| Monitor {
             handle,
             rect: [r.left, r.top, r.right, r.bottom],
+        })
+        .collect()
+}
+
+/// The same monitors, for what draws on them.
+pub fn screens() -> Vec<Screen> {
+    let scale = |m: HMONITOR| {
+        let (mut dpi, mut dpi_y) = (96, 96);
+        // SAFETY: a monitor handle and valid out pointers; a failure leaves 96.
+        let _ = unsafe { GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y) };
+        f64::from(dpi) / 96.0
+    };
+    monitors()
+        .into_iter()
+        .map(|m| {
+            let [left, top, right, bottom] = m.rect.map(f64::from);
+            Screen {
+                bounds: [left, top, right - left, bottom - top],
+                scale: scale(m.handle),
+            }
         })
         .collect()
 }

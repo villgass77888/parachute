@@ -4,17 +4,17 @@
 
 use std::ffi::c_void;
 
-use freefall_client_core::privacy::{ProcessProbe, WindowInfo};
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
+use freefall_client_core::privacy::{ProcessProbe, TargetBinding, WindowInfo};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowDisplayAffinity, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    EnumChildWindows, EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetWindowDisplayAffinity,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WindowFromPoint,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -156,6 +156,24 @@ pub fn owner_of(h: HWND) -> (u32, isize) {
         ..Default::default()
     };
     winlist::owner(&raw)
+}
+
+/// The user sees a window of `target` at every one of these places (global
+/// physical pixels), and no window over it, Parachute's own included. Windows
+/// that clicks pass through do not count.
+pub fn shows(target: TargetBinding, places: &[(f64, f64)]) -> bool {
+    let owner_at = |(x, y): (f64, f64)| {
+        // SAFETY: plain queries; a stale handle has no owner.
+        let top = unsafe {
+            let at = POINT {
+                x: x.floor() as i32,
+                y: y.floor() as i32,
+            };
+            GetAncestor(WindowFromPoint(at), GA_ROOT)
+        };
+        (!top.is_invalid()).then(|| owner_of(top).0)
+    };
+    start_time(target.pid) == Some(target.start_time) && places.iter().all(|at| owner_at(*at) == Some(target.pid))
 }
 
 /// The window's process is ApplicationFrameHost.exe; only asked for windows

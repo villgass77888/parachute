@@ -957,3 +957,42 @@ yet, so it does not send `draw` until PR 21.
 
 **For later:** a drawing on an element does not follow when the page scrolls. The
 schema says so for windows; Phase 1 has no answer for scrolling yet.
+
+---
+
+## Phase 1, PR 21: the overlay's windows and renderer (25 December 2026)
+
+Branch `windows/p1-21-overlay-renderer`, on top of PR 20. The app does not use it
+until PR 22.
+
+- `clients/windows-app/src/overlay.rs` decides what is painted at each moment, on any
+  OS. A test paints every shape at 1.0, 1.5 and 2.0 times the size and holds each part
+  against `draw::place::covers`: nothing lies outside what the session checked for
+  password fields.
+- `clients/windows-app/src/win/overlay.rs` has the thread, one window per monitor, and
+  Direct2D on a DirectComposition swap chain. No new crate: eight features, one of
+  them new to the workspace's tests and app (DirectWrite).
+- `win::capture::screens()` and `win::probe::shows()` give it the monitors and what is
+  visible at a place.
+
+**Measured on this PC** (two monitors, both at 100 percent): a box round the fixture's
+button is on all four edges of it, in no frame while excluded and in the frame when
+allowed; the click under it arrives; the front window does not change; it is above a
+maximised window; after `clear` it is off the screen in 2 ms; the windows go after ten
+seconds and come back for the next drawing.
+
+**Found on the way, and fixed:** `GraphicsCaptureSession::Close` can hang for good when
+the captured window went away just before. In a loop that froze 4 of 4 runs within 71
+rounds; with the window still open 1834 rounds were clean. A user who closes the shared
+app during a task could have frozen the session thread. Another thread closes now, and
+the session waits one second at most.
+
+**Not as in the brief:**
+- The pointer does not fly. On its way it would pass over places nobody checked for
+  password fields. It appears at its place with a ring.
+- Parachute's own windows count as covering the app: a drawing is refused under them,
+  and the overlay goes under an open question.
+- The answer goes to the ask box in PR 22, with the rest of the wiring.
+
+**Not checked:** a monitor at 150 percent. Both are at 100 percent here, and changing
+that is the owner's. The sizes at 1.5 are covered by the tests on any OS only.

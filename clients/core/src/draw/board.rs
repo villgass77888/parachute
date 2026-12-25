@@ -14,7 +14,15 @@ pub const LIFE: Duration = Duration::from_secs(6);
 /// How long a shape takes to appear. Ink has a pace of its own.
 pub const DRAW_TIME: Duration = Duration::from_millis(450);
 const FADE_IN: Duration = Duration::from_millis(150);
-const FADE_OUT: Duration = Duration::from_millis(800);
+pub const FADE_OUT: Duration = Duration::from_millis(800);
+
+/// 0 to 1: how much there is at `now` of something that fades in from `start`,
+/// and out from `until` if that is ever.
+pub fn fade(start: Instant, until: Option<Instant>, now: Instant) -> f32 {
+    let part = |from: Instant, of: Duration| now.saturating_duration_since(from).as_secs_f32() / of.as_secs_f32();
+    let out = until.map_or(0.0, |until| part(until, FADE_OUT));
+    part(start, FADE_IN).min(1.0) * (1.0 - out).max(0.0)
+}
 
 /// X Y W H in global physical pixels.
 pub type Rect = [f64; 4];
@@ -69,15 +77,13 @@ impl Item {
     }
 
     /// When it starts to fade.
-    fn until(&self) -> Option<Instant> {
+    pub fn until(&self) -> Option<Instant> {
         (!self.kept()).then(|| self.start + self.draw_time + LIFE)
     }
 
     /// 0 to 1: it fades in, holds, and fades out.
     pub fn opacity(&self, now: Instant) -> f32 {
-        let part = |from: Instant, of: Duration| now.saturating_duration_since(from).as_secs_f32() / of.as_secs_f32();
-        let out = self.until().map_or(0.0, |until| part(until, FADE_OUT));
-        part(self.start, FADE_IN).min(1.0) * (1.0 - out).max(0.0)
+        fade(self.start, self.until(), now)
     }
 
     /// 0 to 1: how much of it is drawn. All of it at once when the user wants

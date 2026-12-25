@@ -49,6 +49,11 @@ fn high_contrast() -> Option<SystemColors> {
     })
 }
 
+/// The colours of a window now.
+pub fn palette() -> Palette {
+    Palette::new(Tokens::get(), high_contrast())
+}
+
 pub struct Font(HFONT);
 
 impl Drop for Font {
@@ -105,7 +110,7 @@ impl Look {
         };
         Look {
             dpi,
-            palette: Palette::new(t, high_contrast()),
+            palette: palette(),
             title: font(t.title, 600),
             heading: font(t.heading, 600),
             body: font(t.body, 400),

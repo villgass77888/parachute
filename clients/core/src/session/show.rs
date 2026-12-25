@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use super::Client;
 use crate::backend::{Overlay, Pointed};
 use crate::draw::board::{self, DRAW_TIME, Item, LIFE, Placed, Rect, grown, overlap};
-use crate::draw::place::{Screen, covers, draw_time, place, screen_of};
+use crate::draw::place::{Screen, covers, draw_time, place, pointer_covers, screen_of};
 use crate::draw::text::{asks_for_secret, unseen};
 use crate::draw::{self, DrawLine, Drawing, Place, Shape};
 use crate::lines::ShowLine;
@@ -41,6 +41,7 @@ const CHECK_EVERY: Duration = Duration::from_millis(1500);
 
 /// The pointer on the screen.
 pub(super) struct Pointer {
+    at: (f64, f64),
     covers: Rect,
     region: Rect,
     start: Instant,
@@ -137,7 +138,7 @@ impl<T: Transport> Client<T> {
         let Some(overlay) = &mut self.overlay else { return };
         let screens = overlay.screens();
         let Some(screen) = screen_of(at, &screens) else { return };
-        let glyph = [at.0, at.1, 28.0 * screen.scale, 28.0 * screen.scale];
+        let glyph = pointer_covers(at, screen.scale);
         if fields.as_ref().is_none_or(|f| on_any(f, &[glyph])) {
             return;
         }
@@ -148,6 +149,7 @@ impl<T: Transport> Client<T> {
         }
         self.screens = screens;
         self.pointer = Some(Pointer {
+            at,
             covers: glyph,
             region: map.region,
             start: Instant::now(),
@@ -323,7 +325,7 @@ impl<T: Transport> Client<T> {
         };
         let gone = self.board.take(|i| !stays(i));
         let pointer_stays = |p: &Pointer| {
-            let tip = [p.covers[0], p.covers[1], 0.0, 0.0];
+            let tip = [p.at.0, p.at.1, 0.0, 0.0];
             same_screens && region == Some(p.region) && free(&[p.covers]) && overlay.over_target(target, tip)
         };
         if self.pointer.as_ref().is_some_and(|p| !pointer_stays(p)) {
