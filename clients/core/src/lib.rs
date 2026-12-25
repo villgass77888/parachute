@@ -15,6 +15,7 @@ pub mod driver;
 pub mod fakes;
 pub mod lines;
 pub mod media;
+pub mod memory;
 pub mod owner;
 pub mod plan;
 pub mod privacy;

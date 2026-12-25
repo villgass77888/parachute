@@ -1423,3 +1423,22 @@ glass look, and the last of the old painting is gone.
   of the whole app do, and says so when it is still not above. 11 of 11 since.
 
 Not tried here: the microphone itself was not opened.
+
+---
+
+Phase 2, branch `windows/memory-1-store`: the memory itself, as pure code in
+`clients/core/src/memory/`. **Nothing calls it yet:** the app remembers nothing and sends
+nothing more than before.
+
+- Six classes: about you, preferences, apps, shortcuts, tasks, lessons. Each has a limit
+  and, except the first two, an age at which it is forgotten. 300 entries in all.
+- What keeps failing is paused, never what the user typed. The same thing said twice is one
+  entry.
+- For a request it chooses at most 1,500 characters. Another app's name is only in it when
+  the user named that app.
+- Passwords, keys and long numbers are refused when they are written, when the file is read,
+  and once more on what would be sent.
+- The file is one a person can read. An entry that something else added or changed is kept
+  but not used until the user approves it.
+
+Four places where the code differs from the plan are in the plan, under PR M1.
