@@ -1051,6 +1051,28 @@ fn close_cases_are_in_the_fixture() {
     }
 }
 
+/// The fixture holds lines that name Parachute's own files, and lines like
+/// them that do not, on every platform.
+#[test]
+fn own_state_cases_are_in_the_fixture() {
+    let f = fixture();
+    let cases = f["cases"].as_array().unwrap();
+    let refused = json!(["deny", freefall_gate::OWN_STATE_REASON]);
+    for p in ["macos", "windows", "linux"] {
+        for verb in ["type", "el_type", "open"] {
+            let of = |v: &Value| {
+                let named = |t: &str| t.to_lowercase().contains("settings.json");
+                let one = |c: &&Value| {
+                    c["p"] == p && c["c"]["verb"] == verb && c["v"] == *v && c["c"]["text"].as_str().is_some_and(named)
+                };
+                cases.iter().filter(one).count()
+            };
+            assert!(of(&refused) >= 5, "{p} {verb}: refused");
+            assert!(of(&Value::Null) >= 5, "{p} {verb}: controls");
+        }
+    }
+}
+
 #[test]
 fn deny_templates_match_python_on_every_swept_code_point() {
     let f = fixture();

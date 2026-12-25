@@ -142,6 +142,17 @@ def _sweep(say) -> None:
                 took = time.perf_counter() - start
                 if took > CASE_S:
                     say(f"slow {label}: the case took {took:.1f} s")
+    # Lines that name Parachute's own files: no pattern, and still linear. A
+    # line is at most the cap, a typed line twice that.
+    for unit in DATA["own_units"]:
+        label = f"own state {unit!a}"
+        say(f"case {label}")
+        small, big = (_whole("parachute", unit, n) for n in (DATA["cap"], 2 * DATA["cap"]))
+        grown = _grows(g.names_own_state, small, big)
+        if grown:
+            say(f"slow {label}: {grown[0]:.2f} -> {grown[1]:.2f} ms")
+        if _fails_again(lambda runs, text=big: _ms(g.names_own_state, text, runs) > CAP_MS):
+            say(f"slow {label}: over {CAP_MS} ms at twice the cap")
     say("done")
 
 

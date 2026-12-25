@@ -1012,6 +1012,22 @@ folder is refused; an unrelated `memory.json` in another folder is allowed
 
 **Must not change:** any existing deny rule or its reason text.
 
+**As built, and where this brief was wrong:**
+
+- The gate is never given a window title, so there is no title test. That
+  needs a protocol field first, and would be a pull request of its own.
+- Only one fixture holds gate verdicts, `gate_cases.json`. The generator is
+  not in this repository; the new cases were appended with Python's own
+  answers. If the fixture is ever generated anew they must be added again.
+- The Rust gate has no elements and no typed line, so those two checks are in
+  Python only. Everything else is compared case by case.
+- Also protected: the terminal client's `client-consent.json`, the names of
+  the saved keys, and the whole Parachute folder under AppData.
+- A refusal ends the task, as every deny does.
+- What it cannot see: files picked by clicks, `cd` one folder at a time,
+  wildcards, paths a script puts together, `..`, links, keys pressed one by
+  one, and a file that is already open. The seal of 4.10 answers those.
+
 ---
 
 ### PR M2: memory used

@@ -2,8 +2,9 @@
 
 Order of checks:
 1. Hard deny rules (dangerous shell text, typing into a terminal like `sudo`,
-   a typed Freefall agent with its checks off). Typing a Freefall command
-   that starts an agent asks.
+   a typed Freefall agent with its checks off, a line that names Parachute's
+   own settings, consent, memory, notes or saved keys). Typing a Freefall
+   command that starts an agent asks.
 2. Always-confirm rules (key combos that delete files, quit an app or close
    a window or tab, send shortcuts, typed text with a line break: it presses Return mid-text, which can send
    a message).
@@ -67,6 +68,7 @@ from dataclasses import dataclass, replace
 from typing import Awaitable, Callable, Iterable, Sequence
 
 from ..commands import (
+    MUTATING,
     NAME_KEYS,
     Command,
     command_element,
@@ -818,6 +820,84 @@ def starts_freefall_agent(text: str) -> str | None:
                 return "deny"
             found = "confirm"
     return found
+
+
+# Parachute's own state: the files that hold the user's yes (settings, accepted
+# recipients), what it remembers, the notes a model follows, and the saved
+# keys. A line that names one of them is refused, because the text that would
+# argue for such an edit can come from a page. Paths are compared segment by
+# segment, folded the way Windows and its shells read them. What this does not
+# see (files picked by clicks, a path built by a script) is in SECURITY.md.
+OWN_STATE_REASON = "names Parachute's own settings, consent, memory, notes or saved keys"
+OWN_STATE_TARGET_REASON = "the target " + OWN_STATE_REASON
+# Only A-Z are folded: Windows does not open a file spelled with a dotless i or
+# a full-width letter, except through an old program's ANSI call (not seen).
+_OWN_FOLD = (
+    {ord(c): c.lower() for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"} | {ord("/"): "\\"} | dict.fromkeys(map(ord, "\"'^`"))
+)
+_OWN_NAME = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_-.~")  # characters a file name goes on with
+_OWN_ANCHORS = (
+    "%appdata%",
+    "%localappdata%",
+    "!appdata!",
+    "!localappdata!",
+    "$env:appdata",
+    "$env:localappdata",
+    "${env:appdata}",
+    "${env:localappdata}",
+    "shell:appdata",
+    "shell:local appdata",
+)
+_OWN_APPDATA_SUBS = ("roaming", "local", "locallow")
+_OWN_APP_DIRS = ("parachute", "parach~")  # a name ending in ~ is an 8.3 short name: one digit follows it
+_OWN_APP_NAMES = ("memory", "settings.json", "consent.json", "settin~", "consen~")
+_OWN_DATA_DIRS = (".freefall", "freefa~")
+_OWN_DATA_NAMES = ("app-notes.json", "client-consent.json", "app-no~", "client~")
+_OWN_KEYS = "ai.parachute.app\\"  # the / of a credential name is a \ after folding
+
+
+def _own_ends(seg: str, name: str) -> bool:
+    """seg, without the trailing blanks and dots Windows drops, ends in name as a whole name."""
+    s = seg.rstrip(" .")
+    if name.endswith("~"):
+        if not (s[-1:].isascii() and s[-1:].isdigit()):
+            return False
+        s = s[:-1]
+    return s.endswith(name) and s[len(s) - len(name) - 1 : len(s) - len(name)] not in _OWN_NAME
+
+
+def _own_starts(seg: str, name: str) -> bool:
+    """seg starts with name as a whole name: memory, `memory.`, `memory x`, `memory::$DATA`; not memory.json."""
+    if not seg.startswith(name):
+        return False
+    rest = seg[len(name) :]
+    if name.endswith("~"):
+        if not (rest[:1].isascii() and rest[:1].isdigit()):
+            return False
+        rest = rest[1:].removeprefix(".jso")
+    return not rest.strip(" .") or rest[0] not in _OWN_NAME
+
+
+def names_own_state(text: str) -> bool:
+    """The text names a file, a folder or a saved key that is Parachute's own."""
+    t = _MARKS.sub("", text).translate(_OWN_FOLD)  # marks out; A-Z lowered; / becomes \; " ' ^ ` out
+    if _OWN_KEYS in t:
+        return True
+    if "parach" not in t and "freefa" not in t:
+        return False
+    segs = t.split("\\")
+    segs = segs[:1] + [s for s in segs[1:] if s.strip(" ") not in ("", ".")]  # \\ and \.\ fold away
+    for i in range(1, len(segs)):
+        prev, seg = segs[i - 1], segs[i]
+        if any(_own_ends(prev, d) for d in _OWN_APP_DIRS) and any(_own_starts(seg, n) for n in _OWN_APP_NAMES):
+            return True  # A: Parachute\memory, \settings.json, \consent.json, wherever the folder is
+        if any(_own_ends(prev, d) for d in _OWN_DATA_DIRS) and any(_own_starts(seg, n) for n in _OWN_DATA_NAMES):
+            return True  # B: .freefall\app-notes.json, \client-consent.json
+        if any(_own_starts(seg, d) for d in _OWN_APP_DIRS):  # C: the whole Parachute folder under AppData
+            p = prev.rstrip(" .")
+            if p.endswith(_OWN_ANCHORS) or (p in _OWN_APPDATA_SUBS and i >= 2 and _own_ends(segs[i - 2], "appdata")):
+                return True
+    return False
 
 
 # Windows: Shift+Delete deletes files without the Recycle Bin. Closing asks
@@ -2422,6 +2502,8 @@ class SafetyGate:
         agent = starts_freefall_agent(text)
         if agent == "deny":
             return Verdict("deny", "starts another Parachute agent with its checks off")
+        if names_own_state(text):
+            return Verdict("deny", OWN_STATE_REASON)
         # After the agent deny: "sc stop WinDefend && freefall run
         # --yes-live x" is refused, not asked.
         if self.platform == "windows" and windows_asks(text):
@@ -2453,6 +2535,8 @@ class SafetyGate:
                     v = self._combo(self.held_keys(held) | {typed_key(ch)})
                     if v is not None:
                         return v
+        if cmd.verb == "open" and names_own_state(cmd.args.get("text", "")):
+            return Verdict("deny", OWN_STATE_REASON)
         keys = self.keys_down(cmd, held)
         if keys and (cmd.verb == "press" or not cmd.args.get("modifier") or keys - MODIFIER_KEYS):
             # A combo fires once a non-modifier key is down with it: holding
@@ -2485,6 +2569,15 @@ class SafetyGate:
     def _elements(cmd: Command, targets: Sequence[dict]) -> list[dict]:
         el = command_element(cmd)
         return [el] if el else list(targets)
+
+    def own_state_target(self, cmd: Command, under: str, targets: Sequence[dict]) -> bool:
+        """What the line acts on names Parachute's own state: a tab or an
+        address field with the path in it. Pointing at it is fine."""
+        if cmd.verb not in MUTATING and cmd.verb != "release":
+            return False
+        fields = (*NAME_KEYS, "value", "ancestor", "dialog")
+        texts = [under] + [el.get(k) for el in self._elements(cmd, targets) for k in fields]
+        return any(isinstance(t, str) and names_own_state(t) for t in texts)
 
     @staticmethod
     def _describe(cmd: Command, under: str, targets: Sequence[dict]) -> str:
@@ -2681,6 +2774,8 @@ class SafetyGate:
         v = self.rule_check(cmd, held)
         if v is not None and v.action == "deny":
             return v
+        if self.own_state_target(cmd, under, targets):
+            return Verdict("deny", OWN_STATE_TARGET_REASON)
         if always := self.always_ask(cmd, under, targets, context, screen):
             # Credentials, signatures and payments ask whatever the score,
             # the fast path or the confirmations setting (ordered_verdict).
@@ -2790,6 +2885,15 @@ class SafetyGate:
         if line is not None and v.action != "deny" and (line.action == "deny" or v.action == "allow"):
             # Escalate only: a Return runs the whole line typed before it.
             v = Verdict(line.action, line.reason, v.risk, v.decision_ms, v.backend)
+        if (
+            v.action != "deny"
+            and cmd.verb in TEXT_VERBS
+            and self.typed_line
+            and not self.chords()
+            and names_own_state(self.typed_line + cmd.args["text"])
+        ):
+            # A path typed in pieces: refused at the piece that completes it.
+            v = Verdict("deny", OWN_STATE_REASON + TYPED_LINE_NOTE, v.risk, v.decision_ms, v.backend)
         if v.action == "allow" and v.fast and (self.held_keys() or self.mouse_held()):
             # The fast path was granted with nothing held. A key or button
             # the line into a chord the decider never saw: fail closed.

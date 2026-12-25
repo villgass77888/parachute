@@ -118,6 +118,11 @@ you set another time). It never takes the keyboard.
   asks is shown and needs the same yes.
 - The app's output says for every answer where it came from.
 
+What no yes allows: Parachute's own files. A request that types or opens the
+path of its settings, accepted recipients, memory or saved keys, or acts on
+something that shows such a path, is refused and ends there. You can open
+these files yourself. What this cannot see is in [SECURITY.md](../../SECURITY.md).
+
 ## A request
 
 One thread runs every session (`session.rs`); the windows only hear from it and

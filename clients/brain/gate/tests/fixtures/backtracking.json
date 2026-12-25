@@ -224,6 +224,20 @@
   "then ",
   "$((echo x); "
  ],
+ "own_units": [
+  "\\",
+  "parachute\\",
+  "\\parachute",
+  "%appdata%\\",
+  "parach~1\\",
+  "freefa~1\\",
+  ".\\",
+  " .",
+  "\"",
+  "\u200b",
+  "roaming\\",
+  "ai.parachute.app"
+ ],
  "sizes": [
   10,
   20,

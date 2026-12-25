@@ -1475,3 +1475,21 @@ it yet, so it stays off.**
 Not done yet: with a whole screen shared, a password manager in front does not stop the
 request from being remembered. The words are the user's own, and the secret filter still
 applies.
+
+---
+
+Phase 2, branch `windows/gate-1-own-state`: the safety gate refuses lines that name
+Parachute's own files and saved keys. **It only adds refusals; no old verdict changes.**
+
+- The rule reads paths part by part, without a regular expression: any case, both slashes,
+  quotes and carets inside, short names such as `PARACH~1`, and every usual spelling of
+  AppData. It is a hard deny, so no yes and no setting lets it through.
+- Python and Rust give the same answer on 436 new shared cases, and the 11,987 old ones are
+  unchanged. Two parts are in Python only, because the Rust gate has no such input: what a
+  line acts on, and a path typed in pieces.
+- It applies on the Mac and Linux too. Nothing there types these paths through the agent.
+
+Corrections to the plan, and what the rule cannot see, are in the plan under PR G1.
+
+Left for later: the window's title as something the gate can read; `config.toml` in
+`~/.config/freefall` and `acting.lock`, which matter only to a brain started by hand.

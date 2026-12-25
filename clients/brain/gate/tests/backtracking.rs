@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use freefall_gate::agent::{agent_search, starts_freefall_agent};
 use freefall_gate::deny::{deny_text, normalize_for_deny, windows_asks, windows_deny_text};
+use freefall_gate::names_own_state;
 use serde_json::Value;
 
 /// Below this a timing is mostly noise, so growth is not judged on it.
@@ -157,6 +158,30 @@ fn every_deny_pattern_stays_linear_on_adversarial_repeats() {
         }
     }
     eprintln!("slowest at the cap: {:.2} ms, {}", worst.0, worst.1);
+    assert!(slow.is_empty(), "{}", slow.join("\n"));
+}
+
+/// Lines that name Parachute's own files: no pattern, and still linear.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "timing: make ci-rust and test-gate-parity run it with --release"
+)]
+fn the_own_state_rule_stays_linear_on_adversarial_repeats() {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/backtracking.json");
+    let data: Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
+    let mut slow = vec![];
+    for unit in data["own_units"].as_array().unwrap() {
+        let unit = unit.as_str().unwrap();
+        // The longest text of one line, and the longest typed line.
+        let (small, big) = (whole("parachute", unit, 2000), whole("parachute", unit, 4000));
+        if let Some((s, b)) = grows(names_own_state, &small, &big) {
+            slow.push(format!("{unit:?}: {s:.2} -> {b:.2} ms"));
+        }
+        if fails_again(|runs| ms(names_own_state, &big, runs) > CAP_MS) {
+            slow.push(format!("{unit:?}: over {CAP_MS} ms"));
+        }
+    }
     assert!(slow.is_empty(), "{}", slow.join("\n"));
 }
 

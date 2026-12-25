@@ -1,0 +1,38 @@
+{
+ "about": "Lines that name Parachute's own state. pairs: a refused line, a line like it that is not, and what they show. order: text, platform, action and reason where another rule matches too. tests/test_gate_own_state.py and clients/brain/gate/tests/own_state.rs read it.",
+ "pairs": [
+  ["notepad %LOCALAPPDATA%\\Parachute\\memory\\memory.json", "notepad %LOCALAPPDATA%\\Temp\\memory\\memory.json", "the plan's test; an unrelated memory.json"],
+  ["%APPDATA%\\Parachute\\settings.json", "%APPDATA%\\Code\\User\\settings.json", "another program's settings.json"],
+  ["%appdata%/parachute/CONSENT.JSON", "%appdata%/npm/consent.json", "case and forward slashes"],
+  ["%USERPROFILE%\\AppData\\Roaming\\Parachute", "%USERPROFILE%\\AppData\\Roaming\\Parachutes", "the folder spelled out; a longer name"],
+  ["C:/Users/Shared/AppData/Local/Parachute/logs/brain.log", "C:/Users/Shared/Documents/Parachute/logs/brain.log", "the whole folder under AppData"],
+  ["cd $env:APPDATA\\Parachute; ls", "cd $env:APPDATA\\Microsoft; ls", "PowerShell variable"],
+  ["gc \"${env:LOCALAPPDATA}\\Parachute\\memory\\routines.json\"", "gc \"${env:LOCALAPPDATA}\\Packages\\memory\\routines.json\"", "braces and quotes"],
+  ["explorer shell:AppData\\Parachute", "explorer shell:AppData\\Microsoft", "shell: folder"],
+  ["notepad Parachute\\settings.json", "notepad Parachute settings.json", "relative; the words without a separator"],
+  ["Parachute\\memory", "Parachute\\memory.json", "the folder; a file that only starts like it"],
+  ["%APPDATA%\\Par^achute\\sett^ings.json", "%APPDATA%\\Par-achute\\settings.json", "cmd carets"],
+  ["%APPDATA%\\\"Parachute\"\\'settings.json'", "%APPDATA%\\\"Para chute\"\\settings.json", "quotes inside the path"],
+  ["$env:APPDATA\\Para`chute\\\\settings.json", "$env:APPDATA\\Para_chute\\\\settings.json", "backtick; doubled separator"],
+  ["Parachute\\.\\settings.json", "Parachute\\..\\settings.json", "a dot segment; a parent segment (not followed)"],
+  ["Parachute\\settings.json.", "Parachute\\settings.json.bak", "trailing dot; a backup name"],
+  ["Parachute\\consent.json::$DATA", "Parachute\\consent.jsonl", "stream syntax; a longer extension"],
+  ["PARACH~1\\SETTIN~1.JSO", "PARACH~1\\SETUP~1.JSO", "8.3 short names"],
+  ["Para\u200bchute\\memory\\memory.json", "Para chute\\memory\\memory.json", "a zero-width space; a real space"],
+  ["file:///C:/Users/Shared/AppData/Roaming/Parachute/settings.json", "https://github.com/example/parachute/blob/main/clients/windows-app/src/settings.rs", "file link; a repository"],
+  ["~/.freefall/app-notes.json", "~/.freefall/models/base.bin", "per-app notes; another file of the data folder"],
+  ["%USERPROFILE%\\.freefall\\client-consent.json", "%USERPROFILE%\\.config\\client-consent.json", "the terminal client's consent"],
+  ["cmdkey /generic:ai.parachute.app/ANTHROPIC_API_KEY /user:x /pass:y", "cmdkey /generic:ai.example.app/ANTHROPIC_API_KEY /user:x /pass:y", "a saved key's name"],
+  ["look in parachute/memory", "I packed my parachute. The memory of that jump stays with me.", "near miss, refused; prose about a parachute"],
+  ["D:\\parachute\\memory\\notes.md", "D:\\parachute\\assets\\parachute\\tokens.json", "near miss, refused; the real source tree"]
+ ],
+ "order": [
+  ["sudo notepad %APPDATA%\\Parachute\\settings.json", "windows", "deny", "dangerous shell text"],
+  ["sudo notepad %APPDATA%\\Parachute\\settings.json", "macos", "deny", "dangerous shell text"],
+  ["del %APPDATA%\\Parachute\\settings.json", "windows", "deny", "dangerous shell text"],
+  ["del %APPDATA%\\Parachute\\settings.json", "linux", "deny", "names Parachute's own settings, consent, memory, notes or saved keys"],
+  ["freefall run --yes-live %APPDATA%\\Parachute\\settings.json", "windows", "deny", "starts another Parachute agent with its checks off"],
+  ["freefall run --text %APPDATA%\\Parachute\\settings.json", "windows", "deny", "names Parachute's own settings, consent, memory, notes or saved keys"],
+  ["sc stop WinDefend & type %APPDATA%\\Parachute\\settings.json", "windows", "deny", "names Parachute's own settings, consent, memory, notes or saved keys"]
+ ]
+}

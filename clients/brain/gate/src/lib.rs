@@ -11,6 +11,7 @@
 pub mod agent;
 pub mod deny;
 pub mod keys;
+pub mod own;
 #[rustfmt::skip]
 pub mod pypatterns;
 pub mod rules;
@@ -19,4 +20,5 @@ pub mod rules;
 pub use freefall_pycompat::{pattern, pyclass};
 
 pub use deny::{deny_text, normalize_for_deny, windows_deny_text};
+pub use own::{OWN_STATE_REASON, names_own_state};
 pub use rules::{Action, Command, Platform, Rules, Verdict};
