@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::consent::Consent;
 use crate::screens::Shared;
-use crate::session::{self, Connect, Job, Plan, Scope, What};
+use crate::session::{self, Connect, Job, Memo, Plan, Scope, What};
 use crate::supervisor::Ready;
 
 /// A request in `mode`.
@@ -44,6 +44,7 @@ pub fn job(run: u64, mode: Mode) -> Job {
             keys: Default::default(),
             folder: PathBuf::new(),
         },
+        memory: Memo::default(),
     }
 }
 
@@ -167,7 +168,7 @@ impl Stage {
             say(
                 &mut o.brain,
                 ev::TASK_UPDATED,
-                json!({"task_id": 1, "state": "active", "title": "a task"}),
+                json!({"task_id": 1, "state": "active", "title": "a task", "origin": "user"}),
             );
         }
     }
@@ -256,6 +257,10 @@ impl Stage {
                         self.0.requests.borrow_mut().push(text.into());
                         self.0.open.set(self.0.open.get() + 1);
                     }
+                    Some(ev::MEMORY_SET) => {
+                        let text = v["data"]["text"].as_str().unwrap_or_default();
+                        self.0.requests.borrow_mut().push(format!("(memory) {text}"));
+                    }
                     Some(ev::INPUT_AUDIO_END) => {
                         self.0.requests.borrow_mut().push("(said)".into());
                         self.0.open.set(self.0.open.get() + 1);
@@ -301,7 +306,7 @@ impl Stage {
                 say(
                     &mut o.brain,
                     ev::TASK_UPDATED,
-                    json!({"task_id": n, "state": state, "title": "a task"}),
+                    json!({"task_id": n, "state": state, "title": "a task", "origin": "user"}),
                 );
             }
             say(&mut o.brain, ev::LABEL_UPDATED, json!({"label": "Listening"}));

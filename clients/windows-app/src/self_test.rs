@@ -124,7 +124,7 @@ fn dry_run(say: &mut dyn FnMut(&str)) -> Result<(), String> {
         owner_token: None,
         notes: Vec::new(),
     };
-    session.on(Msg::Ask(stage::job(1, Mode::DryRun)));
+    session.on(Msg::Ask(Box::new(stage::job(1, Mode::DryRun))));
     session.on(Msg::Brain(Status::For(1)));
     session.on(Msg::Brain(Status::Ready(ready)));
     let done = |heard: &Vec<Told>| heard.iter().any(|t| matches!(t, Told::Run(_, r) if r.is_the_end()));

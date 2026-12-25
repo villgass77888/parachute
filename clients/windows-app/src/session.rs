@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use freefall_client_core::ClientConfig;
 use freefall_client_core::confirm;
 use freefall_client_core::consent::Request;
-use freefall_client_core::disclosure::Speech;
+use freefall_client_core::disclosure::{Goes, Speech};
 use freefall_client_core::driver::{self, Command, Driver, OpenError};
 use freefall_client_core::privacy::CaptureScope;
 use freefall_client_core::protocol::Mode;
@@ -197,11 +197,29 @@ pub struct Job {
     pub plan: Plan,
     /// What the brain runs with, without its keys: to name who receives data.
     pub names: Launch,
+    pub memory: Memo,
+}
+
+/// The part of the user's memory that goes with a request, and where they
+/// agreed that it goes. Empty: none, and the brain forgets what it had.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Memo {
+    pub text: String,
+    pub to: Goes,
+}
+
+impl Default for Memo {
+    fn default() -> Self {
+        Memo {
+            text: String::new(),
+            to: Goes::Off,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub enum Msg {
-    Ask(Job),
+    Ask(Box<Job>),
     /// Said while request `run` runs: only a word that stops it counts.
     Speak {
         run: u64,
@@ -345,6 +363,8 @@ struct Live<T: Transport> {
     unread: bool,
     /// Why the brain did not take it.
     refused: Option<String>,
+    /// What this session's brain has of the user's memory.
+    memory: String,
     quiet_since: Instant,
 }
 
@@ -394,7 +414,7 @@ impl<C: Connect> Worker<C> {
     pub fn on(&mut self, msg: Msg) {
         match msg {
             Msg::Ask(job) => {
-                if let Some(old) = self.waiting.replace(job) {
+                if let Some(old) = self.waiting.replace(*job) {
                     self.say(old.run, Report::Stopped);
                 }
             }
@@ -537,6 +557,7 @@ impl<C: Connect> Worker<C> {
                         run: Some(job.run),
                         unread: false,
                         refused: None,
+                        memory: String::new(),
                         quiet_since: Instant::now(),
                     });
                     intro = Vec::new();
@@ -557,6 +578,7 @@ impl<C: Connect> Worker<C> {
             self.end("");
             return;
         }
+        self.remember(job.run, job.memory);
         let Some(live) = &mut self.live else { return };
         let command = match job.what {
             What::Text(text) => Command::Ask(text),
@@ -570,6 +592,31 @@ impl<C: Connect> Worker<C> {
         match live.driver.send(command) {
             Ok(events) => self.hear(events),
             Err(why) => self.over(Report::Failed(why)),
+        }
+    }
+
+    /// The brain gets it once in a session, and again when it is another.
+    fn remember(&mut self, run: u64, memo: Memo) {
+        let Some(live) = self.live.as_mut().filter(|l| l.memory != memo.text) else {
+            return;
+        };
+        // Whatever comes of this: the old one does not count for this request.
+        let mut send = |text: String, to| live.driver.send(Command::Memory { text, to });
+        let sent = match send(memo.text.clone(), memo.to) {
+            Ok(events) => {
+                live.memory = memo.text;
+                Ok(events)
+            }
+            Err(why) if live.memory.is_empty() => Err(why),
+            Err(why) => {
+                let forgot = send(String::new(), Goes::Off);
+                live.memory.clear();
+                forgot.and(Err(why))
+            }
+        };
+        match sent {
+            Ok(events) => self.hear(events),
+            Err(why) => self.say(run, Report::Note(format!("Nothing from your memory was sent: {why}."))),
         }
     }
 
@@ -626,8 +673,9 @@ impl<C: Connect> Worker<C> {
                     return;
                 }
                 // Tasks come and go inside one request; `Idle` is its end.
-                E::Task { title, .. } => match &mut self.live {
-                    Some(live) if live.unread && !title.trim().is_empty() => {
+                E::Task { title, by_user, .. } => match &mut self.live {
+                    // Words of a model are not what the user said.
+                    Some(live) if live.unread && by_user && !title.trim().is_empty() => {
                         live.unread = false;
                         Report::Heard(title)
                     }
@@ -777,7 +825,7 @@ impl Sessions {
 
     pub fn ask(&self, job: Job) {
         self.stops.asked(job.run);
-        let _ = self.inbox.send(Msg::Ask(job));
+        let _ = self.inbox.send(Msg::Ask(Box::new(job)));
     }
 
     pub fn end(&self) {
@@ -829,7 +877,7 @@ mod tests {
 
     fn ask(w: &mut Worker<Stage>, run: u64, mode: Mode) {
         w.stops.asked(run);
-        w.on(Msg::Ask(job(run, mode)));
+        w.on(Msg::Ask(Box::new(job(run, mode))));
         w.on(Msg::Brain(Status::For(run)));
     }
 
@@ -851,12 +899,74 @@ mod tests {
         job.plan.scope = Scope::App("notepad".into());
         job.plan.draw = draw;
         w.stops.asked(run);
-        w.on(Msg::Ask(job));
+        w.on(Msg::Ask(Box::new(job)));
         w.on(Msg::Brain(Status::For(run)));
         w.on(Msg::Brain(Status::Ready(Ready {
             owner_token: Some(Secret::new("k".repeat(64)).unwrap()),
             ..ready(1)
         })));
+    }
+
+    /// One with a part of the user's memory.
+    fn with_memory(w: &mut Worker<Stage>, run: u64, text: &str, to: Goes) {
+        w.stops.asked(run);
+        w.on(Msg::Ask(Box::new(Job {
+            memory: Memo { text: text.into(), to },
+            ..job(run, Mode::DryRun)
+        })));
+        w.on(Msg::Brain(Status::For(run)));
+        w.on(Msg::Brain(Status::Ready(Ready {
+            owner_token: Some(Secret::new("k".repeat(64)).unwrap()),
+            ..ready(1)
+        })));
+    }
+
+    #[test]
+    fn the_memory_goes_before_the_request_and_only_when_it_is_another() {
+        let stage = Stage::default();
+        stage.provider("ollama:a-model");
+        let (mut w, heard) = worker(&stage);
+        let boss = "About the user:\ncall me boss";
+        // Off: nothing at all, not even an empty one.
+        for (run, text) in [(1, ""), (2, boss), (3, boss), (4, ""), (5, "")] {
+            with_memory(&mut w, run, text, if text.is_empty() { Goes::Off } else { Goes::Here });
+            turns(&mut w, &stage);
+        }
+        assert_eq!(ends(&heard).len(), 5, "{heard:?}");
+        assert_eq!(stage.opened(), 1);
+        let request = |n| format!("request {n}");
+        assert_eq!(
+            stage.requests(),
+            [
+                request(1),
+                format!("(memory) {boss}"),
+                request(2),
+                request(3),
+                "(memory) ".into(),
+                request(4),
+                request(5),
+            ]
+        );
+        // A new session knows nothing.
+        w.on(Msg::End);
+        with_memory(&mut w, 6, boss, Goes::Here);
+        turns(&mut w, &stage);
+        assert_eq!(stage.requests()[7..], [format!("(memory) {boss}"), request(6)]);
+    }
+
+    #[test]
+    fn a_memory_never_reaches_a_brain_that_sends_it_elsewhere() {
+        for provider in ["openai:a-model", "ollama:a-model"] {
+            let stage = Stage::default();
+            stage.provider(provider);
+            let (mut w, heard) = worker(&stage);
+            with_memory(&mut w, 1, "call me boss", Goes::To("Anthropic".into()));
+            turns(&mut w, &stage);
+            assert_eq!(stage.requests(), ["request 1"], "{provider}");
+            let note = |r: &Report| matches!(r, Report::Note(n) if n.contains("Nothing from your memory"));
+            assert!(heard.borrow().iter().any(|(_, r)| note(r)), "{heard:?}");
+            assert_eq!(ends(&heard), [(1, Report::Done)], "the request itself runs");
+        }
     }
 
     fn voice() -> Speech {
@@ -873,10 +983,10 @@ mod tests {
     /// A spoken request, with a brain that proves the app started it.
     fn spoken(w: &mut Worker<Stage>, run: u64, proves: bool) {
         w.stops.asked(run);
-        w.on(Msg::Ask(Job {
+        w.on(Msg::Ask(Box::new(Job {
             what: What::Speech(recording(), voice()),
             ..job(run, Mode::DryRun)
-        }));
+        })));
         w.on(Msg::Brain(Status::For(run)));
         w.on(Msg::Brain(Status::Ready(Ready {
             owner_token: proves.then(|| Secret::new("k".repeat(64)).unwrap()),
@@ -899,10 +1009,10 @@ mod tests {
         assert_eq!(read(&heard), 1, "once: {heard:?}");
         assert_eq!(ends(&heard), [(1, Report::Done)]);
         // Typed next, in the same session: there is nothing to read back.
-        w.on(Msg::Ask(Job {
+        w.on(Msg::Ask(Box::new(Job {
             what: What::Text("more".into()),
             ..job(2, Mode::DryRun)
-        }));
+        })));
         w.on(Msg::Brain(Status::For(2)));
         w.on(Msg::Brain(Status::Ready(Ready {
             owner_token: Some(Secret::new("k".repeat(64)).unwrap()),
@@ -949,7 +1059,7 @@ mod tests {
             let is = |(_, r): &&(u64, Report)| matches!(r, Report::Note(n) if n.contains("not heard"));
             heard.borrow().iter().filter(is).count()
         };
-        w.on(Msg::Ask(job(1, Mode::DryRun)));
+        w.on(Msg::Ask(Box::new(job(1, Mode::DryRun))));
         say(&mut w, 1);
         assert_eq!((notes(&heard), stage.sound()), (1, 0), "its brain is not there yet");
         spoken(&mut w, 2, true);
@@ -1385,7 +1495,7 @@ mod tests {
             let mut job = job(run, Mode::Drive);
             job.plan.drive_consent = consent;
             w.stops.asked(run);
-            w.on(Msg::Ask(job));
+            w.on(Msg::Ask(Box::new(job)));
             w.on(Msg::Brain(Status::For(run)));
             w.on(Msg::Brain(Status::Ready(ready)));
             turns(&mut w, &stage);
@@ -1418,7 +1528,7 @@ mod tests {
         let mut job = job(1, Mode::Drive);
         job.plan.drive_consent = true;
         w.stops.asked(1);
-        w.on(Msg::Ask(job));
+        w.on(Msg::Ask(Box::new(job)));
         w.on(Msg::Brain(Status::For(1)));
         w.on(Msg::Brain(Status::Ready(owned(1))));
         turns(&mut w, &stage);

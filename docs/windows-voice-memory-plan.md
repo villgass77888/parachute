@@ -1058,6 +1058,24 @@ file, read it, erase it.
 **Must not change:** `MAX_MEMORY_CHARS`; the fence; per-app notes' own file
 and rules; run logs stay free of memory.
 
+**As built, first half** (everything but the pages, the disclosure and
+`app_notes`, which come with the switches):
+
+- The text goes with the request it was chosen for, not as a message of its
+  own. A session that already has it does not get it again.
+- It goes only to a brain that proved its owner token, as the voice does. A
+  brain the user starts themself gets none.
+- The app records its own requests, so it needs no task reports. A spoken
+  request counts only when the brain marks the words as the user's.
+- An entry is written once, when the request ends. `Failed` means that a
+  request never got going, so it counts neither for nor against the entries
+  that went with it.
+- `about` and `preference` entries are never paused by the app.
+- A password manager or an app the user left out gets nothing from the
+  memory either.
+- Only the shared app is looked at, not the window in front when a whole
+  screen is shared.
+
 ---
 
 ### PR V2: heard text, pointer, "Parachute, stop"

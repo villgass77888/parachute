@@ -6,10 +6,9 @@
 //! may see the screen may not hear a voice yet.
 
 use freefall_client_core::disclosure::{self, Speech};
-use freefall_client_core::owner;
-use freefall_windows::secret::Secret;
 use serde_json::{Value, json};
 
+use crate::seal;
 use crate::secrets::SecretStore;
 
 /// A service that turns speech into text.
@@ -34,9 +33,6 @@ pub const ENGINES: [Engine; 2] = [
         key: "GEMINI_API_KEY",
     },
 ];
-
-/// The key that seals the voice settings, in Credential Manager.
-const SEAL: &str = "state-seal";
 
 /// What the user chose about their voice.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,15 +97,7 @@ impl Voice {
     pub fn to_json(&self, keys: &dyn SecretStore) -> Result<Value, String> {
         let mut v = self.plain();
         if self.on || self.agreed.is_some() {
-            let key = match keys.read(SEAL)? {
-                Some(key) => key,
-                None => {
-                    let key = Secret::new(owner::random_hex()?)?;
-                    keys.save(SEAL, &key)?;
-                    key
-                }
-            };
-            v["seal"] = owner::seal(key.expose(), &self.plain().to_string()).into();
+            v["seal"] = seal::make(keys, &self.plain().to_string())?;
         }
         Ok(v)
     }
@@ -121,12 +109,7 @@ impl Voice {
         if !voice.on && voice.agreed.is_none() {
             return (voice, None);
         }
-        let key = keys.read(SEAL).ok().flatten();
-        let sealed = key.is_some_and(|key| {
-            let seal = owner::seal(key.expose(), &voice.plain().to_string());
-            v["seal"].as_str().is_some_and(|s| owner::matches(s, &seal))
-        });
-        if sealed {
+        if seal::fits(keys, &voice.plain().to_string(), &v["seal"]) {
             return (voice, None);
         }
         let off = Voice {
