@@ -1,0 +1,1359 @@
+//! What is in the settings window and where, pure
+//! (docs/windows-ui-design.md, section 6.6). `win::settings_window` shows it
+//! and does what a press asks for.
+//!
+//! A page that is higher than the window is shown in parts, cut only between
+//! its rows: no line of it is ever half hidden, and a yes is only on the last.
+
+use freefall_client_core::disclosure::Speech;
+
+use crate::consent;
+use crate::glass::{self, Icon};
+use crate::layout::{self, Flow, Font, Ink, Kind, Measure, PLAIN, Page, Part, Tone};
+use crate::models::{CHECKS, Form, PROVIDERS, Provider, keys};
+use crate::session::DRIVE_READY;
+use crate::settings::{CONFIRM_WAIT_S, Capture, Display, Look, Settings};
+use crate::voice::{self, ENGINES};
+
+/// Plus the page.
+pub const PAGE: i32 = 200;
+pub const PROVIDER: i32 = 210;
+pub const MODEL: i32 = 211;
+pub const ADDRESS: i32 = 212;
+pub const SAVE: i32 = 214;
+pub const WHO: i32 = 215;
+/// Plus the row.
+pub const PROVIDER_ROW: i32 = 220;
+pub const CHECK: i32 = 240;
+pub const EARLIER: i32 = 250;
+pub const MORE: i32 = 251;
+pub const BACK: i32 = 252;
+pub const CLOSE: i32 = 253;
+pub const TITLE: i32 = 254;
+pub const NOTE: i32 = 255;
+/// Plus the row.
+pub const KEY_SET: i32 = 300;
+pub const KEY_DELETE: i32 = 320;
+pub const KEY_DELETE_LAST: i32 = 339;
+pub const ENTRY: i32 = 340;
+pub const ENTRY_SAVE: i32 = 341;
+pub const ENTRY_LEAVE: i32 = 342;
+pub const DELETE_ALL: i32 = 343;
+pub const DELETE_SURE: i32 = 344;
+pub const DELETE_NOT: i32 = 345;
+pub const SCREEN: i32 = 400;
+pub const ONE_APP: i32 = 401;
+pub const APP: i32 = 402;
+pub const HIDE: i32 = 403;
+pub const FORGET: i32 = 404;
+pub const WHICH_SCREEN: i32 = 405;
+pub const CONFIRM: i32 = 410;
+pub const WAIT: i32 = 411;
+pub const DRIVE: i32 = 412;
+pub const DRAW: i32 = 413;
+pub const DRIVE_YES: i32 = 414;
+pub const DRIVE_NO: i32 = 415;
+pub const WAIT_LESS: i32 = 416;
+pub const WAIT_MORE: i32 = 417;
+pub const OPEN_KEY: i32 = 420;
+pub const STOP_KEY: i32 = 421;
+pub const SHORTCUTS: i32 = 422;
+pub const OWN_BRAIN: i32 = 423;
+pub const SIGN_IN: i32 = 424;
+pub const TALK_KEY: i32 = 425;
+pub const VOICE: i32 = 430;
+pub const VOICE_YES: i32 = 432;
+pub const VOICE_NO: i32 = 433;
+/// Plus the row.
+pub const ENGINE: i32 = 434;
+pub const LOOK: i32 = 440;
+pub const LIGHT: i32 = 443;
+pub const SCREEN_ROW: i32 = 450;
+pub const APP_ROW: i32 = 500;
+/// So many apps are listed at most.
+pub const APPS: usize = 200;
+
+pub const LOOKS: [(Look, &str); 3] = [
+    (Look::Dark, "Dark"),
+    (Look::Light, "Light"),
+    (Look::System, "As Windows"),
+];
+
+pub const SIZE: (i32, i32) = (760, 560);
+/// On a small screen.
+const NARROW: i32 = 620;
+const SIDE: i32 = 208;
+const SIDE_NARROW: i32 = 64;
+/// The top of the window, to move it by.
+pub const HEADER: i32 = 56;
+/// The least there is of what is always at the bottom of a page.
+const FOOT: i32 = 72;
+/// Between two rows and around them.
+const ROW_PAD: i32 = 10;
+const ROW_LEAST: i32 = 56;
+/// Above the first of many low rows, and below the last.
+const EDGE: i32 = 6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Model,
+    Keys,
+    Sharing,
+    Safety,
+    Shortcuts,
+    General,
+    Voice,
+}
+
+/// In the list at the side: its name, and what it is about.
+pub const TABS: [(Tab, Icon, &str, &str); 7] = [
+    (
+        Tab::Model,
+        Icon::Robot,
+        "Model",
+        "Pick who plans the steps, and who checks them.",
+    ),
+    (
+        Tab::Keys,
+        Icon::Key,
+        "Keys",
+        "A saved key is never shown again. It stays in Windows, on this computer only.",
+    ),
+    (
+        Tab::Sharing,
+        Icon::Look,
+        "Sharing",
+        "What Parachute may see while it works, and who may receive it.",
+    ),
+    (
+        Tab::Safety,
+        Icon::Shield,
+        "Safety",
+        "When Parachute asks you first, and what it may do.",
+    ),
+    (
+        Tab::Shortcuts,
+        Icon::Lightning,
+        "Shortcuts",
+        "Keys that work in every app.",
+    ),
+    (
+        Tab::General,
+        Icon::Gear,
+        "General",
+        "How Parachute looks, and how it starts.",
+    ),
+    (
+        Tab::Voice,
+        Icon::Microphone,
+        "Voice",
+        "Talk to Parachute instead of typing.",
+    ),
+];
+
+impl Tab {
+    pub fn id(self) -> i32 {
+        let n = TABS.iter().position(|t| t.0 == self);
+        PAGE + n.unwrap_or_default() as i32
+    }
+}
+
+/// What is there in place of a page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Over {
+    Providers,
+    Screens,
+    Apps,
+    /// The question before Drive.
+    Drive,
+    /// The question before the microphone, for this speech-to-text.
+    Microphone(String),
+}
+
+/// All that the window shows, but not where.
+pub struct View<'a> {
+    pub tab: Tab,
+    pub over: Option<&'a Over>,
+    pub settings: &'a Settings,
+    pub form: &'a Form,
+    /// Whether a key is saved, for each of [`keys`]; None: Windows does not say.
+    pub saved: &'a [Option<bool>],
+    /// The key row whose field is open.
+    pub entering: Option<usize>,
+    /// "Delete all" was pressed once.
+    pub sure: bool,
+    pub screens: &'a [(Display, String)],
+    /// Which of `screens` is shared.
+    pub screen: usize,
+    pub apps: &'a [String],
+    /// Where the voice goes, if it does.
+    pub speech: Option<Speech>,
+    /// Where it would go that is asked about.
+    pub asked: Option<Speech>,
+    /// What the last press led to; false: it went wrong.
+    pub note: Option<(bool, &'a str)>,
+    /// Which part of the page is shown, unless `find` is in another one.
+    pub part: usize,
+    pub find: Option<i32>,
+}
+
+impl View<'_> {
+    fn has(&self, key: &str) -> bool {
+        let n = keys().iter().position(|(_, name)| *name == key);
+        n.and_then(|n| *self.saved.get(n)?).unwrap_or(false)
+    }
+
+    fn provider_line(&self, p: &Provider, address: Option<&str>) -> String {
+        let own = self.settings.base_urls.get(p.vendor).map(String::as_str);
+        let address = address.or(own).or(p.address).unwrap_or_default();
+        p.sub_line(address, p.key.is_some_and(|key| self.has(key)))
+    }
+
+    /// Who would receive data with what the form says now.
+    pub fn who(&self) -> String {
+        let Ok(settings) = self.form.apply(self.settings) else {
+            return String::new();
+        };
+        let names = consent::recipients(&settings);
+        let mut said = match names.is_empty() {
+            true => "Everything stays on this computer.".to_string(),
+            false => format!(
+                "Your screen and what you type go to {}. Parachute asks you before the first time.",
+                names.join(" and ")
+            ),
+        };
+        if let Some(p) = self.form.picked().filter(|p| p.key_needed)
+            && p.key.is_some_and(|key| !self.has(key))
+        {
+            said += &format!(" There is no {} key yet: add it under Keys.", p.label);
+        }
+        said
+    }
+
+    /// It asks for a yes, so it has the buttons for that.
+    fn asks(&self) -> Option<(i32, i32, &'static str)> {
+        match self.over? {
+            Over::Drive => Some((DRIVE_NO, DRIVE_YES, "Yes, allow Drive")),
+            Over::Microphone(_) => Some((VOICE_NO, VOICE_YES, "Yes, use my microphone")),
+            _ => None,
+        }
+    }
+
+    fn title(&self) -> &'static str {
+        match self.over {
+            None => TABS.iter().find(|t| t.0 == self.tab).map_or("", |t| t.2),
+            Some(Over::Providers) => "Who plans the steps",
+            Some(Over::Screens) => "Which screen",
+            Some(Over::Apps) => "Which app",
+            Some(Over::Drive) => "Let Parachute use your mouse and keyboard?",
+            Some(Over::Microphone(_)) => voice::question(&Speech::Off).0,
+        }
+    }
+
+    /// Below the title.
+    fn lead(&self) -> &'static str {
+        match self.over {
+            None => TABS.iter().find(|t| t.0 == self.tab).map_or("", |t| t.3),
+            Some(Over::Providers) => "It looks at your screen and decides what to do next.",
+            Some(Over::Screens) => "Parachute sees this screen when you ask for something.",
+            Some(Over::Apps) => {
+                "The apps that are open now and those you picked before. Windows Terminal is left out: its tabs can hold \
+                 other programs."
+            }
+            Some(Over::Drive | Over::Microphone(_)) => "",
+        }
+    }
+}
+
+/// The page as it is shown.
+pub struct Made {
+    pub page: Page,
+    /// Which part of it, of how many.
+    pub part: usize,
+    pub parts: usize,
+}
+
+/// `work`: the screen without the taskbar.
+pub fn page(view: &View, m: &dyn Measure, work: (i32, i32)) -> Made {
+    let compact = glass::compact(SIZE.1, work.1);
+    let narrow = compact || work.0 < SIZE.0 + 40;
+    let width = if narrow { NARROW } else { SIZE.0 };
+    let height = SIZE.1.min(work.1 - 24).max(320);
+    let side = if narrow { SIDE_NARROW } else { SIDE };
+    let pad = if narrow { 24 } else { 32 };
+    let (left, right) = (side + pad, width - pad);
+
+    let mut f = Flow::new(m, compact, (left, right), 24);
+    list(&mut f, view.tab, narrow, side, height);
+    top(&mut f, view, width);
+    f.gap(20);
+    let from = f.y;
+
+    let mut body = Body {
+        f: Flow::new(m, compact, (left, right), 0),
+        cuts: vec![0],
+    };
+    fill(&mut body, view);
+    let all = body.f.y;
+
+    // How much there is room for depends on what is at the bottom, and that
+    // on whether there is more than one part.
+    let foot = foot(view);
+    let room = |parts: usize, part: usize| {
+        let (made, top) = bottom(m, &foot, (side, left, right, width, height), (part, parts));
+        let end = if made.is_empty() { height - 20 } else { top - 12 };
+        (made, end - from)
+    };
+    let (mut made, mut high) = room(1, 0);
+    let mut parts = split(&body.cuts, all, high);
+    let mut part = 0;
+    if parts.len() > 1 {
+        // The bottom with the most in it has to fit too.
+        high = (0..3).map(|n| room(3, n).1).min().unwrap_or(high);
+        parts = split(&body.cuts, all, high);
+        let holds = |id: i32| {
+            let y = body.f.parts.iter().find(|p| p.id == id)?.at[1];
+            parts.iter().position(|(from, to)| (*from..*to).contains(&y))
+        };
+        part = view.find.and_then(holds).unwrap_or(view.part).min(parts.len() - 1);
+        made = room(parts.len(), part).0;
+    }
+    f.parts.extend(shown(body.f.parts, parts[part], from));
+    f.parts.extend(made);
+    Made {
+        page: Page {
+            size: (width, height),
+            parts: f.parts,
+        },
+        part,
+        parts: parts.len(),
+    }
+}
+
+/// The pages, at the side.
+fn list(f: &mut Flow, open: Tab, narrow: bool, side: i32, height: i32) {
+    f.put(PLAIN, Kind::Side, "", [0, 0, side, height]);
+    f.put(PLAIN, Kind::Line, "", [side - 1, 0, 1, height]);
+    let mark = if narrow { (side - 28) / 2 } else { 24 };
+    f.put(PLAIN, Kind::Mark, "", [mark, 20, 28, 28]);
+    if !narrow {
+        let at = [mark + 40, 24, side - mark - 48, 20];
+        f.put(PLAIN, Kind::Text(Font::Heading, Ink::Text), "Settings", at);
+    }
+    // All of them are there on the smallest screen too.
+    let each = (height - 66 - 12) / TABS.len() as i32;
+    let high = 40.min(each - 2);
+    for (n, (tab, icon, name, _)) in TABS.iter().enumerate() {
+        let at = [12, 66 + n as i32 * (high + 2), side - 24, high];
+        f.put(tab.id(), Kind::Entry(*icon), name, at).on = *tab == open;
+    }
+    if !narrow {
+        let version = concat!("Parachute ", env!("CARGO_PKG_VERSION"));
+        let at = [24, height - 36, side - 40, 16];
+        f.put(PLAIN, Kind::Text(Font::Caption, Ink::Muted), version, at);
+    }
+}
+
+/// The title, and what the page is about or what happened.
+fn top(f: &mut Flow, view: &View, width: i32) {
+    let y = 18;
+    let mut end = width - 18 - 36;
+    f.put(CLOSE, Kind::IconButton(Icon::Close), "Close", [end, y, 36, 36]);
+    if view.over.is_some() && view.asks().is_none() {
+        end = f.button(BACK, Kind::QuietSmall(None), "Back", end - 8, (y + 2, 32));
+    }
+    let (title, wide) = (view.title(), end - 12 - f.left);
+    let high = f.height(Font::Title, title, wide);
+    f.y = y + 6;
+    let at = [f.left, f.y, wide, high];
+    f.put(TITLE, Kind::Text(Font::Title, Ink::Text), title, at);
+    f.y += high;
+    let (ink, said) = match view.note {
+        Some((true, note)) => (Ink::Good, note),
+        Some((false, note)) => (Ink::Stopped, note),
+        None => (Ink::Muted, view.lead()),
+    };
+    if !said.is_empty() {
+        f.y += 4;
+        f.text(NOTE, Font::Sub, ink, said);
+    }
+}
+
+/// What is always at the bottom of a page.
+#[derive(Default)]
+struct Foot {
+    icon: Option<Icon>,
+    text: String,
+    ink: Option<Ink>,
+    /// From the right: id, kind, label.
+    buttons: Vec<(i32, Kind, &'static str)>,
+    /// The first button is a yes: it comes with the last part.
+    yes: bool,
+}
+
+fn foot(view: &View) -> Foot {
+    if let Some((no, yes, label)) = view.asks() {
+        return Foot {
+            text: "It is off until you say yes, and you can switch it off here at any time.".into(),
+            buttons: vec![(yes, Kind::Main(None), label), (no, Kind::Quiet(None), "Not now")],
+            yes: true,
+            ..Foot::default()
+        };
+    }
+    let saved = view.note.is_some_and(|(fine, _)| fine);
+    let save = |id: i32| match saved {
+        true => (id, Kind::Main(Some(Icon::Tick)), "Saved"),
+        false => (id, Kind::Main(None), "Save"),
+    };
+    match view.tab {
+        _ if view.over.is_some() => Foot::default(),
+        Tab::Model => {
+            let who = view.who();
+            Foot {
+                icon: (!who.is_empty()).then_some(Icon::Look),
+                text: who,
+                ink: Some(Ink::Text),
+                buttons: vec![save(SAVE)],
+                ..Foot::default()
+            }
+        }
+        Tab::Keys if view.sure => Foot {
+            icon: Some(Icon::Warning),
+            text: "Delete every key Parachute saved? You cannot get them back.".into(),
+            ink: Some(Ink::Stopped),
+            buttons: vec![
+                (DELETE_SURE, Kind::QuietSmall(None), "Delete them"),
+                (DELETE_NOT, Kind::QuietSmall(None), "Keep them"),
+            ],
+            ..Foot::default()
+        },
+        Tab::Keys => {
+            let any = view.saved.iter().any(|s| *s != Some(false));
+            let delete = (DELETE_ALL, Kind::QuietSmall(None), "Delete all saved keys");
+            Foot {
+                text: "Parachute does not try a key out when you save it.".into(),
+                buttons: if any { vec![delete] } else { Vec::new() },
+                ..Foot::default()
+            }
+        }
+        Tab::Shortcuts => Foot {
+            text: "\"Stop a task\" may stay empty: pressing Esc twice always stops.".into(),
+            buttons: vec![save(SHORTCUTS)],
+            ..Foot::default()
+        },
+        Tab::Sharing | Tab::Safety | Tab::General | Tab::Voice => Foot::default(),
+    }
+}
+
+/// The parts of `foot`, and where it begins.
+fn bottom(
+    m: &dyn Measure,
+    foot: &Foot,
+    (side, left, right, width, height): (i32, i32, i32, i32, i32),
+    (part, parts): (usize, usize),
+) -> (Vec<Part>, i32) {
+    let last = part + 1 == parts;
+    let mut buttons: Vec<(i32, Kind, &str)> = foot.buttons.clone();
+    if foot.yes && !last {
+        buttons.remove(0);
+    }
+    if parts > 1 {
+        let more = (MORE, Kind::QuietSmall(None), "More");
+        let earlier = (EARLIER, Kind::QuietSmall(None), "Go back up");
+        // Where the yes will be is not where a hand already is.
+        let at = buttons.len();
+        buttons.insert(at, if last { earlier.clone() } else { more });
+        if !last && part > 0 {
+            buttons.push(earlier);
+        }
+    }
+    if buttons.is_empty() && foot.text.is_empty() {
+        return (Vec::new(), height);
+    }
+    let mut f = Flow::new(m, false, (left, right), 0);
+    let tall = |kind: &Kind| if matches!(kind, Kind::QuietSmall(_)) { 32 } else { 40 };
+    let wide: i32 = buttons.iter().map(|(_, k, label)| f.button_width(k, label) + 8).sum();
+    let words = left + if foot.icon.is_some() { 44 } else { 0 };
+    let room = right - wide - 12 - words;
+    let high = match foot.text.is_empty() {
+        true => 0,
+        false => f.height(Font::Sub, &foot.text, room),
+    };
+    let all = FOOT.max(high + 24);
+    let top = height - all;
+    f.put(PLAIN, Kind::Line, "", [side, top, width - side, 1]);
+    if let Some(icon) = foot.icon {
+        let tone = if foot.ink == Some(Ink::Stopped) {
+            Tone::Stopped
+        } else {
+            Tone::Good
+        };
+        f.put(PLAIN, Kind::Tile(icon, tone), "", [left, top + (all - 32) / 2, 32, 32]);
+    }
+    if high > 0 {
+        let ink = foot.ink.unwrap_or(Ink::Muted);
+        let at = [words, top + (all - high) / 2, room, high];
+        f.put(WHO, Kind::Text(Font::Sub, ink), &foot.text, at);
+    }
+    // In the order they are read.
+    let mut end = right - wide + 8;
+    for (id, kind, label) in buttons.into_iter().rev() {
+        let (wide, high) = (f.button_width(&kind, label), tall(&kind));
+        f.put(id, kind, label, [end, top + (all - high) / 2, wide, high]);
+        end += wide + 8;
+    }
+    (f.parts, top)
+}
+
+/// Cut `all` into parts that are at most `room` high: from and to.
+fn split(cuts: &[i32], all: i32, room: i32) -> Vec<(i32, i32)> {
+    let mut parts = Vec::new();
+    let mut from = 0;
+    while all - from > room {
+        let fits = cuts.iter().copied().filter(|c| *c > from && *c - from <= room).max();
+        // One row that is higher than the room is still shown.
+        let next = cuts.iter().copied().filter(|c| *c > from).min();
+        let Some(to) = fits.or(next).filter(|to| *to < all) else {
+            break;
+        };
+        parts.push((from, to));
+        from = to;
+    }
+    parts.push((from, all));
+    parts
+}
+
+/// What of `all` is between `from` and `to`, moved to begin at `top`.
+fn shown(all: Vec<Part>, (from, to): (i32, i32), top: i32) -> Vec<Part> {
+    let moved = |mut p: Part| {
+        let [_, y, _, h] = p.at;
+        let whole = y >= from && y + h <= to;
+        match p.kind {
+            Kind::Panel(_) => {
+                let (y, end) = (y.max(from), (y + h).min(to));
+                (p.at[1], p.at[3]) = (y, end - y);
+                if end <= y {
+                    return None;
+                }
+            }
+            // Not along the edge of a cut.
+            Kind::Line if y <= from || y + h >= to => return None,
+            _ if !whole => return None,
+            _ => {}
+        }
+        p.at[1] += top - from;
+        Some(p)
+    };
+    all.into_iter().filter_map(moved).collect()
+}
+
+/// A page's own rows.
+struct Body<'a> {
+    f: Flow<'a>,
+    /// Where it may be cut.
+    cuts: Vec<i32>,
+}
+
+/// A panel with rows in it.
+struct Panel {
+    /// Where it stands among the parts.
+    at: usize,
+    top: i32,
+}
+
+impl Body<'_> {
+    fn cut(&mut self) {
+        self.cuts.push(self.f.y);
+    }
+
+    /// Before the next group.
+    fn group(&mut self) {
+        self.f.gap(20);
+        self.cut();
+    }
+
+    fn label(&mut self, text: &str) {
+        self.f.text(PLAIN, Font::Label, Ink::Muted, text);
+        self.f.y += 8;
+    }
+
+    fn panel(&self) -> Panel {
+        Panel {
+            at: self.f.parts.len(),
+            top: self.f.y,
+        }
+    }
+
+    fn between(&mut self) {
+        let at = [self.f.left + 16, self.f.y, self.f.width() - 32, 1];
+        self.f.put(PLAIN, Kind::Line, "", at);
+        self.cut();
+    }
+
+    fn end(&mut self, panel: Panel) {
+        let at = [self.f.left, panel.top, self.f.width(), self.f.y - panel.top];
+        self.f.put(PLAIN, Kind::Panel(20), "", at);
+        let made = self.f.parts.pop();
+        self.f.parts.extend(made);
+        // Before what is in it.
+        self.f.parts[panel.at..].rotate_right(1);
+    }
+
+    /// A name and what it means, with room for a control at the right. Returns
+    /// where the middle of the row is.
+    fn words(&mut self, title: &str, means: &str, room: i32) -> i32 {
+        let f = &mut self.f;
+        let (left, wide) = (f.left + 16, f.width() - 32 - 16 - room);
+        let name = f.height(Font::Heading, title, wide);
+        let sub = if means.is_empty() {
+            0
+        } else {
+            2 + f.height(Font::Sub, means, wide)
+        };
+        let row = (name + sub + 2 * ROW_PAD).max(ROW_LEAST);
+        let top = f.y + (row - name - sub) / 2;
+        f.put(
+            PLAIN,
+            Kind::Text(Font::Heading, Ink::Text),
+            title,
+            [left, top, wide, name],
+        );
+        if !means.is_empty() {
+            let at = [left, top + name + 2, wide, sub - 2];
+            f.put(PLAIN, Kind::Text(Font::Sub, Ink::Muted), means, at);
+        }
+        let middle = f.y + row / 2;
+        f.y += row;
+        middle
+    }
+
+    fn switch(&mut self, id: i32, title: &str, means: &str, on: bool) -> &mut Part {
+        let middle = self.words(title, means, 44);
+        let at = [self.f.right - 16 - 44, middle - 12, 44, 24];
+        let part = self.f.put(id, Kind::Switch, title, at);
+        part.on = on;
+        part
+    }
+
+    /// One of a few choices under each other, `high`, with room at the right.
+    fn row(&mut self, id: i32, icon: Icon, text: &str, on: bool, (high, room): (i32, i32)) {
+        let at = [self.f.left + 6, self.f.y + 4, self.f.width() - 12 - room, high - 8];
+        self.f.put(id, Kind::Row(icon), text, at).on = on;
+        self.f.y += high;
+    }
+
+    /// Choices beside each other: name, and whether it is chosen.
+    fn segments<'n>(&mut self, first: i32, choices: impl Iterator<Item = (&'n str, bool)>) {
+        let choices: Vec<_> = (first..)
+            .zip(choices)
+            .map(|(id, (name, on))| (id, name, on, false))
+            .collect();
+        self.f.segments(&choices);
+    }
+
+    /// A name at the left, and a field.
+    fn field(&mut self, id: i32, name: &str, hint: &str) {
+        const NAME: i32 = 128;
+        let f = &mut self.f;
+        let high = if f.compact { 38 } else { 44 };
+        let at = [f.left, f.y + (high - 20) / 2, NAME - 8, 20];
+        f.put(PLAIN, Kind::Text(Font::Body, Ink::Text), name, at);
+        let field = layout::Field {
+            large: false,
+            secret: false,
+            hint: hint.into(),
+            room: 0,
+        };
+        let at = [f.left + NAME, f.y, f.width() - NAME, high];
+        f.put(id, Kind::Field(field), name, at);
+        f.y += high;
+    }
+}
+
+fn fill(b: &mut Body, view: &View) {
+    match view.over {
+        Some(Over::Providers) => providers(b, view),
+        Some(Over::Screens) => {
+            let rows = view.screens.iter().map(|(_, label)| label.clone());
+            choices(b, SCREEN_ROW, Icon::Look, rows.collect(), Some(view.screen));
+        }
+        Some(Over::Apps) => apps(b, view),
+        Some(Over::Drive) => texts(
+            b,
+            &[
+                "In Drive, Parachute moves your own mouse pointer and types with your own keyboard, in the app you share. \
+                 You cannot use them for something else while it works.",
+                "To stop it, press Esc twice, or just use your mouse or keyboard. Parachute lets go at once.",
+                "Esc may not reach Parachute while a program that runs as administrator is in front. Switch to another \
+                 window first, then press Esc twice.",
+                "Its questions stay: it still asks you before risky steps.",
+            ],
+        ),
+        Some(Over::Microphone(_)) => {
+            // Without a place to go to there is nothing to ask.
+            let said = view.asked.as_ref().map(|to| voice::question(to).1);
+            let said = said.unwrap_or_default();
+            texts(b, &said.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+        None => match view.tab {
+            Tab::Model => model(b, view),
+            Tab::Keys => key_rows(b, view),
+            Tab::Sharing => sharing(b, view),
+            Tab::Safety => safety(b, view.settings),
+            Tab::Shortcuts => shortcuts(b),
+            Tab::General => general(b, view.settings),
+            Tab::Voice => talking(b, view),
+        },
+    }
+}
+
+fn texts(b: &mut Body, texts: &[&str]) {
+    for text in texts {
+        b.cut();
+        b.f.text(PLAIN, Font::Body, Ink::Text, text);
+        b.f.gap(16);
+    }
+}
+
+fn choices(b: &mut Body, first: i32, icon: Icon, rows: Vec<String>, chosen: Option<usize>) {
+    let panel = b.panel();
+    b.f.y += EDGE;
+    for (n, text) in rows.iter().enumerate() {
+        if n > 0 {
+            b.between();
+        }
+        b.row(first + n as i32, icon, text, chosen == Some(n), (48, 0));
+    }
+    b.f.y += EDGE;
+    b.end(panel);
+}
+
+fn providers(b: &mut Body, view: &View) {
+    let panel = b.panel();
+    b.f.y += EDGE;
+    for (n, p) in PROVIDERS.iter().enumerate() {
+        if n > 0 {
+            b.between();
+        }
+        let icon = match (p.address, p.key_needed) {
+            (Some(_), _) => Icon::Window,
+            (None, true) => Icon::Globe,
+            (None, false) => Icon::List,
+        };
+        let text = format!("{}\n{}", p.label, view.provider_line(p, None));
+        let on = view.form.provider == Some(n);
+        b.row(PROVIDER_ROW + n as i32, icon, &text, on, (48, 0));
+    }
+    b.f.y += EDGE;
+    b.end(panel);
+}
+
+fn apps(b: &mut Body, view: &View) {
+    if view.apps.is_empty() {
+        let text = "No app is open that can be shared. Open the one you want, then come back here.";
+        b.f.text(PLAIN, Font::Body, Ink::Text, text);
+        return;
+    }
+    let own = view.settings.private_app.as_ref();
+    let is = |app: &String| own.is_some_and(|own| own.eq_ignore_ascii_case(app));
+    let rows: Vec<String> = view.apps.iter().take(APPS).cloned().collect();
+    let chosen = rows.iter().position(is);
+    choices(b, APP_ROW, Icon::Window, rows, chosen);
+}
+
+fn model(b: &mut Body, view: &View) {
+    let form = view.form;
+    b.label("Who plans the steps");
+    let panel = b.panel();
+    let high = if b.f.compact { 60 } else { 72 };
+    let (name, line) = match form.picked() {
+        Some(p) => (p.label, view.provider_line(p, Some(&form.address))),
+        None if view.settings.provider.is_some() => ("As the settings file says", String::new()),
+        None => ("Nobody yet", "Pick a company, or a program on this computer.".into()),
+    };
+    let y = b.f.y;
+    let tile = [b.f.left + 16, y + (high - 40) / 2, 40, 40];
+    b.f.put(PLAIN, Kind::Tile(Icon::Robot, Tone::Good), "", tile);
+    let kind = Kind::QuietSmall(Some(Icon::Opens));
+    let end = b.f.right - 16;
+    let end = b.f.button(PROVIDER, kind, "Change", end, (y + (high - 32) / 2, 32));
+    b.f.parts.last_mut().expect("just put").name = "Change who plans the steps".into();
+    let (left, tall) = (b.f.left + 72, if line.is_empty() { 20 } else { 40 });
+    let top = y + (high - tall) / 2;
+    let wide = end - 12 - left;
+    let title = Kind::Text(Font::Heading, Ink::Text);
+    b.f.put(PLAIN, title, name, [left, top, wide, 20]);
+    if !line.is_empty() {
+        let at = [left, top + 22, wide, 18];
+        b.f.put(PLAIN, Kind::Text(Font::Sub, Ink::Muted), &line, at);
+    }
+    b.f.y += high;
+    b.end(panel);
+    if form.picked().is_some() {
+        b.f.gap(16);
+        b.cut();
+        b.field(MODEL, "Model", "The model's name");
+        if let Some(usual) = form.picked().and_then(|p| p.address) {
+            b.f.gap(8);
+            b.cut();
+            b.field(ADDRESS, "Address", usual);
+        }
+    }
+    b.group();
+    b.label("Who checks each step");
+    let checks = CHECKS.iter().enumerate();
+    b.segments(CHECK, checks.map(|(n, (name, _))| (*name, form.check == Some(n))));
+    b.f.gap(8);
+    let text = "It looks at each step before the step happens. The rules on this computer always apply too.";
+    b.f.text(PLAIN, Font::Caption, Ink::Muted, text);
+}
+
+/// A row of the Keys page.
+const KEY_ROW: i32 = 48;
+
+fn key_rows(b: &mut Body, view: &View) {
+    let panel = b.panel();
+    b.f.y += EDGE;
+    for (n, (label, _)) in keys().into_iter().enumerate() {
+        if n > 0 {
+            b.between();
+        }
+        let id = n as i32;
+        let (left, right, y) = (b.f.left + 16, b.f.right - 16, b.f.y);
+        if view.entering == Some(n) {
+            let text = format!("Type the {label} key, then save. Nobody sees it again.");
+            let caption = Kind::Text(Font::Caption, Ink::Muted);
+            b.f.put(PLAIN, caption, &text, [left, y + 8, right - left, 16]);
+            let line = (y + 30, 40);
+            let end = b.f.button(ENTRY_LEAVE, Kind::Quiet(None), "Cancel", right, line);
+            let end = b.f.button(ENTRY_SAVE, Kind::Main(None), "Save", end - 8, line);
+            let field = layout::Field {
+                large: false,
+                secret: true,
+                hint: "Paste it here".into(),
+                room: 0,
+            };
+            let at = [left, line.0, end - 8 - left, 40];
+            b.f.put(ENTRY, Kind::Field(field), &format!("The {label} key"), at);
+            // The field first, then its buttons.
+            let first = b.f.parts.len() - 3;
+            b.f.parts[first..].reverse();
+            b.f.y += 80;
+            continue;
+        }
+        let (tone, ink, state) = match view.saved.get(n).copied().flatten() {
+            Some(true) => (Tone::Good, Ink::Good, "Saved"),
+            Some(false) => (Tone::Off, Ink::Muted, "Not set"),
+            None => (Tone::Stopped, Ink::Stopped, "Cannot be read"),
+        };
+        let saved = tone != Tone::Off;
+        let tile = [left, y + (KEY_ROW - 32) / 2, 32, 32];
+        b.f.put(PLAIN, Kind::Tile(Icon::Key, tone), "", tile);
+        let words = |y: i32, high: i32| [left + 44, y, right - left - 44 - 150, high];
+        b.f.put(PLAIN, Kind::Text(Font::Heading, Ink::Text), label, words(y + 6, 20));
+        b.f.put(PLAIN, Kind::Text(Font::Caption, ink), state, words(y + 26, 16));
+        let line = (y + (KEY_ROW - 32) / 2, 32);
+        let end = if saved { right - 40 } else { right };
+        let set = if saved { "Replace" } else { "Add" };
+        b.f.button(KEY_SET + id, Kind::QuietSmall(None), set, end, line);
+        b.f.parts.last_mut().expect("just put").name = format!("{set} the {label} key");
+        if saved {
+            let name = format!("Delete the {label} key");
+            let at = [right - 32, line.0, 32, 32];
+            b.f.put(KEY_DELETE + id, Kind::IconButton(Icon::Delete), &name, at);
+        }
+        b.f.y += KEY_ROW;
+    }
+    b.f.y += EDGE;
+    b.end(panel);
+}
+
+fn sharing(b: &mut Body, view: &View) {
+    let s = view.settings;
+    let one = s.capture == Capture::App;
+    b.label("What it may see");
+    let panel = b.panel();
+    let label = "Change";
+    let kind = Kind::QuietSmall(Some(Icon::Opens));
+    let (wide, right) = (b.f.button_width(&kind, label), b.f.right - 16);
+    let top = b.f.y;
+    let screen = view.screens.get(view.screen).map_or("", |(_, label)| label);
+    let app = s.private_app.as_deref().unwrap_or("Pick the app first");
+    let room = wide + 16;
+    let row = (ROW_LEAST, room);
+    b.row(SCREEN, Icon::Look, &format!("A full screen\n{screen}"), !one, row);
+    b.f.put(PLAIN, Kind::Line, "", [b.f.left + 16, b.f.y, b.f.width() - 32, 1]);
+    b.row(ONE_APP, Icon::Window, &format!("Only one app\n{app}"), one, row);
+    // After both choices, so that the arrow keys go from one to the other.
+    for (n, id, name) in [(0, WHICH_SCREEN, "Change the screen"), (1, APP, "Change the app")] {
+        let y = top + n * ROW_LEAST + (ROW_LEAST - 32) / 2;
+        b.f.button(id, kind.clone(), label, right, (y, 32));
+        b.f.parts.last_mut().expect("just put").name = name.into();
+    }
+    b.end(panel);
+    b.group();
+    let panel = b.panel();
+    b.switch(
+        HIDE,
+        "Black out password managers",
+        "In every picture Parachute takes, whatever it shares.",
+        s.hide_password_managers,
+    );
+    b.end(panel);
+    b.group();
+    b.label("Who may receive it");
+    let panel = b.panel();
+    let (label, kind) = ("Forget", Kind::QuietSmall(None));
+    let wide = b.f.button_width(&kind, label);
+    let middle = b.words(
+        "The companies you agreed to",
+        "Parachute remembers them. If you take that back, nothing is sent until you agree again.",
+        wide,
+    );
+    let right = b.f.right - 16;
+    b.f.button(FORGET, kind, label, right, (middle - 16, 32));
+    b.f.parts.last_mut().expect("just put").name = "Forget what I agreed to".into();
+    b.end(panel);
+}
+
+/// `by` more seconds to answer in, or fewer.
+pub fn wait(now: u64, by: i64) -> u64 {
+    now.saturating_add_signed(by)
+        .clamp(*CONFIRM_WAIT_S.start(), *CONFIRM_WAIT_S.end())
+}
+
+fn safety(b: &mut Body, s: &Settings) {
+    b.label("Before a risky step");
+    let panel = b.panel();
+    b.switch(
+        CONFIRM,
+        "Ask me before risky steps",
+        "Such as sending, buying or deleting. When this is off, Parachute asks less often, but it still asks before the \
+         most serious ones.",
+        s.confirm_risky,
+    );
+    b.between();
+    let middle = b.words(
+        "Wait for my answer",
+        "No answer in that time is a no. The countdown stops while your pointer is on the question.",
+        120,
+    );
+    let (right, y) = (b.f.right - 16, middle - 16);
+    let less = b.f.put(
+        WAIT_LESS,
+        Kind::IconButton(Icon::Less),
+        "Wait shorter",
+        [right - 120, y, 32, 32],
+    );
+    less.off = wait(s.confirm_wait_s, -1) == s.confirm_wait_s;
+    let text = format!("{} s", s.confirm_wait_s);
+    let at = [right - 88, middle - 10, 56, 20];
+    b.f.put(WAIT, Kind::Middle(Font::Heading, Ink::Text), &text, at);
+    let more = b.f.put(
+        WAIT_MORE,
+        Kind::IconButton(Icon::More),
+        "Wait longer",
+        [right - 32, y, 32, 32],
+    );
+    more.off = wait(s.confirm_wait_s, 1) == s.confirm_wait_s;
+    b.end(panel);
+    b.group();
+    let panel = b.panel();
+    b.switch(
+        DRAW,
+        "Let Parachute point and draw",
+        "It draws only over the app you share. Your own pointer never moves, and one Esc clears it all. With the full \
+         screen shared, it only points.",
+        s.draw,
+    );
+    b.between();
+    let means = if !s.auto_start_brain {
+        "Only with the brain that Parachute starts itself: see General."
+    } else if DRIVE_READY {
+        "For apps that do not work in the background. Pressing Esc twice stops it."
+    } else {
+        "You can decide this now, but Drive itself is not part of this version yet."
+    };
+    let drive = b.switch(DRIVE, "Let Parachute use my mouse and keyboard", means, s.drive_consent);
+    // A yes can always be taken back.
+    drive.off = !s.auto_start_brain && !s.drive_consent;
+    b.end(panel);
+}
+
+fn shortcuts(b: &mut Body) {
+    for (n, (id, name, hint)) in [
+        (OPEN_KEY, "Open Parachute", "Like Ctrl+Alt+Space"),
+        (STOP_KEY, "Stop a task", "None"),
+        (TALK_KEY, "Hold to talk", "Like Ctrl+Alt+T"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if n > 0 {
+            b.f.gap(12);
+            b.cut();
+        }
+        b.field(id, name, hint);
+    }
+    b.f.gap(12);
+    b.f.text(PLAIN, Font::Caption, Ink::Muted, "Write them like Ctrl+Alt+Space.");
+}
+
+fn general(b: &mut Body, s: &Settings) {
+    b.label("Look");
+    b.segments(LOOK, LOOKS.iter().map(|(look, name)| (*name, *look == s.look)));
+    b.f.gap(12);
+    b.cut();
+    let panel = b.panel();
+    b.switch(
+        LIGHT,
+        "Wave of light",
+        "Light crosses the window when a task starts or ends. It stays off when Windows shows no animations.",
+        s.wave,
+    );
+    b.end(panel);
+    b.group();
+    b.label("Starting");
+    let panel = b.panel();
+    b.switch(
+        SIGN_IN,
+        "Start Parachute when I sign in",
+        "It waits next to the clock. Nothing runs and nothing is sent until you ask for something.",
+        s.launch_at_login,
+    );
+    b.between();
+    b.switch(
+        OWN_BRAIN,
+        "Let Parachute start its own brain",
+        "When this is off, it uses a brain that you started yourself, on port 8765. That brain decides who receives \
+         data, gets none of your saved keys, and can never drive.",
+        s.auto_start_brain,
+    );
+    b.end(panel);
+}
+
+fn talking(b: &mut Body, view: &View) {
+    let s = view.settings;
+    let chosen = ENGINES.iter().position(|e| e.stt == s.voice.stt);
+    let needs = chosen.map(|n| &ENGINES[n]).filter(|e| !view.has(e.key));
+    let panel = b.panel();
+    let means = format!(
+        "Hold {}, speak, and let go. Or press the microphone in the box. A mark shows whenever the microphone is \
+         open.",
+        s.hotkey_talk
+    );
+    let ask = b.switch(VOICE, "Let me ask by voice", &means, view.speech.is_some());
+    // Off can always be chosen.
+    ask.off = view.speech.is_none() && needs.is_some();
+    b.end(panel);
+    b.group();
+    b.label("Who turns speech into text");
+    let engines = ENGINES.iter().enumerate();
+    b.segments(ENGINE, engines.map(|(n, e)| (e.label, chosen == Some(n))));
+    b.f.gap(16);
+    b.cut();
+    match (&view.speech, needs) {
+        (_, Some(engine)) => {
+            let text = format!("This needs your {} key. Add it under Keys first.", engine.label);
+            b.f.text(PLAIN, Font::Sub, Ink::Stopped, &text);
+        }
+        (Some(Speech::To(name)), None) => {
+            let text = format!("Your recordings go to {name}, which turns them into text.");
+            b.f.strip(PLAIN, Icon::Globe, &text);
+        }
+        (Some(Speech::Here), None) => b.f.strip(PLAIN, Icon::Lock, "Your voice stays on this PC."),
+        _ => {
+            b.f.text(PLAIN, Font::Sub, Ink::Muted, "Off. The microphone stays closed.")
+        }
+    }
+    if !s.auto_start_brain {
+        b.f.gap(12);
+        let text = "Talking works only with the brain that Parachute starts itself: see General.";
+        b.f.text(PLAIN, Font::Sub, Ink::Stopped, text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::fake::{Letters, check};
+
+    /// 1080p, 1366 x 768, 1080p at 200 %, 1024 x 768 at 150 % and at 200 %.
+    const SCREENS: [(i32, i32); 5] = [(1920, 1040), (1366, 720), (960, 492), (682, 464), (640, 346)];
+
+    struct Case {
+        settings: Settings,
+        form: Form,
+        saved: Vec<Option<bool>>,
+        screens: Vec<(Display, String)>,
+        apps: Vec<String>,
+    }
+
+    impl Case {
+        fn new(vendor: &str) -> Case {
+            let settings = Settings::default();
+            let mut form = Form::new(&settings);
+            if let Some(n) = PROVIDERS.iter().position(|p| p.vendor == vendor) {
+                form.pick(n, &settings);
+            }
+            let screens = ["The screen I am working on", "Main screen", "Screen 2 (on the right)"];
+            Case {
+                settings,
+                form,
+                saved: vec![
+                    Some(true),
+                    Some(false),
+                    None,
+                    Some(true),
+                    Some(false),
+                    Some(false),
+                    Some(true),
+                ],
+                screens: screens.map(|s| (Display::Path(s.into()), s.to_string())).into(),
+                apps: (1..=14).map(|n| format!("Program {n}.exe")).collect(),
+            }
+        }
+
+        fn view(&self, tab: Tab) -> View<'_> {
+            View {
+                tab,
+                over: None,
+                settings: &self.settings,
+                form: &self.form,
+                saved: &self.saved,
+                entering: None,
+                sure: false,
+                screens: &self.screens,
+                screen: 1,
+                apps: &self.apps,
+                speech: None,
+                asked: Some(Speech::To("OpenAI".into())),
+                note: None,
+                part: 0,
+                find: None,
+            }
+        }
+    }
+
+    fn ids(page: &Page) -> Vec<i32> {
+        page.parts.iter().map(|p| p.id).filter(|id| *id != PLAIN).collect()
+    }
+
+    fn overs() -> [Over; 5] {
+        let microphone = Over::Microphone(ENGINES[0].stt.into());
+        [Over::Providers, Over::Screens, Over::Apps, Over::Drive, microphone]
+    }
+
+    /// Every part of every page, on every screen.
+    fn all(case: &Case, each: impl Fn(&View, &[Page], &str, (i32, i32))) {
+        let overs = overs();
+        for work in SCREENS {
+            let mut views: Vec<View> = TABS.iter().map(|t| case.view(t.0)).collect();
+            views.extend(overs.iter().map(|over| View {
+                over: Some(over),
+                ..case.view(Tab::Model)
+            }));
+            for (sure, entering) in [(true, None), (false, Some(6))] {
+                views.push(View {
+                    sure,
+                    entering,
+                    ..case.view(Tab::Keys)
+                });
+            }
+            for mut view in views {
+                let name = format!("{:?} {:?} on {work:?}", view.tab, view.over);
+                let parts = page(&view, &Letters, work).parts;
+                let mut pages = Vec::new();
+                for part in 0..parts {
+                    view.part = part;
+                    let made = page(&view, &Letters, work);
+                    assert_eq!((made.part, made.parts), (part, parts), "{name}");
+                    pages.push(made.page);
+                }
+                each(&view, &pages, &name, work);
+            }
+        }
+    }
+
+    #[test]
+    fn everything_is_inside_and_nothing_covers_anything_on_any_screen() {
+        for vendor in ["", "openai", "ollama"] {
+            all(&Case::new(vendor), |_, pages, name, (w, h)| {
+                for (n, page) in pages.iter().enumerate() {
+                    check(page, &format!("{name}, part {n}"));
+                    assert!(page.size.0 <= w && page.size.1 <= h, "{name}: {:?}", page.size);
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_page_in_parts_leaves_nothing_out() {
+        all(&Case::new("ollama"), |_, pages, name, _| {
+            let whole =
+                |page: &Page| -> Vec<(i32, String)> { page.parts.iter().map(|p| (p.id, p.text.clone())).collect() };
+            let seen: Vec<_> = pages.iter().flat_map(whole).collect();
+            for (id, text) in seen.iter().filter(|(id, _)| *id != PLAIN) {
+                // What moves on does not come twice.
+                let fixed = PAGE..PROVIDER;
+                let always = fixed.contains(id) || (EARLIER..=NOTE).contains(id) || [WHO, SAVE, SHORTCUTS].contains(id);
+                let no = [DRIVE_NO, VOICE_NO, DELETE_ALL, DELETE_NOT, DELETE_SURE].contains(id);
+                let times = seen.iter().filter(|(other, _)| other == id).count();
+                assert!(always || no || times == 1, "{name}: {id} {text} is there {times} times");
+            }
+        });
+        // The same words and controls as on a large screen.
+        let case = Case::new("ollama");
+        for tab in TABS.map(|t| t.0) {
+            let large = page(&case.view(tab), &Letters, SCREENS[0]);
+            assert_eq!(large.parts, 1, "{tab:?} fits on a usual screen");
+            let mut view = case.view(tab);
+            let small = page(&view, &Letters, SCREENS[4]);
+            let mut there = Vec::new();
+            for part in 0..small.parts {
+                view.part = part;
+                there.extend(page(&view, &Letters, SCREENS[4]).page.parts.into_iter().map(|p| p.text));
+            }
+            for p in &large.page.parts {
+                let version = p.text.starts_with("Parachute 0") || p.text == "Settings";
+                assert!(version || there.contains(&p.text), "{tab:?}: {:?} is gone", p.text);
+            }
+        }
+    }
+
+    /// Letters twice as high: then even a question does not fit.
+    struct High;
+
+    impl Measure for High {
+        fn size(&self, font: Font, text: &str, width: i32) -> (i32, i32) {
+            let (wide, high) = Letters.size(font, text, width);
+            (wide, high * 2)
+        }
+    }
+
+    #[test]
+    fn a_yes_is_only_below_the_end_of_its_question() {
+        let (case, [.., drive, microphone]) = (Case::new("openai"), overs());
+        for (over, no, yes) in [(drive, DRIVE_NO, DRIVE_YES), (microphone, VOICE_NO, VOICE_YES)] {
+            let mut view = View {
+                over: Some(&over),
+                ..case.view(Tab::Safety)
+            };
+            for work in SCREENS {
+                assert_eq!(page(&view, &Letters, work).parts, 1, "{over:?} fits on {work:?}");
+            }
+            let parts = page(&view, &High, SCREENS[4]).parts;
+            assert!(parts > 1, "{over:?}");
+            for part in 0..parts {
+                view.part = part;
+                let (ids, last) = (ids(&page(&view, &High, SCREENS[4]).page), part + 1 == parts);
+                assert!(ids.contains(&no), "{over:?}: a no is always there");
+                assert_eq!(
+                    (ids.contains(&yes), ids.contains(&MORE)),
+                    (last, !last),
+                    "{over:?} {part}"
+                );
+                assert_eq!(ids.contains(&EARLIER), part > 0, "{over:?} {part}");
+            }
+        }
+        all(&case, |view, pages, name, _| {
+            let yes = [DRIVE_YES, VOICE_YES];
+            let there = pages.iter().any(|p| ids(p).iter().any(|id| yes.contains(id)));
+            assert_eq!(there, view.asks().is_some(), "{name}");
+        });
+    }
+
+    #[test]
+    fn what_is_looked_for_is_on_the_part_that_is_shown() {
+        let case = Case::new("openai");
+        for work in SCREENS {
+            for row in 0..keys().len() {
+                let view = View {
+                    entering: Some(row),
+                    find: Some(ENTRY),
+                    ..case.view(Tab::Keys)
+                };
+                let made = page(&view, &Letters, work).page;
+                assert!(ids(&made).contains(&ENTRY), "row {row} on {work:?}");
+            }
+            let apps = Over::Apps;
+            let last = APP_ROW + case.apps.len() as i32 - 1;
+            let view = View {
+                over: Some(&apps),
+                find: Some(last),
+                ..case.view(Tab::Sharing)
+            };
+            let made = page(&view, &Letters, work);
+            assert!(ids(&made.page).contains(&last), "{work:?}");
+            assert!(made.parts > 1, "14 apps are more than one part");
+        }
+    }
+
+    #[test]
+    fn a_key_field_is_secret_and_no_other_page_has_one() {
+        all(&Case::new("ollama"), |view, pages, name, _| {
+            for p in pages.iter().flat_map(|p| &p.parts) {
+                let secret = matches!(&p.kind, Kind::Field(f) if f.secret);
+                assert_eq!(secret, p.id == ENTRY, "{name}: {p:?}");
+                assert!(!secret || view.entering.is_some(), "{name}");
+            }
+        });
+    }
+
+    #[test]
+    fn the_foot_says_who_receives_data_with_what_is_in_the_form() {
+        let mut case = Case::new("openai");
+        let who = case.view(Tab::Model).who();
+        assert!(
+            who.contains("go to OpenAI") && who.contains("no OpenAI key yet"),
+            "{who}"
+        );
+        case.saved = vec![Some(true); keys().len()];
+        assert!(!case.view(Tab::Model).who().contains("no OpenAI key"));
+        case.form.model.clear();
+        assert_eq!(case.view(Tab::Model).who(), "", "nothing is said that is not known");
+        let case = Case::new("ollama");
+        assert_eq!(case.view(Tab::Model).who(), "Everything stays on this computer.");
+    }
+
+    #[test]
+    fn the_time_to_answer_stays_between_one_and_ten_seconds() {
+        assert_eq!((wait(3, 1), wait(3, -1)), (4, 2));
+        assert_eq!((wait(10, 1), wait(1, -1)), (10, 1));
+        let mut case = Case::new("");
+        for (now, less, more) in [(1, true, false), (5, false, false), (10, false, true)] {
+            case.settings.confirm_wait_s = now;
+            let made = page(&case.view(Tab::Safety), &Letters, SCREENS[0]).page;
+            let off = |id: i32| made.parts.iter().find(|p| p.id == id).unwrap().off;
+            assert_eq!((off(WAIT_LESS), off(WAIT_MORE)), (less, more), "{now}");
+        }
+    }
+
+    #[test]
+    fn a_yes_can_be_taken_back_when_a_new_one_cannot_be_given() {
+        let mut case = Case::new("");
+        let off = |case: &Case, tab, speech: Option<Speech>, id: i32| {
+            let view = View {
+                speech,
+                ..case.view(tab)
+            };
+            let made = page(&view, &Letters, SCREENS[0]).page;
+            made.parts.iter().find(|p| p.id == id).unwrap().off
+        };
+        case.settings.auto_start_brain = false;
+        assert!(off(&case, Tab::Safety, None, DRIVE));
+        case.settings.drive_consent = true;
+        assert!(!off(&case, Tab::Safety, None, DRIVE));
+        // There is no OpenAI key here.
+        assert!(off(&case, Tab::Voice, None, VOICE));
+        assert!(!off(&case, Tab::Voice, Some(Speech::To("OpenAI".into())), VOICE));
+    }
+
+    #[test]
+    fn a_cut_is_between_rows_and_a_row_too_high_is_still_shown() {
+        assert_eq!(split(&[0, 40, 90], 120, 200), [(0, 120)]);
+        assert_eq!(split(&[0, 40, 90], 120, 95), [(0, 90), (90, 120)]);
+        assert_eq!(split(&[0, 40, 90], 120, 45), [(0, 40), (40, 90), (90, 120)]);
+        assert_eq!(split(&[0], 120, 45), [(0, 120)]);
+    }
+}

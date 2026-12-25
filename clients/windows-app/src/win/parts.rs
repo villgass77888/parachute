@@ -186,6 +186,13 @@ impl Painter<'_> {
                 self.fill(shape, solid(g.well))?;
                 self.line(shape, 1.0, g.well_line)
             }
+            Kind::Side => {
+                let b = Brush(self.dc);
+                let [top, foot] = g.side;
+                let shade = b.linear((x, y), (x, y + h), &[(0.0, top), (1.0, foot)])?;
+                b.fill_within(self.card, at, &shade);
+                Ok(())
+            }
             Kind::Line => self.fill(Shape(at, 0.0), g.line),
             Kind::Mark => self.mark(at),
             Kind::Tile(icon, tone) => self.tile(*icon, *tone, at),
@@ -322,6 +329,45 @@ impl Painter<'_> {
                 self.line(shape, 1.0, g.quiet_line)?;
                 self.text(&part.text, Font::Caption, Fit::Middle, at, solid(ink))?;
                 if state.focus { self.ring(shape) } else { Ok(()) }
+            }
+            Kind::Row(icon) => {
+                let shape = Shape(at, radius.tile as f32);
+                if (state.over || state.down) && !part.off {
+                    self.fill(shape, g.quiet)?;
+                }
+                let tone = if state.on { Tone::Good } else { Tone::Off };
+                self.tile(*icon, tone, [x + 8.0, y + (h - 32.0) / 2.0, 32.0, 32.0])?;
+                let (name, means) = part.text.split_once('\n').unwrap_or((&part.text, ""));
+                let (left, wide) = (x + 52.0, w - 52.0 - 40.0);
+                let high = if means.is_empty() { 20.0 } else { 38.0 };
+                let top = y + (h - high) / 2.0;
+                self.text(
+                    name,
+                    Font::Heading,
+                    Fit::Cut,
+                    [left, top, wide, 20.0],
+                    self.ink(Ink::Text),
+                )?;
+                self.text(
+                    means,
+                    Font::Sub,
+                    Fit::Cut,
+                    [left, top + 20.0, wide, 18.0],
+                    self.ink(Ink::Muted),
+                )?;
+                // The round mark of a choice.
+                let round = Shape([x + w - 28.0, y + (h - 18.0) / 2.0, 18.0, 18.0], 9.0);
+                if state.on {
+                    self.fill(round, solid(g.primary))?;
+                    self.fill(round.inside(6.0), solid(g.primary_ink))?;
+                } else {
+                    self.line(round, 1.5, solid(g.muted))?;
+                }
+                if state.focus {
+                    self.ring(shape.inside(4.0))
+                } else {
+                    Ok(())
+                }
             }
             Kind::Switch => {
                 let shape = Shape(at, h / 2.0);

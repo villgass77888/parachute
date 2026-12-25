@@ -16,8 +16,8 @@ use freefall_windows_app::settings;
 use freefall_windows_app::win::ask_box::{ANSWER, CLOSE, FIELD, SEND, STATE, WHO};
 use freefall_windows_app::win::cred_manager::{self, CredManager};
 use freefall_windows_app::win::settings_window::{
-    CONFIRM, DRAW, DRIVE, DRIVE_NO, DRIVE_YES, MODEL, ONE_APP, OPEN_KEY, PAGE, PROVIDER, SAVE, SHORTCUTS, STOP_KEY,
-    WAIT, WHICH_SCREEN,
+    CONFIRM, DRAW, DRIVE, DRIVE_NO, DRIVE_YES, LIGHT, LOOK, MODEL, ONE_APP, OPEN_KEY, PAGE, PROVIDER, PROVIDER_ROW,
+    SAVE, SCREEN_ROW, SHORTCUTS, STOP_KEY, WAIT_MORE, WHICH_SCREEN,
 };
 use freefall_windows_app::win::{PAGES_CLASS, SETTINGS_CLASS, TRAY_CLASS, WINDOW_CLASS, tray};
 use windows::Win32::Foundation::{FILETIME, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
@@ -33,15 +33,14 @@ use windows::Win32::UI::Shell::{
     NIM_DELETE, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BM_CLICK, CB_SETCURSEL, CBN_SELENDOK, CreateWindowExW, DestroyWindow, DispatchMessageW,
-    FindWindowExW, FindWindowW, GUITHREADINFO, GWL_EXSTYLE, GetDlgCtrlID, GetDlgItem, GetForegroundWindow,
-    GetGUIThreadInfo, GetWindowDisplayAffinity, GetWindowLongW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, MSG, PBT_APMSUSPEND, PM_REMOVE, PeekMessageW,
-    PostMessageW, RegisterWindowMessageW, SMTO_BLOCK, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW,
-    SendMessageW, SetForegroundWindow, SetWindowPos, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND,
-    WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_GETTEXT, WM_KEYDOWN, WM_KEYUP, WM_POWERBROADCAST,
-    WM_QUERYENDSESSION, WM_SETTEXT, WM_WTSSESSION_CHANGE, WS_BORDER, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
-    WTS_SESSION_LOCK,
+    AllowSetForegroundWindow, BM_CLICK, CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowExW, FindWindowW,
+    GUITHREADINFO, GWL_EXSTYLE, GetDlgCtrlID, GetDlgItem, GetForegroundWindow, GetGUIThreadInfo,
+    GetWindowDisplayAffinity, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST,
+    IsWindowVisible, MSG, PBT_APMSUSPEND, PM_REMOVE, PeekMessageW, PostMessageW, RegisterWindowMessageW, SMTO_BLOCK,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SendMessageW, SetForegroundWindow, SetWindowPos,
+    WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION,
+    WM_GETTEXT, WM_KEYDOWN, WM_KEYUP, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETTEXT, WM_WTSSESSION_CHANGE,
+    WS_BORDER, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WTS_SESSION_LOCK,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
@@ -646,14 +645,8 @@ fn the_safety_and_general_settings_count_at_once() {
 
     page(2);
     // The first is "The screen I am working on", then the main one.
-    // SAFETY: a message without pointers to the program under test.
-    unsafe { SendMessageW(control(WHICH_SCREEN), CB_SETCURSEL, Some(WPARAM(1)), None) };
-    post(
-        window,
-        WM_COMMAND,
-        WHICH_SCREEN as usize | (CBN_SELENDOK as usize) << 16,
-        0,
-    );
+    post(control(WHICH_SCREEN), BM_CLICK, 0, 0);
+    post(control(SCREEN_ROW + 1), BM_CLICK, 0, 0);
     until("the main screen in the file", || {
         file().contains(r#""display": "\\\\?\\DISPLAY#"#).then_some(())
     });
@@ -690,12 +683,15 @@ fn the_safety_and_general_settings_count_at_once() {
         file().contains(r#""draw": false"#).then_some(())
     });
     std::thread::sleep(Duration::from_millis(300));
-    // SAFETY: a message without pointers to the program under test.
-    unsafe { SendMessageW(control(WAIT), CB_SETCURSEL, Some(WPARAM(6)), None) };
-    post(window, WM_COMMAND, WAIT as usize | (CBN_SELENDOK as usize) << 16, 0);
-    until("seven seconds in the file", || {
-        file().contains(r#""confirm_wait_s": 7"#).then_some(())
-    });
+    for seconds in 4..=7 {
+        post(control(WAIT_MORE), BM_CLICK, 0, 0);
+        until("a second more in the file", || {
+            file()
+                .contains(&format!(r#""confirm_wait_s": {seconds}"#))
+                .then_some(())
+        });
+        std::thread::sleep(Duration::from_millis(300));
+    }
 
     page(4);
     let type_in = |id: i32, text: &str| {
@@ -728,6 +724,13 @@ fn the_safety_and_general_settings_count_at_once() {
     // SAFETY: taken above.
     let _ = unsafe { UnregisterHotKey(None, 2) };
     assert!(file().contains(r#""launch_at_login": false"#));
+
+    page(5);
+    for (id, said) in [(LOOK + 1, r#""look": "light""#), (LIGHT, r#""wave": false"#)] {
+        post(control(id), BM_CLICK, 0, 0);
+        until("the look in the file", || file().contains(said).then_some(()));
+        std::thread::sleep(Duration::from_millis(300));
+    }
 }
 
 #[test]
@@ -742,6 +745,14 @@ fn a_model_picked_in_the_settings_is_saved_and_asked_about() {
     // SAFETY: a control of the program under test.
     let control = |id: i32| unsafe { GetDlgItem(Some(window), id) }.unwrap();
 
+    let pick = |row: i32| {
+        // The list takes the place of the page.
+        post(window, WM_COMMAND, PROVIDER as usize, 0);
+        std::thread::sleep(Duration::from_millis(300));
+        post(control(PROVIDER_ROW + row), BM_CLICK, 0, 0);
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    pick(1);
     // A field's own menu is a window as well. It opens only for the user, so
     // after a real click.
     let mut r = RECT::default();
@@ -761,10 +772,6 @@ fn a_model_picked_in_the_settings_is_saved_and_asked_about() {
     post(of_field, WM_KEYDOWN, VK_ESCAPE.0.into(), 0);
     until("the menu gone", || (!visible(of_field)).then_some(()));
 
-    // SAFETY: a message without pointers to the program under test.
-    unsafe { SendMessageW(control(PROVIDER), CB_SETCURSEL, Some(WPARAM(1)), None) };
-    post(window, WM_COMMAND, PROVIDER as usize | (CBN_SELENDOK as usize) << 16, 0);
-    std::thread::sleep(Duration::from_millis(300));
     assert!(!file().contains("openai"), "not before Save");
     post(window, WM_COMMAND, SAVE as usize, 0);
     until("the model in the file", || {

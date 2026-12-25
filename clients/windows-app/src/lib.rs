@@ -29,6 +29,7 @@ pub mod secrets;
 pub mod self_test;
 pub mod session;
 pub mod settings;
+pub mod settings_page;
 pub mod shell;
 pub mod stage;
 pub mod supervisor;

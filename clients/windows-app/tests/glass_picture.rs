@@ -277,6 +277,7 @@ fn one_of_each() -> Vec<Part> {
         (Kind::Segment, "Guide", [90, 32]),
         (Kind::Entry(Icon::Key), "Keys", [160, 40]),
         (Kind::Filter, "Tasks", [80, 32]),
+        (Kind::Row(Icon::Globe), "OpenAI\nIts key is saved.", [160, 56]),
         (Kind::Switch, "Remember", [44, 24]),
         (field(true), "What to do", [160, 56]),
         (field(false), "A key", [160, 40]),
@@ -286,6 +287,7 @@ fn one_of_each() -> Vec<Part> {
         id: 1,
         kind,
         text: text.into(),
+        name: String::new(),
         at: [20, 20, w, h],
         on: false,
         off: false,
@@ -359,7 +361,7 @@ fn each_part_is_painted_where_its_control_is_and_shows_its_state() {
                     assert!(look(&p, over).points != at_rest.points, "{name}: pointer");
                     let off = Part { off: true, ..p.clone() };
                     // There is no entry or filter that is off.
-                    if !matches!(p.kind, Kind::Entry(_) | Kind::Filter) {
+                    if !matches!(p.kind, Kind::Entry(_) | Kind::Filter | Kind::Row(_)) {
                         assert!(look(&off, State::default()).points != at_rest.points, "{name}: off");
                     }
                 }

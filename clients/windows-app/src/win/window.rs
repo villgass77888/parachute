@@ -6,14 +6,15 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowDisplayAffinity, HCURSOR, HWND_TOPMOST,
-    IDC_ARROW, LoadCursorW, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_CLOSE, WNDCLASSW, WNDPROC,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, EnumThreadWindows, GetCursorPos, GetWindowDisplayAffinity, HCURSOR,
+    HWND_TOPMOST, IDC_ARROW, LoadCursorW, PostMessageW, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
+    WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_SYSCOLORCHANGE, WNDCLASSW, WNDPROC,
 };
-use windows::core::PCWSTR;
+use windows::core::{BOOL, PCWSTR};
 
 use crate::ask_box::Sides;
 
@@ -97,6 +98,21 @@ pub fn create(spec: &Spec) -> Result<Window, String> {
             && affinity == WDA_EXCLUDEFROMCAPTURE.0
     };
     Ok(Window { hwnd, excluded })
+}
+
+/// Every window of this thread gets its colours anew, soon.
+pub fn dress_again() {
+    extern "system" fn tell(hwnd: HWND, _: LPARAM) -> BOOL {
+        // SAFETY: a window of this thread; no pointers.
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), WM_SYSCOLORCHANGE, WPARAM(0), LPARAM(0));
+        }
+        true.into()
+    }
+    // SAFETY: a static function that takes no data.
+    unsafe {
+        let _ = EnumThreadWindows(GetCurrentThreadId(), Some(tell), LPARAM(0));
+    }
 }
 
 /// A window whose inside is `width` by `height`, with its frame.

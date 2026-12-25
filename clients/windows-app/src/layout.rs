@@ -88,6 +88,8 @@ pub enum Kind {
     Panel(i32),
     /// The box around segments.
     Bar,
+    /// Behind the list at the side of the window.
+    Side,
     /// A thin line between two rows.
     Line,
     /// Parachute's own mark.
@@ -128,6 +130,9 @@ pub enum Kind {
     Entry(Icon),
     /// One of the filters above a list.
     Filter,
+    /// One of a few choices under each other: its name, then on the next line
+    /// what that means.
+    Row(Icon),
     Switch,
     /// To type in. The place is that of the box around it.
     Field(Field),
@@ -153,7 +158,10 @@ pub const STRIP: i32 = 12;
 impl Kind {
     /// Under other parts.
     pub fn is_ground(&self) -> bool {
-        matches!(self, Kind::Panel(_) | Kind::Bar | Kind::Field(_) | Kind::Area(_))
+        matches!(
+            self,
+            Kind::Panel(_) | Kind::Bar | Kind::Side | Kind::Field(_) | Kind::Area(_)
+        )
     }
 
     /// Has a control of Windows'.
@@ -162,6 +170,7 @@ impl Kind {
             self,
             Kind::Panel(_)
                 | Kind::Bar
+                | Kind::Side
                 | Kind::Line
                 | Kind::Mark
                 | Kind::Tile(..)
@@ -182,7 +191,7 @@ impl Kind {
 
     /// One of a group: the arrow keys go from one to the next.
     pub fn is_choice(&self) -> bool {
-        matches!(self, Kind::Segment | Kind::Entry(_) | Kind::Filter)
+        matches!(self, Kind::Segment | Kind::Entry(_) | Kind::Filter | Kind::Row(_))
     }
 
     /// The keyboard can come to it.
@@ -211,6 +220,9 @@ pub struct Part {
     pub kind: Kind,
     /// What it says, or its name.
     pub text: String,
+    /// What a screen reader calls a button whose text does not say enough;
+    /// else empty.
+    pub name: String,
     pub at: Place,
     /// Chosen, or switched on.
     pub on: bool,
@@ -356,6 +368,7 @@ impl<'a> Flow<'a> {
             id,
             kind,
             text: text.into(),
+            name: String::new(),
             at,
             on: false,
             off: false,
@@ -509,7 +522,7 @@ pub mod fake {
             for b in &page.parts[i + 1..] {
                 // A box holds other parts; its own words do not.
                 let place = |p: &Part| match p.kind {
-                    Kind::Panel(_) | Kind::Bar => None,
+                    Kind::Panel(_) | Kind::Bar | Kind::Side => None,
                     _ => Some(p.inside()),
                 };
                 let (Some(p), Some(q)) = (place(a), place(b)) else {

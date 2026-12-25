@@ -629,7 +629,7 @@ impl Sheet {
             }
             WM_ERASEBKGND => return Some(LRESULT(1)),
             WM_TIMER if matches!(wparam.0, BEAT | WAVE) => self.repaint(),
-            WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => return Some(self.controls.glass_colors(wparam)),
+            WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => return Some(self.controls.colors(wparam)),
             // `paint` paints the buttons.
             WM_DRAWITEM => {}
             WM_NCHITTEST => {

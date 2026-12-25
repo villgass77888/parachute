@@ -43,15 +43,19 @@ Right-click the tray icon and choose Settings.
   `https://`.
 - **Keys:** add, replace or delete a provider's key. A saved key is never shown
   again. Parachute does not try a key out when you save it.
-- **Sharing:** the full screen or one app, whether password managers are blacked
-  out, and "Forget what I agreed to".
+- **Sharing:** a full screen or one app, whether password managers are blacked
+  out, and "Forget", which takes back every yes about who receives data.
 - **Safety:** whether it asks before risky steps, how long a question waits, and
   the consent to Drive. The switch opens a page that says what Drive does; only
   the yes there counts. Drive itself is not part of this version yet.
 - **Voice:** whether you may talk to Parachute, and who turns speech into text
   (OpenAI or Google Gemini, with your saved key). Off until you say yes there.
-- **General:** the shortcuts, starting at sign-in (off unless you turn it on), and
-  whether Parachute starts its own brain or uses one you started on port 8765.
+- **Shortcuts:** the keys that open Parachute, stop a task and let you talk.
+- **General:** dark, light or as Windows; the wave of light; starting at sign-in
+  (off unless you turn it on); and whether Parachute starts its own brain or uses
+  one you started on port 8765.
+
+Switches and choices count at once. Model and Shortcuts have a Save button.
 
 Settings are in `%APPDATA%\Parachute\settings.json`. A file that is damaged or
 from another version gives the safe defaults (dry-run, confirmations on, drive
@@ -201,8 +205,9 @@ OS. `src/win/` only calls Windows.
 | `glass.rs` | which form of the glass look a computer gets, and its shapes and noise as numbers (`docs/windows-ui-design.md`) |
 | `wave.rs`, `win/wave.rs`, `../shaders/` | the wave of light when a request is sent or a task ends: where it is at each moment, and the shader that paints it |
 | `tooltip.rs`, `ico.rs`, `args.rs` | the tray text, icon files, the command line |
+| `settings_page.rs` | what is on each page of the settings and where; a page that is too high comes in parts |
 | `win/pages.rs`, `win/settings_window.rs` | the consent pages, and the settings window |
-| `win/controls.rs` | the fields, lists and buttons in both |
+| `win/controls.rs` | Windows' own fields, buttons and switches under the painted ones |
 | `win/window.rs` | the one function that makes a top-level window |
 | `win/cred_manager.rs` | keys in Windows Credential Manager |
 | `win/engine.rs` | real sessions, the brain behind them, and the way out |

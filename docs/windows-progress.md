@@ -1379,3 +1379,28 @@ it is and where it never runs.
   now. The last line of an answer was missing while the wave ran. Both are mended.
 
 Not tried: integrated graphics, another scale than 100 % on a real screen.
+
+---
+
+Phase 2, branch `windows/ui-09-settings`: the settings window has the glass look, and
+nothing in the app looks the old way except the mark that shows while it listens.
+
+- A list of pages at the left, one page at the right, switches in place of check boxes,
+  and lists that take the place of the page in place of drop-downs. A drop-down was a
+  window of its own that had to be kept out of pictures; there is none any more.
+- New: dark, light or as Windows, and the switch for the wave. Both change every open
+  window at once.
+- `src/settings_page.rs` says where everything is and is tested on five sizes of screen:
+  nothing overlaps, nothing is cut off, and the yes to Drive or to the microphone is only
+  below the end of its question.
+- What the window did before it still does: a saved key never comes back, the field for a
+  key is wiped before it goes, a yes that follows its question within 0.7 seconds does not
+  count, and turning Drive off also goes back to dry-run.
+- About 500 lines of the old painting and its controls are gone. `docs/windows-ui-design.md`, 6.6, "As
+  built", has what differs from the design and why.
+- **On the real desktop:** the whole app (17 of 17), the five tests that nothing of ours is
+  in a picture of the screen, a key being typed among them, and the wave (3 of 3).
+- **Found by looking at photos:** the hint in a field stood three points left of where the
+  typed letters begin.
+
+Not tried: high contrast, a screen reader, another scale than 100 % on a real screen.

@@ -235,10 +235,12 @@ pub enum Icon {
     Pin,
     Pinned,
     Tick,
+    Less,
+    More,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 27] = [
+    pub const ALL: [Icon; 29] = [
         Icon::Look,
         Icon::Window,
         Icon::Hand,
@@ -266,13 +268,15 @@ impl Icon {
         Icon::Pin,
         Icon::Pinned,
         Icon::Tick,
+        Icon::Less,
+        Icon::More,
     ];
 
     /// The same in "Segoe Fluent Icons" and "Segoe MDL2 Assets".
     pub fn code(self) -> u16 {
         match self {
             Icon::Look => 0xE890,
-            Icon::Window => 0xE8A7,
+            Icon::Window => 0xE737,
             Icon::Hand => 0xE7C9,
             Icon::Mouse => 0xE962,
             Icon::Lock => 0xE72E,
@@ -298,6 +302,8 @@ impl Icon {
             Icon::Pin => 0xE718,
             Icon::Pinned => 0xE840,
             Icon::Tick => 0xE73E,
+            Icon::Less => 0xE738,
+            Icon::More => 0xE710,
         }
     }
 }
