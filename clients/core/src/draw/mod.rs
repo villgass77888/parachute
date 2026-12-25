@@ -1,7 +1,9 @@
 //! Drawing on the user's screen (`x-draw` in
 //! `protocol/freefall-protocol.v1.json`), pure: what a draw line says and
-//! whether it may be shown. A drawing never acts and never asks for a secret.
+//! whether it may be shown, and what is on the screen now. A drawing never acts
+//! and never asks for a secret.
 
+pub mod board;
 mod parse;
 pub mod text;
 

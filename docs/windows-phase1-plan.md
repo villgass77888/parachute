@@ -317,7 +317,7 @@ silently drops the Windows branches in core and the `platform` field.
    .venv\Scripts\python.exe scripts\ci\gate.py leaks
    .venv\Scripts\python.exe scripts\ci\gate.py conflicts
    ```
-   Baseline to hold: 586 Rust tests pass (since PR 16), clippy clean.
+   Baseline to hold: 594 Rust tests pass (since PR 17), clippy clean.
    - **Linux view** (needs yes C once: `rustup target add
      x86_64-unknown-linux-gnu --toolchain 1.98.1`). For every PR that
      touches `clients/core`, `clients/protocol`, `clients/linux` or the new
@@ -1076,6 +1076,8 @@ case in `tests/test_draw.py` and `DrawTests.swift`: a text Python refuses
 must be refused here.
 
 ### PR 17: Draw model B: the board
+
+**Built**, in review. Results in the progress log.
 
 **Do.** Ids; replace by `@id`; at most 24 on screen with the oldest unkept
 one evicted; at most 8 kept (`draw_limit`); erase by id or rectangle;

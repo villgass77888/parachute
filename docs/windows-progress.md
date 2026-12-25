@@ -850,3 +850,26 @@ draw lines it refuses for asking for a secret are all refused here.
 
 The ask box's question (PR 14) now uses the same list of characters that do not
 show; it grew by a few.
+
+---
+
+## Phase 1, PR 17: the draw model, the board (25 December 2026)
+
+Branch `windows/p1-17-draw-board`, on top of PR 16. Still nothing on screen.
+
+`clients/core/src/draw/board.rs` holds what is drawn now:
+
+- At most 24 drawings; the oldest one that fades makes room. At most 8 stay until
+  they are erased (`draw_limit`). A written answer always stays, so it counts as
+  one of the 8, as on the Mac.
+- `@id` replaces. Erase by id, by area, clear, and pause (`draw_paused`), which
+  also takes everything away.
+- A drawing appears in 0.45 s, holds for 6 s and fades in 0.8 s.
+- Each one remembers which part of the screen its frame showed, so PR 20 can take
+  it away when the window moves. Following a moving window is not in Phase 1.
+
+A refusal changes nothing on the board. The time comes from the caller, so the
+tests do not wait. Ported: the board cases of `DrawTests.swift`, and from
+`DrawClientTests.swift` the ones about limits and pausing. The ones about clicks,
+following and events are not ported: nothing here is clicked or followed, and the
+events are PR 20.
