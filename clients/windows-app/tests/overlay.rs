@@ -344,8 +344,8 @@ fn every_shape() {
     }
     let runtime = Runtime::new().unwrap();
     let mut screen = runtime.backends(Some(this()), false).unwrap();
-    // A light app under it.
-    let _app = light_app([0, 0, 1500, 650]);
+    // A light app under it. All of it fits GitHub's screen, 1024 x 768.
+    let _app = light_app([0, 0, 1020, 740]);
     let mut overlay = ScreenOverlay::start(|why| println!("{why}")).unwrap();
     let lines = [
         "box 100 100 180 60 \"Click here\" keep",
@@ -354,12 +354,12 @@ fn every_shape() {
         "ellipse 100 220 220 80 keep color=#C2410C",
         "line 420 220 640 300 keep",
         "arrow 760 240 1000 330 \"Drag it over there\" keep",
-        "arrow 1100 330 1300 240 straight width=8 keep color=#1D4ED8",
+        "arrow 640 690 840 600 straight width=8 keep color=#1D4ED8",
         "stroke 100 380 180 440 260 370 340 430 keep",
         "step 1 460 400 \"First this\" keep",
         "step 2 460 440 \"Then that\" keep color=#FFE600",
         "label 800 400 \"A tag\" keep",
-        "card 1000 420 \"Your invoice is in this list. Open it and choose Send, then check the name at the top.\" keep",
+        "card 100 600 \"Your invoice is in this list. Open it and choose Send, then check the name at the top.\" keep",
         "text 100 520 \"Only words, on the app itself\" keep",
         "pen 420 520 60 40 60 -50 60 40 keep color=#C2410C",
         "marker 700 540 220 0 keep color=#FFE600",
@@ -369,7 +369,7 @@ fn every_shape() {
         overlay.show(&item(n as u64, line, &overlay));
     }
     overlay.point(Pointed {
-        at: (1400.0, 420.0),
+        at: (960.0, 480.0),
         scale: 1.0,
         start: Instant::now(),
     });
@@ -390,7 +390,7 @@ fn every_shape() {
     let seen = picture(&shot, display);
     assert!(seen.near((100.0, 130.0), 3, [4, 120, 87]), "the box, in emerald");
     assert!(
-        seen.near((1300.0, 240.0), 8, [29, 78, 216]),
+        seen.near((840.0, 600.0), 8, [29, 78, 216]),
         "the head of the blue arrow"
     );
 }

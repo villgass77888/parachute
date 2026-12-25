@@ -1174,9 +1174,10 @@ Branch `windows/p1-28-msi-app`, on top of PR 26. The installer now ships the app
 brain tests' port race, fixed with PR 24). GitHub's Windows
 computer has a 1024 x 768 screen, and
 `the_settings_and_a_key_being_typed_are_in_no_frame` measured a place that ends below it.
-The settings window itself fits. The place is smaller now. The job stops at the first
-failure, so the `brain` and `session` tests had not run there since then. They run again,
-and the `overlay` and `drive` tests are new in the job.
+The settings window itself fits. The place is smaller now, and so is the drawing in
+`every_shape`. The job stopped at the first failure, so the `brain` and `session` tests
+had not run there since then. It now runs every test and names all that failed, and the
+`overlay` and `drive` tests are new in it.
 
 **The signer question (finding 1) is about this PC only.** GitHub's `msi` job builds,
 installs, checks and removes the MSI on every pull request, with every signature as pinned.
