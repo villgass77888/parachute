@@ -22,11 +22,12 @@ use super::controls::{Told, told};
 use super::sheet::{Form, STYLE, Sheet};
 use super::tray::Icon;
 use super::window::{self, Monitor, Spec};
-use crate::ask_box::{self, HEADER, View};
+use crate::ask_box::{self, CHIP, HEADER, MEANING, View};
 pub use crate::ask_box::{ANSWER, CLOSE, COPY, FIELD, MODE_FIRST, PICK, RETRY, SEND, SETTINGS, STATE, STOP, TALK, WHO};
 use crate::filter;
 use crate::shell::{Command, Event, MODES};
 use crate::theme::scale;
+use crate::wave::{self, Kind};
 
 pub const WINDOW_CLASS: PCWSTR = w!("ParachuteWindow");
 
@@ -34,6 +35,9 @@ const FORM: Form = Form {
     radius: 28,
     header: HEADER,
     half: false,
+    at_once: &[STOP, CLOSE],
+    // Who receives what has to be seen before anything is sent.
+    with: &[(SEND, &[WHO, MEANING]), (FIELD, &[SEND, WHO, MEANING])],
 };
 /// From the edges of the screen, at 96 DPI.
 const GAP: i32 = 12;
@@ -54,8 +58,8 @@ struct Open {
     sheet: Sheet,
     icons: RefCell<Option<[Icon; 2]>>,
     host: Host,
-    /// The answer it shows.
-    answer: RefCell<String>,
+    /// What it shows.
+    last: RefCell<Option<View>>,
     /// The user put it somewhere else.
     moved: Cell<bool>,
     /// The window to give the front back to.
@@ -92,7 +96,7 @@ pub fn create(host: Host) -> Result<(), String> {
         icons: RefCell::new(window_icons(window.hwnd)),
         sheet: Sheet::new(window, dpi, FORM)?,
         host,
-        answer: RefCell::default(),
+        last: RefCell::default(),
         moved: Cell::new(false),
         before: Cell::new(None),
         copied: RefCell::new(None),
@@ -108,7 +112,12 @@ pub fn close() {
 
 /// Tab, Enter and Esc in the box. True when `msg` is done with.
 pub fn takes(msg: &MSG) -> bool {
-    current().is_some_and(|open| open.sheet.controls.takes(msg))
+    current().is_some_and(|open| open.sheet.takes(msg))
+}
+
+/// For the tests.
+pub fn waving() -> bool {
+    current().is_some_and(|open| open.sheet.waving())
 }
 
 /// Where the window is that the user was in: left, top, right, bottom.
@@ -271,15 +280,25 @@ impl Open {
             high as i32
         });
         let page = ask_box::page(&view, copied, &self.sheet.sizes(), work);
+        let last = self.last.replace(Some(view.clone()));
         if !again && self.sheet.shows(&page, view.busy) {
             return;
         }
         let controls = &self.sheet.controls;
         let focused = controls.focused();
-        self.sheet.set(page, view.busy);
-        if *self.answer.borrow() != view.answer {
+        let kind = last.as_ref().and_then(|last| wave::ask_box(last, &view));
+        // From the button that was pressed, or from the word that says how it
+        // is now.
+        let from = match kind {
+            Some(Kind::Send) => self.sheet.middle_of(SEND).or_else(|| page.middle_of(FIELD)),
+            _ => page.middle_of(CHIP),
+        };
+        match kind.zip(from) {
+            Some((kind, from)) => self.sheet.set_waving(page, view.busy, kind, from),
+            None => self.sheet.set(page, view.busy),
+        }
+        if last.is_none_or(|last| last.answer != view.answer) {
             controls.to_the_end(ANSWER);
-            self.answer.replace(view.answer);
         }
         // What had the keyboard may be gone.
         if self.in_front() && controls.focused() != focused {
@@ -292,10 +311,14 @@ impl Open {
     fn pressed(&self, id: i32, by_agent: bool) {
         let tell = &self.host.tell;
         match id {
-            SEND => tell(Event::Ask {
-                text: self.sheet.controls.typed(FIELD),
-                by_agent,
-            }),
+            SEND => {
+                // The app empties the field before it says that it works.
+                self.sheet.keep();
+                tell(Event::Ask {
+                    text: self.sheet.controls.typed(FIELD),
+                    by_agent,
+                });
+            }
             STOP => tell(Event::StopPressed),
             // The rest is for the user alone.
             _ if by_agent => self.refresh(true),

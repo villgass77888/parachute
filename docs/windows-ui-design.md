@@ -83,6 +83,8 @@ what the briefs in section 12 assume.
 | U10 | "You asked: ..." in the working state | **Yes.** | The ask box clears the field when a request is sent (`src/win/ask_box.rs:205-209`) and the view has no request text (`src/ask_box.rs:13-26`). The shell keeps the text while the task runs (`src/shell.rs:175-178`), so showing it needs one new field in the view. It is shown only in Parachute's own window, which is in no capture. |
 | U11 | A screen reader may read the question before a risky step | **Yes: the window's name becomes the title plus the summary.** | Today only "Parachute asks" is exposed (`src/win/pill.rs:82`); the text is painted. Reading it changes no rule: a yes still needs a real click. |
 | U12 | Voice and memory surfaces | **Design here, behaviour in `docs/windows-voice-memory-plan.md`.** | Where the two files differ on behaviour or on fixed words, that file is right. |
+| U13 | The wave (7.1), and a switch for it | **Yes. Settings, General gets the switch "Wave of light when something changes", on by default.** | It is the first motion that hides text for a moment (at most 1.06 s at one place). Windows' own "animation effects" switch turns it off too. Without the switch a user who dislikes it has to turn off all animations in Windows. |
+| U14 | Buttons wait until they are sharp | **Yes.** | During the wave the picture is behind the controls. Without the wait a press could land on a button that is not drawn yet. With it, Send, Copy and Retry do not answer for 0.8 to 1.06 s after a change. Stop never waits. |
 
 ---
 
@@ -205,6 +207,9 @@ on each side (so 100 % width = card width + 144):
 All of it is blurred with sigma 32 and shown at `halo_alpha`. Nothing of it
 is painted inside the card's own shape. The question window uses half the
 `halo_alpha`.
+
+The colours of the wave (7.1) are the group `wave` under `glass`; its warm fringe
+is `ember`.
 
 ### 4.3 Radii, lines, spacing
 
@@ -620,15 +625,16 @@ change; **linear** for things that show time or level.
 
 | What | How | Time |
 |---|---|---|
-| A window appears | Opacity 0 to 1. **Nothing moves or grows**, so click areas are in place from the first frame | 120 ms, out |
+| A window appears | Opacity 0 to 1. **Nothing moves or grows**, so click areas are in place from the first frame. It never gets the wave (7.1) | 120 ms, out |
 | A window goes | It is hidden at once | 0 |
-| A consent page changes | The new page's content fades in | 120 ms, out |
+| A consent page changes | The new page's content fades in. Between "How to stop it" and "Can this computer do it?" the wave may run instead (7.1). To and from the page that names who receives data: only the fade | 120 ms, out |
 | Pointer over a part | Its fill changes | 80 ms, out |
 | Pressed | At once; text 1 unit down, as today (`src/win/paint.rs:263`) | 0 |
 | Focus ring | At once | 0 |
 | Switch | Knob slides, track colour fades | 120 ms, out |
 | Segment chosen | The plate slides to it | 160 ms, out |
 | Light turns warm or cool | Cross-fade of the light window and of `leak_live` | 300 ms, out |
+| A request is sent, a task ends, settings are saved, speech was heard | The wave (7.1) | 1.3 to 2.3 s, once |
 | Working line | A 42 %-wide ember glow travels along the top edge, left to right, again and again | 1600 ms each, linear |
 | Live dot | Its ring grows from 2 to 5 units and back | 1200 ms each, out both ways |
 | Level bars, orb glow | Follow the microphone level | 30 times a second |
@@ -637,7 +643,9 @@ change; **linear** for things that show time or level.
 The clocks that guard a yes are not touched by motion. The 0.7 s of "I
 agree" starts when the page is laid out and the question's 0.5 s when its
 window is shown (`src/win/pill.rs:177-181`); both fades are shorter and
-change no position.
+change no position. The wave runs on no page and in no window that has such a
+clock. It adds a short wait of its own for buttons (7.1, "Presses"); it never
+shortens one.
 
 **When Windows says "no animations"** (`SPI_GETCLIENTAREAANIMATION` is
 false, read as the overlay does, `src/win/overlay.rs:397-416`): no fades and
@@ -645,10 +653,145 @@ no slides; the working line is a still ember line across the whole top
 edge; the live dot is still; the level is one bar that still shows the
 level (it is information); the countdown bar still moves (it is
 information). **On battery saver**: the same, but fades stay; the level is
-drawn 15 times a second.
+drawn 15 times a second. In both cases there is no wave: the page changes at
+once.
 
 Nothing in the app loops while no window is visible, and a visible window
-that shows nothing live paints only when something changes.
+that shows nothing live paints only when something changes. A wave is no loop:
+it runs once.
+
+### 7.1 The wave
+
+When something the user started comes true, light crosses the card once,
+from the place where it happened, and the new page comes out of it. It is
+the only large motion in the app. It is paint only: the page, its controls
+and their click areas change at once, as today, and the shell never waits.
+
+**What is seen** (times for the ask box, from the press):
+
+| Part | From, to | What happens |
+|---|---|---|
+| A. Pull | 0 to 0.30 s | The old page leans to the source by up to 5 units, with a ripple of 1.4 units. Red and blue part by up to 2.2 units. A soft glow of 70 units grows at the source. The first sparks leave it |
+| B. Front | 0.30 to 0.84 s | A ring of light leaves the source and crosses the card, fast at first, then slower. Outside a thin warm fringe, then a white crest, then mint, emerald, sky blue and a little violet. The page under the front is pushed outward by up to 16 units, split by 7 and blurred |
+| C. Focus | from the crest, 0.08 + 0.42 s at each place | Behind the crest the new page is there: blurred by 14 units, half as bright, 10 units nearer the source. It gets sharp and bright, first near the source |
+| D. Edge | 0.6 to 2.3 s | Light stays on the inside of the card's edge as five or so coloured blobs. They drift along the edge, get smaller and are gone at the end |
+
+At the end the picture is exactly the new page, pixel for pixel.
+
+**The curves.** `t` is the time since the start in seconds. `d` is the
+distance of a place from the source in units, plus an unevenness of at most
+14 units so that the ring is not a perfect circle. Lengths are units at
+96 DPI and are multiplied by the scale.
+
+| Name | Formula | Notes |
+|---|---|---|
+| `far` | distance from the source to the card's farthest corner | ask box: about 560 |
+| `band` | `clamp(0.16 * far, 28, 56)` | width of the band |
+| `span` | `far + 2 * band` | how far the front goes |
+| `TA` | 0.30 (send), 0.22 (done), 0.12 (stopped), 0.10 (saved) | length of the pull |
+| `TB` | `clamp(0.26 + far / 2000, 0.36, 0.60)` | ask box 0.54; listening mark 0.43 |
+| `TF` | 0.42 (0.30 for stopped and saved) | focus |
+| `end` | `TA + TB + tail`; tail 1.45 (0.60 stopped, 1.30 saved) | the picture is the new page from here |
+| pull | `smoothstep(0, 1, t / TA)` | 0 to 1, then stays |
+| front radius | `R(t) = span * (1 - (1 - u)^3)`, `u = clamp((t - TA) / TB, 0, 1)` | ease out, cubic |
+| the crest is at a place at | `passed(d) = TA + TB * (1 - (1 - d / span)^(1/3))` | the inverse of `R` |
+| place in the band | `x = (d - R) / band` | above 0: ahead of the crest |
+| crest | `exp(-(x / 0.15)^2)`, strength 0.60 | white |
+| warm fringe | `(1 - x / 1.4)^2` for `0 < x < 1.4`, strength 0.60 | outside |
+| cool tail | `exp(x / 1.1)` for `x < 0`, strength 0.85 | inside; colour by depth: mint at 0.1, emerald at 0.4, sky at 0.85, violet from 1.45 band widths |
+| old to new | `1 - smoothstep(-0.45, 0.15, x)`, and 0 before `TA` | hidden under the crest |
+| push | `16 * exp(-((x - 0.35) / 0.6)^2)` units, away from the source | the old page, at the front |
+| blur of the old page | `1.6 * pull * near + 11 * exp(-(max(x, 0) / 0.8)^2)` | `near = exp(-d / 280)` |
+| focus | `f = 1 - smoothstep(0.08, 0.08 + TF, t - passed(d))` | 1 at the crest, 0 when sharp |
+| the new page | blur `14 f`, moved `10 f^2` to the source, split `5 f`, brightness `1 - 0.5 f` (light look: 35 % towards white instead) | |
+| edge light | `(0.95 * exp(-s / a) + 0.32 * exp(-s / b)) * blob * rise * fall` | `s`: units inside the edge; `a` 9 to 5 and `b` 30 to 14 as it shrinks; `rise = smoothstep(-0.02, 0.15, t - passed(d))`; `fall = 1 - smoothstep(TA + TB + 0.30, end, t)` |
+| blobs | two slow sines around the card (2 and 3 lobes, 0.9 and 1.4 rad/s); their floor rises to 55 % so they shrink | colour goes once round the palette, drifting 0.10 turns a second |
+| sparks | 28 points, radius 0.7 to 1.5 units, born between 0 and `TA + TB + 0.4`, each lives 0.5 to 0.9 s, travels 66 to 256 units from the source and 14 up, twinkles | none for "stopped", 8 for "saved" |
+
+Blur is not computed for each frame. Each page is painted once, sharp, and
+blurred twice (3 and 12 units); the wave mixes the three.
+
+**Colour.** The clip's prism, with Parachute's own colours leading:
+
+| Role | Dark | Light |
+|---|---|---|
+| Crest | `#F3F7F5` | `#FFFFFF` |
+| Mint | `#7EEBC0` | `#34D399` |
+| Emerald | `#34D399` | `#059669` |
+| Sky | `#38BDF8` | `#0EA5E9` |
+| Violet (little) | `#A78BFA` | `#7C3AED` |
+| Warm fringe, "send" | `ember` `#E8693C` | `#D85A30` |
+| Warm fringe, "done" and "saved" | `#D1FAE5` | `#6EE7B7` |
+| "Stopped": crest at half strength, the rest `#C4CFC9` with `stopped` `#FAC3C3` deep inside | | `#7A8C84`, `#C24141` |
+
+On the dark card light is added as on a screen (`1 - (1 - page) * (1 -
+light)`). On the light card it tints the page (55 % at most) and the crest
+whitens it. Ember is in the wave only when something goes live (Send); it is
+on no button. No frame is all white: the crest is 60 % and about 17 units
+wide.
+
+**Where it runs.**
+
+| Moment | Kind | Source | Runs when |
+|---|---|---|---|
+| Send, and the box stays (Dry-run, Guide) | send: full, warm fringe in ember | the Send button; with Enter the same place | the ask box is visible and stays |
+| A task ends well | done: full, no ember | the state chip | the ask box is visible at that moment |
+| A task was stopped, was refused or failed | stopped: half strength, grey with a little rose, no pull, no sparks, an even rim, 1.3 s | the state chip | same |
+| Settings saved | saved: light only. Nothing moves, splits or blurs; 60 % strength, 8 sparks | the Save button | the page stays the same page |
+| The listening mark hears the end of speech | done, from left to right | the dot | after UI 10 |
+| First run: "How to stop it" to "Can this computer do it?" and back | done | the pressed button | both pages have no guard |
+
+**Where it never runs.**
+
+- The question before a risky step. It is readable and its buttons are in
+  place from the first moment, it hides at once, and nothing but its fade
+  and its countdown bar ever moves. When it appears, a wave that runs in any
+  other window ends at once.
+- The page that names who receives data ("I agree"), and Drive's own
+  consent page: no wave to them, on them or from them.
+- A window that appears or goes, and in its first 0.15 s. A window that hides
+  ends its wave.
+- While a field holds an unfinished input-method composition.
+- With "no animations" in Windows, battery saver, remote desktop, software
+  drawing (WARP), high contrast, a graphics device below feature level
+  10_0, or the setting "Wave of light" off (U13). Then the page changes at
+  once, as before this section.
+
+**Presses.** The controls are the new page's from the first moment, but the
+picture is not. So (`Sheet::takes`):
+
+- A place is *settled* when the crest has passed it and its focus is over:
+  `t >= passed(d + 14) + 0.08 + TF`. In the ask box after Send that is 0.8 s near
+  the source and 1.06 s in the farthest corner.
+- A press on a button, by pointer or by Enter or Space, counts only when
+  the whole button is settled. Before that it is dropped; nothing else
+  happens and the wave goes on. Send also needs the who-receives strip and
+  the mode line settled, so that rule 7 of section 11 holds as written.
+- **Stop always counts at once**, and so do Esc Esc, Esc, Close, Tab and
+  every key typed into a field.
+- No wait that exists is shortened. This one is new and is never longer
+  than `end`.
+
+**Fields.** A real edit control lies above the picture, so the wave cannot
+bend it. At the start every field of the window becomes all but invisible
+(alpha 1 of 255: with 0 a click would go through it) and the page pictures
+show a painted stand-in of its text, line by line where Windows has them. A field comes back (100 ms fade) when its place is settled.
+It comes back at once when a key is typed into it or it is clicked. A
+password field's stand-in is the empty well: Parachute never paints a key
+or its dots.
+
+**When the page changes again** while it runs, the picture of the new page is
+painted again and the wave goes on, also when the card gets another size.
+
+**Cost.** One wave uses six pictures of the card for at most 2.3 s (about
+13 MB at 150 %), draws up to 60 times a second on a timer, so that every other
+message of the thread gets its turn, and frees everything at its end. Nothing
+is drawn after the end until something changes.
+
+The curves are in `src/wave.rs`, the pass in `src/win/wave.rs`, the shader in
+`shaders/wave.hlsl`. The built `.cso` files beside it are written by a test
+(`FREEFALL_WRITE_SHADER=1`, `tests/wave_shader.rs`); another test fails when
+the text changed and they did not.
 
 ---
 
@@ -992,6 +1135,10 @@ list, next to rule 1 of the plan's section 3.
     Windows call. No pin is loosened.
 11. The pure halves (`src/*.rs`) keep building and passing on macOS and
     Linux; everything that calls Windows stays under `src/win/`.
+12. The wave is paint only. No press that counts, no capture, no step of the
+    agent and no message to the shell waits for it, and it moves no control.
+13. No wave in the question window, and none to, on or from a page with a
+    guard clock.
 
 ---
 
@@ -1018,6 +1165,7 @@ turns out wrong: stop and say so.
 | UI 10 | Voice surfaces | 6, and the voice plan's V1 | S |
 | UI 11 | Memory page | 8, and the voice plan's M3 | M |
 | UI 12 | Live blur | 1 (P6), and a new brief | L |
+| UI 13 | The wave (7.1). Built eighth, right after UI 7; its switch comes with UI 9, "saved" with UI 8, the listening mark after UI 10 | 6, 7 | M |
 
 ### UI 1: probes (tests only)
 
@@ -1278,5 +1426,7 @@ Only if P6 passed and the owner still wants it. No brief here (8.6).
   aligned with `docs/windows-voice-memory-plan.md` as it stood on
   25 December 2026 (states, rule V-1, the classes, the page's commands). If
   that plan changes, section 6.4 and 6.5 follow it.
+- **The wave on integrated graphics and at 150 % or 200 %** was not measured.
+  On this PC's graphics card at 100 % it keeps 60 pictures a second.
 - The numbers of the halo (4.2) were tuned by eye in the mock on two
   wallpapers. They may need one more pass on real desktops.

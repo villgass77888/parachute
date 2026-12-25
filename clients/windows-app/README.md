@@ -199,6 +199,7 @@ OS. `src/win/` only calls Windows.
 | `layout.rs` | what is in a window on glass and where: every part with its place, in the order of Tab |
 | `win/parts.rs`, `win/sheet.rs` | paint the parts; the window on glass that keeps the picture, the light and the real controls together |
 | `glass.rs` | which form of the glass look a computer gets, and its shapes and noise as numbers (`docs/windows-ui-design.md`) |
+| `wave.rs`, `win/wave.rs`, `../shaders/` | the wave of light when a request is sent or a task ends: where it is at each moment, and the shader that paints it |
 | `tooltip.rs`, `ico.rs`, `args.rs` | the tray text, icon files, the command line |
 | `win/pages.rs`, `win/settings_window.rs` | the consent pages, and the settings window |
 | `win/controls.rs` | the fields, lists and buttons in both |

@@ -35,6 +35,7 @@ pub mod supervisor;
 pub mod theme;
 pub mod tooltip;
 pub mod voice;
+pub mod wave;
 
 #[cfg(windows)]
 pub mod win;

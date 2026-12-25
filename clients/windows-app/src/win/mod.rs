@@ -11,13 +11,14 @@ pub mod glass;
 pub mod letters;
 pub mod mark;
 pub mod overlay;
-mod pages;
+pub mod pages;
 mod paint;
 pub mod parts;
 pub mod pill;
 pub mod settings_window;
 pub mod sheet;
 pub mod tray;
+pub mod wave;
 pub mod window;
 
 use std::io::Write;

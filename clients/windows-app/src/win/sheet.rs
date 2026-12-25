@@ -3,26 +3,33 @@
 //! page and what a press does.
 
 use std::cell::{Cell, RefCell};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
+use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap1, ID2D1DeviceContext};
 use windows::Win32::Graphics::Gdi::{RDW_NOCHILDREN, RDW_VALIDATE, RedrawWindow, ScreenToClient};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    VIRTUAL_KEY, VK_DOWN, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, HTCAPTION, HTCLIENT, IsWindowVisible, KillTimer, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetTimer, SetWindowPos, WINDOW_STYLE, WINDOWPOS, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_ERASEBKGND,
-    WM_LBUTTONDOWN, WM_NCHITTEST, WM_PAINT, WM_TIMER, WM_WINDOWPOSCHANGED, WS_CLIPCHILDREN, WS_POPUP, WS_SYSMENU,
+    GetDlgCtrlID, GetWindowRect, HTCAPTION, HTCLIENT, IsWindowVisible, KillTimer, MSG, SWP_NOACTIVATE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetTimer, SetWindowPos, WINDOW_STYLE, WINDOWPOS, WM_CHAR, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
+    WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_NCHITTEST, WM_PAINT, WM_TIMER,
+    WM_WINDOWPOSCHANGED, WS_CLIPCHILDREN, WS_POPUP, WS_SYSMENU,
 };
 
-use super::controls::{Controls, GlassStyle};
+use super::controls::{self, Controls, GlassStyle};
 use super::glass::{self, Card, Devices, Glowing, Halo, Shape, Surface, grain, plain_card};
 use super::letters::Letters;
 use super::paint::high_contrast;
 use super::parts::{Painter, Sizes, State};
+use super::pill;
+use super::wave::Pictures;
 use super::window::Window;
 use crate::glass::{Device, Look};
-use crate::layout::Page;
+use crate::layout::{self, Page, Part};
 use crate::theme::{Skin, SystemColors, Theme, scale};
+use crate::wave::{self, Kind, Wave};
 
 /// Of a window that is a sheet; with `WS_EX_NOREDIRECTIONBITMAP`.
 pub const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_POPUP.0 | WS_SYSMENU.0 | WS_CLIPCHILDREN.0);
@@ -30,6 +37,11 @@ pub const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_POPUP.0 | WS_SYSMENU.0 | WS_CLIP
 /// Of the timer that lets lights move.
 const BEAT: usize = 0xBEA7;
 const BEAT_MS: u32 = 33;
+/// Of the timer that a wave runs on. Not one frame right after the other:
+/// Windows would give nobody else on this thread a paint or a timer.
+const WAVE: usize = 0xBEA8;
+/// The least there is. Each frame then waits for the screen.
+const WAVE_MS: u32 = 10;
 
 /// What it is painted with; made again when Windows' settings change.
 struct Clothes {
@@ -50,6 +62,54 @@ pub struct Form {
     pub header: i32,
     /// Only half the light around it.
     pub half: bool,
+    /// While a wave runs a button counts once it can be seen where it is.
+    /// These count at once.
+    pub at_once: &'static [i32],
+    /// These count once the others can be seen as well.
+    pub with: &'static [(i32, &'static [i32])],
+}
+
+/// A window that appeared so short a time ago gets no wave.
+const NEW: Duration = Duration::from_millis(150);
+/// What [`Sheet::keep`] keeps is what was there, for so long.
+const KEPT: Duration = Duration::from_millis(500);
+/// A field comes back in so many seconds.
+const BACK: f32 = 0.1;
+
+/// What the window shows, all of it.
+struct Shown {
+    page: Page,
+    states: Vec<State>,
+    live: bool,
+    clock: Option<f32>,
+}
+
+/// A wave crosses the window. What it paints is a picture: the page, the
+/// controls and what they do are the new ones already.
+struct Running {
+    wave: Wave,
+    since: Instant,
+    old: Shown,
+    /// None: they have to be made.
+    pictures: Option<Pictures>,
+    /// The new page is not what is in its picture.
+    stale: bool,
+    /// Fields that the user has touched: they are back.
+    back: Vec<i32>,
+}
+
+impl Running {
+    fn time(&self) -> f32 {
+        self.since.elapsed().as_secs_f32()
+    }
+
+    fn solid(&self, part: &Part) -> u8 {
+        let there = (self.time() - self.wave.settles(part.at)) / BACK;
+        if self.back.contains(&part.id) {
+            return 255;
+        }
+        (there.clamp(0.0, 1.0) * 255.0) as u8
+    }
 }
 
 pub struct Sheet {
@@ -68,9 +128,23 @@ pub struct Sheet {
     live: Cell<bool>,
     /// Since when lights move.
     clock: Cell<Option<Instant>>,
+    wave: RefCell<Option<Running>>,
+    /// What it showed, a moment ago.
+    kept: RefCell<Option<(Instant, Shown)>>,
+    appeared: Cell<Option<Instant>>,
     form: Form,
     /// Last, so that it goes last.
     pub window: Window,
+}
+
+/// The message presses a button, or in a field the one Enter stands for.
+fn presses(msg: &MSG, typed: bool) -> bool {
+    let key = |keys: &[VIRTUAL_KEY]| keys.iter().any(|k| msg.wParam.0 == usize::from(k.0));
+    match msg.message {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => !typed,
+        WM_KEYDOWN => key(&[VK_RETURN]) || !typed && key(&[VK_SPACE, VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN]),
+        _ => false,
+    }
 }
 
 fn clothes(devices: &Devices) -> Result<Clothes, String> {
@@ -106,6 +180,9 @@ impl Sheet {
             dpi: Cell::new(dpi),
             live: Cell::new(false),
             clock: Cell::new(None),
+            wave: RefCell::new(None),
+            kept: RefCell::new(None),
+            appeared: Cell::new(None),
             form,
             window,
         };
@@ -124,6 +201,7 @@ impl Sheet {
 
     /// Windows' settings, the look or the scale are not what they were.
     pub fn restyle(&self, dpi: u32) -> Result<(), String> {
+        self.end_wave();
         self.dpi.set(dpi);
         let new = clothes(&self.devices.borrow())?;
         self.controls.style(GlassStyle::new(dpi, &new.skin.glass));
@@ -159,9 +237,128 @@ impl Sheet {
     pub fn set(&self, page: Page, live: bool) {
         self.live.set(live);
         self.controls.show(&page);
+        if let Some(running) = self.wave.borrow_mut().as_mut() {
+            running.stale = true;
+            if self.page.borrow().size != page.size {
+                running.wave = running.wave.resized(page.size);
+                running.pictures = None;
+            }
+        }
         self.page.replace(page);
+        self.fade();
         self.follow();
         self.repaint();
+    }
+
+    fn shown(&self) -> Shown {
+        let page = self.page.borrow().clone();
+        Shown {
+            states: self.controls.stand_ins(&page),
+            page,
+            live: self.live.get(),
+            clock: self.clock.get().map(|since| since.elapsed().as_secs_f32()),
+        }
+    }
+
+    /// What is there now is what the next wave starts from, if one comes soon.
+    /// For a change that takes several steps.
+    pub fn keep(&self) {
+        if self.may_wave() {
+            self.kept.replace(Some((Instant::now(), self.shown())));
+        }
+    }
+
+    fn may_wave(&self) -> bool {
+        let clothes = self.clothes.borrow();
+        wave::allowed(clothes.look, clothes.lively, glass::wave_wanted())
+            // SAFETY: our own window.
+            && unsafe { IsWindowVisible(self.window.hwnd) }.as_bool()
+            && self.appeared.get().is_none_or(|at| at.elapsed() >= NEW)
+            && !controls::composing()
+            && pill::asked().is_none()
+            && self.devices.borrow().wave().is_some()
+    }
+
+    /// [`Sheet::set`], and light crosses the window from `from`, where it
+    /// happened. All that is new is there at once, as without it.
+    pub fn set_waving(&self, page: Page, live: bool, kind: Kind, from: (i32, i32)) {
+        let kept = self.kept.take().filter(|(at, _)| at.elapsed() < KEPT);
+        if !self.may_wave() {
+            return self.set(page, live);
+        }
+        // One that has only begun still shows what was there before it.
+        let begun = self.wave.take().filter(|r| r.wave.pulls(r.time())).map(|r| r.old);
+        let old = begun.or(kept.map(|(_, old)| old)).unwrap_or_else(|| self.shown());
+        self.wave.replace(Some(Running {
+            wave: Wave::new(kind, page.size, self.form.radius, from),
+            since: Instant::now(),
+            old,
+            pictures: None,
+            stale: true,
+            back: Vec::new(),
+        }));
+        // SAFETY: our own window and timer.
+        unsafe { SetTimer(Some(self.window.hwnd), WAVE, WAVE_MS, None) };
+        self.set(page, live);
+    }
+
+    /// The fields are as solid as the wave says; all of them without one.
+    fn fade(&self) {
+        let (wave, page) = (self.wave.borrow(), self.page.borrow());
+        self.controls.fade(|id| {
+            let part = page.parts.iter().find(|p| p.id == id);
+            wave.as_ref().zip(part).map_or(255, |(r, part)| r.solid(part))
+        });
+    }
+
+    pub fn waving(&self) -> bool {
+        self.wave.borrow().is_some()
+    }
+
+    pub fn end_wave(&self) {
+        if self.wave.take().is_some() {
+            // SAFETY: our own window and timer.
+            let _ = unsafe { KillTimer(Some(self.window.hwnd), WAVE) };
+            self.fade();
+            // They start where the picture had them.
+            self.clock.set(self.clock.get().map(|_| Instant::now()));
+            self.repaint();
+        }
+    }
+
+    /// Tab, Enter and Esc. True when `msg` is done with.
+    pub fn takes(&self, msg: &MSG) -> bool {
+        if let Some(running) = self.wave.borrow_mut().as_mut() {
+            // SAFETY: any handle may be asked.
+            let id = unsafe { GetDlgCtrlID(msg.hwnd) };
+            let page = self.page.borrow();
+            if let Some(part) = page.parts.iter().find(|p| p.kind.is_used() && p.id == id) {
+                let typed = matches!(part.kind, layout::Kind::Field(_) | layout::Kind::Area(_));
+                if self.too_early(running, &page, id, presses(msg, typed)) {
+                    return true;
+                }
+                if matches!(msg.message, WM_KEYDOWN | WM_CHAR | WM_LBUTTONDOWN) {
+                    running.stale = true;
+                    if typed && !running.back.contains(&id) {
+                        running.back.push(id);
+                    }
+                }
+            }
+        }
+        self.fade();
+        self.controls.takes(msg)
+    }
+
+    /// The user cannot see yet what they press.
+    fn too_early(&self, running: &Running, page: &Page, id: i32, presses: bool) -> bool {
+        let now = running.time();
+        let there = |id: i32| {
+            let part = page.parts.iter().find(|p| p.id == id);
+            part.is_none_or(|p| now >= running.wave.settles(p.at))
+        };
+        let others = self.form.with.iter().filter(|(of, _)| *of == id);
+        let all = || there(id) && others.flat_map(|(_, ids)| *ids).all(|id| there(*id));
+        presses && !self.form.at_once.contains(&id) && !all()
     }
 
     /// What is in a window that has no controls at all: the parts are only
@@ -185,9 +382,19 @@ impl Sheet {
         })
     }
 
+    /// The middle of a part, at 96 DPI.
+    pub fn middle_of(&self, id: i32) -> Option<(i32, i32)> {
+        self.page.borrow().middle_of(id)
+    }
+
     /// It came on screen: let it appear softly. Nothing moves, so everything
     /// is in its place from the first moment.
     pub fn appear(&self) {
+        self.appeared.set(Some(Instant::now()));
+        if self.clothes.borrow().lively && glass::wave_wanted() {
+            // Made now, so that the first wave does not stumble.
+            let _ = self.devices.borrow().wave();
+        }
         if glass::moves() {
             if let Some(surface) = self.surface.borrow().as_ref() {
                 surface.appear();
@@ -243,7 +450,11 @@ impl Sheet {
     /// The light goes where the window is, and only while that is there.
     fn follow(&self) {
         // SAFETY: our own window.
-        self.keep_time(unsafe { IsWindowVisible(self.window.hwnd) }.as_bool());
+        let there = unsafe { IsWindowVisible(self.window.hwnd) }.as_bool();
+        self.keep_time(there);
+        if !there {
+            self.end_wave();
+        }
         let Ok(mut halo) = self.halo.try_borrow_mut() else {
             return;
         };
@@ -268,6 +479,83 @@ impl Sheet {
         halo.show(there);
     }
 
+    /// The card itself, `w` wide and `h` high.
+    fn card(&self, dc: &ID2D1DeviceContext, (w, h): (f32, f32), radius: f32, live: bool) -> windows::core::Result<()> {
+        let mut noise = self.noise.borrow_mut();
+        let noise = match noise.as_ref() {
+            Some(noise) => noise,
+            None => noise.insert(grain(dc)?),
+        };
+        let card = Card {
+            shape: Shape([0.0, 0.0, w, h], radius),
+            theme: self.clothes.borrow().theme,
+            live,
+            alone: self.halo.borrow().is_none(),
+        };
+        card.paint(dc, noise)
+    }
+
+    /// One frame of the wave. False when there is none, or no more.
+    fn draw_wave(&self, surface: &Surface) -> windows::core::Result<bool> {
+        let mut running = self.wave.borrow_mut();
+        let Some(running) = running.as_mut() else {
+            return Ok(false);
+        };
+        let (devices, dpi) = (self.devices.borrow(), self.dpi.get());
+        // The question before a risky step has the user's eyes for itself.
+        let over = running.time() >= running.wave.end || pill::asked().is_some();
+        let Some(pass) = devices.wave().filter(|_| !over) else {
+            return Ok(false);
+        };
+        let clothes = self.clothes.borrow();
+        let page = self.page.borrow();
+        let size = (page.size.0 as f32, page.size.1 as f32);
+        let radius = self.form.radius as f32;
+        let paint = |dc: &ID2D1DeviceContext, shown: &Shown| {
+            // The corners too: the shader cuts them.
+            self.card(dc, size, 0.0, shown.live)?;
+            self.card(dc, size, radius, shown.live)?;
+            let painter = Painter {
+                dc,
+                letters: &self.letters,
+                skin: &clothes.skin,
+                card: Shape([0.0, 0.0, size.0, size.1], radius),
+                clock: shown.clock,
+            };
+            painter.paint(&shown.page.parts, &shown.states)
+        };
+        let dc = surface.dc();
+        let pictures = match running.pictures.take() {
+            Some(there) => there,
+            None => {
+                let new = pass.pictures(dc, surface.pixels(), dpi)?;
+                new.paint(dc, 0, |dc| paint(dc, &running.old))?;
+                running.stale = true;
+                new
+            }
+        };
+        if std::mem::take(&mut running.stale) {
+            let new = Shown {
+                page: page.clone(),
+                states: self.controls.stand_ins(&page),
+                live: self.live.get(),
+                clock: self.clock.get().map(|_| 0.0),
+            };
+            pictures.paint(dc, 1, |dc| paint(dc, &new))?;
+        }
+        let part = dpi as f32 / 96.0;
+        let block = running.wave.block(
+            running.time(),
+            pictures.size,
+            part,
+            clothes.theme,
+            &clothes.skin.glass.prism,
+        );
+        surface.wave_frame(|onto| pass.draw(onto, &pictures, &block))?;
+        running.pictures = Some(pictures);
+        Ok(true)
+    }
+
     fn draw(&self) -> windows::core::Result<()> {
         let (size, dpi) = (self.size(), self.dpi.get());
         let mut surface = self.surface.borrow_mut();
@@ -278,6 +566,16 @@ impl Sheet {
             }
             None => surface.insert(Surface::new(&self.devices.borrow(), self.window.hwnd, size, dpi)?),
         };
+        match self.draw_wave(surface) {
+            Ok(true) => {
+                self.fade();
+                return Ok(());
+            }
+            Ok(false) => {}
+            // The page is there without it as well.
+            Err(e) => eprintln!("wave: {e}"),
+        }
+        self.end_wave();
         let (page, clothes) = (self.page.borrow(), self.clothes.borrow());
         let painted = self.states.borrow().clone();
         let states = painted.unwrap_or_else(|| self.controls.states(&page));
@@ -285,20 +583,7 @@ impl Sheet {
             let (w, h) = (page.size.0 as f32, page.size.1 as f32);
             match &clothes.system {
                 Some(colors) => plain_card(dc, [0.0, 0.0, w, h], colors)?,
-                None => {
-                    let mut noise = self.noise.borrow_mut();
-                    let noise = match noise.as_ref() {
-                        Some(noise) => noise,
-                        None => noise.insert(grain(dc)?),
-                    };
-                    let card = Card {
-                        shape: Shape([0.0, 0.0, w, h], self.form.radius as f32),
-                        theme: clothes.theme,
-                        live: self.live.get(),
-                        alone: self.halo.borrow().is_none(),
-                    };
-                    card.paint(dc, noise)?;
-                }
+                None => self.card(dc, (w, h), self.form.radius as f32, self.live.get())?,
             }
             let painter = Painter {
                 dc,
@@ -343,7 +628,7 @@ impl Sheet {
                 self.paint();
             }
             WM_ERASEBKGND => return Some(LRESULT(1)),
-            WM_TIMER if wparam.0 == BEAT => self.repaint(),
+            WM_TIMER if matches!(wparam.0, BEAT | WAVE) => self.repaint(),
             WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => return Some(self.controls.glass_colors(wparam)),
             // `paint` paints the buttons.
             WM_DRAWITEM => {}

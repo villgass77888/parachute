@@ -183,6 +183,8 @@ fn every_part_is_a_real_control_that_the_keyboard_and_the_pointer_use() {
         radius: 28,
         header: 56,
         half: false,
+        at_once: &[],
+        with: &[],
     };
     let new = Rc::new(Sheet::new(window, 96, form).unwrap());
     SHEET.set(Some(new.clone()));
@@ -260,7 +262,7 @@ fn every_part_is_a_real_control_that_the_keyboard_and_the_pointer_use() {
     let state = |id: i32| {
         let page = page(&sheet, false);
         let n = page.parts.iter().position(|p| p.id == id).unwrap();
-        c.states(&page)[n]
+        c.states(&page)[n].clone()
     };
     let (from, _) = state(LINES).seen.expect("more lines than fit");
     let mut r = RECT::default();

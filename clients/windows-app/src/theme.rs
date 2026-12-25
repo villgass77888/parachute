@@ -243,9 +243,27 @@ pub struct Glass {
     pub rim: [Paint; 2],
     /// How much of the light around the card is shown.
     pub halo_percent: u16,
+    pub prism: Prism,
     pub radius: Radii,
     pub space: [i32; 8],
     pub types: Types,
+}
+
+/// The colours of the wave (`crate::wave`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prism {
+    pub crest: Rgb,
+    pub mint: Rgb,
+    pub emerald: Rgb,
+    pub sky: Rgb,
+    pub violet: Rgb,
+    /// Ahead of the crest when a request goes out: ember.
+    pub warm: Rgb,
+    /// There at any other time.
+    pub calm: Rgb,
+    /// When something was stopped, instead of the others.
+    pub grey: Rgb,
+    pub stopped: Rgb,
 }
 
 impl Glass {
@@ -260,6 +278,7 @@ impl Glass {
         let parse = |v: &Value, name: &str| v.as_str().and_then(Paint::parse).ok_or(missing(name));
         let paint = |name: &str| parse(&of[name], name);
         let color = |name: &str| paint(name).and_then(|p| (p.alpha == 1000).then_some(p.rgb).ok_or(missing(name)));
+        let light = |name: &str| of["wave"][name].as_str().and_then(Rgb::parse).ok_or(missing(name));
         let radius = |name: &str| {
             let n = all["radius"][name].as_i64().filter(|n| (1..=100).contains(n));
             n.map(|n| n as i32).ok_or(missing(name))
@@ -314,6 +333,17 @@ impl Glass {
                 .as_u64()
                 .filter(|n| *n <= 100)
                 .ok_or(missing("halo_percent"))? as u16,
+            prism: Prism {
+                crest: light("crest")?,
+                mint: light("mint")?,
+                emerald: light("emerald")?,
+                sky: light("sky")?,
+                violet: light("violet")?,
+                warm: color("ember")?,
+                calm: light("calm")?,
+                grey: light("grey")?,
+                stopped: light("stopped")?,
+            },
             radius: Radii {
                 card: radius("card")?,
                 question: radius("question")?,
@@ -464,6 +494,18 @@ impl Skin {
                 shadow_near: none,
                 rim: [none, none],
                 halo_percent: 0,
+                // No wave runs then.
+                prism: Prism {
+                    crest: s.window_text,
+                    mint: s.window_text,
+                    emerald: s.window_text,
+                    sky: s.window_text,
+                    violet: s.window_text,
+                    warm: s.window_text,
+                    calm: s.window_text,
+                    grey: s.window_text,
+                    stopped: s.window_text,
+                },
                 ..glass
             },
         }
