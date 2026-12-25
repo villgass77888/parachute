@@ -15,16 +15,19 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use freefall_client_core::backend::Frame;
+use freefall_client_core::privacy::{CaptureScope, plan_capture};
 use freefall_client_core::protocol::Mode;
 use freefall_windows::brain::{Launch, listening};
 use freefall_windows::keys::EXTRA_INFO;
 use freefall_windows::secret::Secret;
-use freefall_windows::win::{find_target, input};
+use freefall_windows::win::{capture, find_target, input};
 use freefall_windows_app::brain_log::Log;
 use freefall_windows_app::consent::Consent;
 use freefall_windows_app::pill::How;
+use freefall_windows_app::screens::{self, Shared};
 use freefall_windows_app::session::{Job, Msg, Plan, Report, Scope, Sessions, Told, plan};
-use freefall_windows_app::settings::{Capture, Settings};
+use freefall_windows_app::settings::{self, Capture, Settings};
 use freefall_windows_app::shell::{Effect, Event as Happened, Shell};
 use freefall_windows_app::supervisor::{self, ASKED, Event, Ready, RealHost, Status, Supervisor};
 use freefall_windows_app::win::ask_box::{self, FIELD, SEND};
@@ -47,6 +50,8 @@ use shield::Shield;
 #[path = "common/click.rs"]
 mod click;
 use click::click;
+#[path = "common/frame.rs"]
+mod frame;
 
 const FIXTURE: &str = "freefall-fixture";
 const LONG: Duration = Duration::from_secs(60);
@@ -262,7 +267,7 @@ fn a_dry_run_through_the_apps_own_brain_touches_nothing() {
         private_app: Some(FIXTURE.into()),
         ..Settings::default()
     };
-    let (plan, note) = plan(&settings).unwrap();
+    let (plan, note) = plan(&settings, &Shared::default()).unwrap();
     assert_eq!(plan.mode, Mode::DryRun);
     assert!(note.is_some());
     let (sessions, heard) = sessions(&folder);
@@ -332,7 +337,7 @@ fn a_panic_on_any_thread_closes_the_session_and_stops_the_brain() {
     let launch = supervisor::named(&settings, folder.0.join("brain")).unwrap();
     let consent = Consent::new(folder.consent());
     for run in 1..=2 {
-        let mut job = job(run, plan(&settings).unwrap().0);
+        let mut job = job(run, plan(&settings, &Shared::default()).unwrap().0);
         job.names = launch.clone();
         engine.run(job, Event::Want(consent.clear(launch.clone()).unwrap()));
         let start = Instant::now();
@@ -582,7 +587,7 @@ fn on_a_full_screen_it_only_points() {
     let (sessions, heard) = sessions(&folder);
     let plan = Plan {
         mode: Mode::Guide,
-        scope: Scope::Screen(1),
+        scope: screen(0),
         ..background()
     };
     sessions.ask(job(1, plan));
@@ -599,6 +604,128 @@ fn on_a_full_screen_it_only_points() {
     assert_eq!(input::since_posted(), None, "and the user's own never moved");
     assert!(sessions.quit(Duration::from_secs(5)));
     soon("it goes with the session", || drawn_on() == 0);
+}
+
+/// Screen `n` of this computer, the main one first.
+fn screen(n: usize) -> Scope {
+    let now = capture::displays();
+    let wanted = settings::Display::Path(now[n].path.clone());
+    Scope::Screen(screens::choose(&now, &wanted, None, None))
+}
+
+/// The part of the pixels of `frame` that is on the screen at `at`, now.
+fn alike(at: [i32; 4], frame: &Frame) -> f64 {
+    let (px, stride) = frame::pixels(frame);
+    let (mut same, mut all) = (0, 0);
+    // SAFETY: the screen's device context, given back.
+    unsafe {
+        let dc = GetDC(None);
+        for y in (20..(at[3] - at[1]) - 20).step_by(120) {
+            for x in (20..(at[2] - at[0]) - 20).step_by(120) {
+                let c = GetPixel(dc, at[0] + x, at[1] + y).0;
+                let there = [c >> 16, c >> 8, c].map(|c| (c & 0xFF) as i32);
+                let here = &px[y as usize * stride + x as usize * 3..][..3];
+                all += 1;
+                same += i32::from((0..3).all(|i| (there[i] - i32::from(here[i])).abs() < 40));
+            }
+        }
+        ReleaseDC(None, dc);
+    }
+    f64::from(same) / f64::from(all)
+}
+
+/// Needs two screens. The frame is of the second one, and so is the pointer.
+#[test]
+fn with_the_second_screen_shared_it_sees_and_points_there() {
+    if !real_desktop() {
+        return;
+    }
+    // Before the first look at the screens: from here on in real pixels.
+    freefall_windows::win::init().unwrap();
+    let now = capture::displays();
+    if now.len() < 2 {
+        println!("skipped: one screen");
+        return;
+    }
+    let at = now[1].rect;
+    let folder = Folder::new("second");
+    let _fx = fixture_at(at[0] + 200, at[1] + 200);
+    {
+        let mut b = freefall_windows::win::backends(None, false).unwrap();
+        assert_eq!(b.capture.display_at(&now[0].path), Some(1));
+        assert_eq!(b.capture.display_at("no such screen"), None);
+        let id = b.capture.display_at(&now[1].path).unwrap();
+        let bounds = b.capture.display_bounds(id).unwrap();
+        assert_eq!(bounds.map(|v| v as i32), [at[0], at[1], at[2] - at[0], at[3] - at[1]]);
+        let plan = plan_capture(&CaptureScope::FullScreen { display: id }, bounds, &[]).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let frame = b.capture.grab(id, &plan).unwrap();
+        let (second, main) = (alike(at, &frame), alike(now[0].rect, &frame));
+        println!("alike: the second screen {second:.2}, the main one {main:.2}");
+        assert!(second > 0.9 && second > main, "{second} {main}");
+    }
+    let (_brain, ready) = owned(&folder, "point 300 200 \"Look here\"\ndone \"shown\"\n");
+    let (sessions, heard) = sessions(&folder);
+    let plan = Plan {
+        mode: Mode::Guide,
+        scope: screen(1),
+        ..background()
+    };
+    sessions.ask(job(1, plan));
+    let inbox = sessions.inbox();
+    inbox.send(Msg::Brain(Status::For(1))).unwrap();
+    inbox.send(Msg::Brain(Status::Ready(ready))).unwrap();
+    let all = to_the_end(&heard, 1);
+    assert_eq!(all.last(), Some(&Report::Done), "{all:?}");
+    let told = |r: &Report| matches!(r, Report::Sharing(what) if what.contains("sees screen 2"));
+    assert!(all.iter().any(told), "it is named: {all:?}");
+    soon("the pointer is on the screen", || drawn_on() == 1);
+    // SAFETY: a static name, and an out pointer.
+    let drawn = unsafe {
+        let mut last = None;
+        loop {
+            let h = FindWindowExW(None, last, OVERLAY_CLASS, None).unwrap();
+            if shown(h) {
+                let mut r = RECT::default();
+                GetWindowRect(h, &mut r).unwrap();
+                break [r.left, r.top, r.right, r.bottom];
+            }
+            last = Some(h);
+        }
+    };
+    println!("drawn at {drawn:?}, the second screen is {at:?}");
+    assert!(drawn[0] >= at[0] && drawn[2] <= at[2] && drawn[1] >= at[1] && drawn[3] <= at[3]);
+    assert!(sessions.quit(Duration::from_secs(5)));
+}
+
+/// A screen that is not there is never replaced by another one.
+#[test]
+fn a_screen_that_is_gone_is_said_and_none_other_is_shared() {
+    if !real_desktop() {
+        return;
+    }
+    let folder = Folder::new("gone");
+    let (_brain, ready) = scripted(&folder, "done \"looked\"\n");
+    let (sessions, heard) = sessions(&folder);
+    let gone = Shared {
+        path: "unplugged".into(),
+        name: "screen 3".into(),
+    };
+    let plan = Plan {
+        mode: Mode::DryRun,
+        scope: Scope::Screen(gone),
+        ..background()
+    };
+    sessions.ask(job(1, plan));
+    let inbox = sessions.inbox();
+    inbox.send(Msg::Brain(Status::For(1))).unwrap();
+    inbox.send(Msg::Brain(Status::Ready(ready))).unwrap();
+    let all = to_the_end(&heard, 1);
+    assert!(
+        matches!(all.last(), Some(Report::Failed(why)) if why.contains("not connected")),
+        "{all:?}"
+    );
+    assert!(sessions.quit(Duration::from_secs(5)));
 }
 
 /// The border Windows draws while it captures the main screen, as the colour
@@ -627,7 +754,7 @@ fn the_capture_border_is_there_only_while_a_task_runs() {
     for run in 1..=2 {
         let plan = Plan {
             mode: Mode::DryRun,
-            scope: Scope::Screen(1),
+            scope: screen(0),
             ..background()
         };
         sessions.ask(job(run, plan));

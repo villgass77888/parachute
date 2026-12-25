@@ -21,6 +21,7 @@ pub mod ico;
 pub mod models;
 pub mod overlay;
 pub mod pill;
+pub mod screens;
 pub mod secrets;
 pub mod self_test;
 pub mod session;

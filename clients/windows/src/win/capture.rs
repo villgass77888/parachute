@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{Capture, Frame};
+use freefall_client_core::backend::{Capture, DISPLAY_GONE, Frame};
 use freefall_client_core::draw::place::Screen;
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo, black_out};
 use freefall_client_core::protocol::DisplayInfo;
@@ -28,17 +28,21 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11Multithread, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+use windows::Win32::Graphics::Gdi::{
+    DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+    MONITORINFOEXW,
+};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
-use windows::core::{BOOL, Interface};
+use windows::Win32::UI::WindowsAndMessaging::{EDD_GET_DEVICE_INTERFACE_NAME, MONITORINFOF_PRIMARY};
+use windows::core::{BOOL, Interface, PCWSTR};
 
 use super::jpeg::Jpeg;
 use super::probe;
+use crate::displays::{Display, Numbers};
 use crate::frame::{self, Bgra, Layer};
 use crate::winlist;
 
@@ -232,40 +236,82 @@ impl Drop for Stream {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 struct Monitor {
+    /// Of this screen for as long as the capture lives.
+    id: u32,
     handle: HMONITOR,
-    /// `[left, top, right, bottom]`, physical pixels.
-    rect: [i32; 4],
+    at: Display,
 }
 
 unsafe extern "system" fn collect_monitor(m: HMONITOR, _: HDC, _: *mut RECT, lparam: LPARAM) -> BOOL {
-    // SAFETY: lparam is the &mut Vec<(HMONITOR, bool, RECT)> passed below.
-    let out = unsafe { &mut *(lparam.0 as *mut Vec<(HMONITOR, bool, RECT)>) };
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
+    // SAFETY: lparam is the &mut Vec<(HMONITOR, MONITORINFOEXW)> passed below.
+    let out = unsafe { &mut *(lparam.0 as *mut Vec<(HMONITOR, MONITORINFOEXW)>) };
+    let mut info = MONITORINFOEXW {
+        monitorInfo: MONITORINFO {
+            cbSize: size_of::<MONITORINFOEXW>() as u32,
+            ..Default::default()
+        },
         ..Default::default()
     };
-    // SAFETY: valid monitor handle from the enumeration and a sized struct.
-    if unsafe { GetMonitorInfoW(m, &mut info) }.as_bool() {
-        out.push((m, info.dwFlags & MONITORINFOF_PRIMARY != 0, info.rcMonitor));
+    // SAFETY: valid monitor handle from the enumeration and a sized struct,
+    // which the size says is the long form.
+    if unsafe { GetMonitorInfoW(m, &mut info as *mut _ as *mut MONITORINFO) }.as_bool() {
+        out.push((m, info));
     }
     BOOL(1)
 }
 
-/// Monitors, the primary first: display 1 is the primary monitor.
-fn monitors() -> Vec<Monitor> {
-    let mut found: Vec<(HMONITOR, bool, RECT)> = Vec::new();
+fn text(wide: &[u16]) -> String {
+    let end = wide.iter().position(|c| *c == 0).unwrap_or(wide.len());
+    String::from_utf16_lossy(&wide[..end])
+}
+
+/// The device interface path of the monitor on `device` (`\\.\DISPLAYn`, a
+/// name Windows can give to another monitor). `device` when it has none.
+fn path(device: &[u16; 32]) -> String {
+    let mut monitor = DISPLAY_DEVICEW {
+        cb: size_of::<DISPLAY_DEVICEW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: a name that ends in a zero, as Windows gave it, and a sized struct.
+    let found = unsafe { EnumDisplayDevicesW(PCWSTR(device.as_ptr()), 0, &mut monitor, EDD_GET_DEVICE_INTERFACE_NAME) };
+    let path = text(&monitor.DeviceID);
+    if found.as_bool() && !path.is_empty() {
+        path
+    } else {
+        text(device)
+    }
+}
+
+/// Monitors, the primary first: display 1 is the monitor that is the primary
+/// one when the capture begins.
+fn monitors() -> Vec<(HMONITOR, Display)> {
+    let mut found: Vec<(HMONITOR, MONITORINFOEXW)> = Vec::new();
     // SAFETY: the callback only pushes into `found`, which outlives the call.
     let _ = unsafe { EnumDisplayMonitors(None, None, Some(collect_monitor), LPARAM(&mut found as *mut _ as isize)) };
-    found.sort_by_key(|(_, primary, r)| (!primary, r.left, r.top));
+    found.sort_by_key(|(_, info)| {
+        let (main, r) = (
+            info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY,
+            info.monitorInfo.rcMonitor,
+        );
+        (main == 0, r.left, r.top)
+    });
+    let display = |info: MONITORINFOEXW| {
+        let r = info.monitorInfo.rcMonitor;
+        Display {
+            path: path(&info.szDevice),
+            rect: [r.left, r.top, r.right, r.bottom],
+        }
+    };
     found
         .into_iter()
-        .map(|(handle, _, r)| Monitor {
-            handle,
-            rect: [r.left, r.top, r.right, r.bottom],
-        })
+        .map(|(handle, info)| (handle, display(info)))
         .collect()
+}
+
+/// The screens there are now, the main one first.
+pub fn displays() -> Vec<Display> {
+    monitors().into_iter().map(|(_, display)| display).collect()
 }
 
 /// The same monitors, for what draws on them.
@@ -278,11 +324,11 @@ pub fn screens() -> Vec<Screen> {
     };
     monitors()
         .into_iter()
-        .map(|m| {
-            let [left, top, right, bottom] = m.rect.map(f64::from);
+        .map(|(handle, at)| {
+            let [left, top, right, bottom] = at.rect.map(f64::from);
             Screen {
                 bounds: [left, top, right - left, bottom - top],
-                scale: scale(m.handle),
+                scale: scale(handle),
             }
         })
         .collect()
@@ -292,6 +338,7 @@ pub struct WinCapture {
     d3d: D3d,
     jpeg: Jpeg,
     monitors: Vec<Monitor>,
+    numbers: Numbers,
     /// Open streams: monitors keyed by -(display id), windows by HWND.
     streams: HashMap<isize, Stream>,
     /// Private mode: the bound app instance. None: full screen only.
@@ -314,13 +361,28 @@ impl WinCapture {
         if monitors.is_empty() {
             return Err("capture: no monitor".into());
         }
+        let mut numbers = Numbers::default();
         Ok(WinCapture {
             d3d: D3d::new()?,
             jpeg: Jpeg::new()?,
-            monitors,
+            monitors: Self::numbered(monitors, &mut numbers),
+            numbers,
             streams: HashMap::new(),
             target,
         })
+    }
+
+    fn numbered(found: Vec<(HMONITOR, Display)>, numbers: &mut Numbers) -> Vec<Monitor> {
+        let monitor = |(handle, at): (HMONITOR, Display)| Monitor {
+            id: numbers.of(&at.path),
+            handle,
+            at,
+        };
+        found.into_iter().map(monitor).collect()
+    }
+
+    fn monitor(&self, display: u32) -> Option<&Monitor> {
+        self.monitors.iter().find(|m| m.id == display)
     }
 
     fn interop() -> Result<IGraphicsCaptureItemInterop, String> {
@@ -330,15 +392,20 @@ impl WinCapture {
     /// Re-enumerate monitors and drop streams whose layout moved (#748).
     /// The session calls this at the top of every capture cycle, so
     /// bounds, the display list and the frame crop can never disagree
-    /// with live window/input coordinates. Cheap (EnumDisplayMonitors
-    /// only); a failed enumeration keeps the last known layout.
+    /// with live window/input coordinates. A monitor keeps its id, also when
+    /// another one before it is gone. A failed enumeration keeps the last
+    /// known layout.
     fn refresh_layout(&mut self) {
         let fresh = monitors();
         if fresh.is_empty() {
             return;
         }
-        let old_pairs: Vec<(isize, [i32; 4])> = self.monitors.iter().map(|m| (m.handle.0 as isize, m.rect)).collect();
-        let new_pairs: Vec<(isize, [i32; 4])> = fresh.iter().map(|m| (m.handle.0 as isize, m.rect)).collect();
+        let fresh = Self::numbered(fresh, &mut self.numbers);
+        let pairs = |all: &[Monitor]| {
+            let pair = |m: &Monitor| (m.id, (m.handle.0 as isize, m.at.rect));
+            self.numbers.in_order(all.iter().map(pair))
+        };
+        let (old_pairs, new_pairs) = (pairs(&self.monitors), pairs(&fresh));
         for key in winlist::stale_monitor_keys(&old_pairs, &new_pairs) {
             self.streams.remove(&key);
         }
@@ -347,20 +414,18 @@ impl WinCapture {
 
     fn monitor_stream(&mut self, display: u32) -> Result<(&Bgra, [i32; 4]), String> {
         self.refresh_layout();
-        let m = *self
-            .monitors
-            .get(display.wrapping_sub(1) as usize)
-            .ok_or("capture: unknown display")?;
+        let m = self.monitor(display).ok_or(DISPLAY_GONE)?;
+        let (handle, rect) = (m.handle, m.at.rect);
         let key = -(display as isize);
         if !self.streams.contains_key(&key) {
             // SAFETY: a monitor handle from EnumDisplayMonitors.
             let item: GraphicsCaptureItem =
-                unsafe { Self::interop()?.CreateForMonitor(m.handle) }.map_err(err("monitor item"))?;
+                unsafe { Self::interop()?.CreateForMonitor(handle) }.map_err(err("monitor item"))?;
             self.streams.insert(key, Stream::open(&self.d3d, item)?);
         }
         let d3d = &self.d3d;
         let img = self.streams.get_mut(&key).unwrap().latest(d3d)?;
-        Ok((img, m.rect))
+        Ok((img, rect))
     }
 
     fn window_image(&mut self, hwnd: isize) -> Result<&Bgra, String> {
@@ -402,27 +467,28 @@ impl Capture for WinCapture {
         // Per-monitor DPI aware: points are physical pixels on Windows.
         self.monitors
             .iter()
-            .enumerate()
-            .map(|(i, m)| DisplayInfo {
-                id: i as u32 + 1,
-                width_pt: (m.rect[2] - m.rect[0]) as f64,
-                height_pt: (m.rect[3] - m.rect[1]) as f64,
-                scale: 1.0,
-                origin: [m.rect[0] as f64, m.rect[1] as f64],
+            .map(|m| {
+                let [left, top, right, bottom] = m.at.rect.map(f64::from);
+                DisplayInfo {
+                    id: m.id,
+                    width_pt: right - left,
+                    height_pt: bottom - top,
+                    scale: 1.0,
+                    origin: [left, top],
+                }
             })
             .collect()
+    }
+
+    fn display_at(&self, path: &str) -> Option<u32> {
+        self.monitors.iter().find(|m| m.at.path == path).map(|m| m.id)
     }
 
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
         // Layout is refreshed by the session (refresh()) before this read
         // each capture cycle; never the startup layout (#748).
-        let m = self.monitors.get(display.checked_sub(1)? as usize)?;
-        Some([
-            m.rect[0] as f64,
-            m.rect[1] as f64,
-            (m.rect[2] - m.rect[0]) as f64,
-            (m.rect[3] - m.rect[1]) as f64,
-        ])
+        let [left, top, right, bottom] = self.monitor(display)?.at.rect.map(f64::from);
+        Some([left, top, right - left, bottom - top])
     }
 
     fn windows(&self) -> Vec<WindowInfo> {

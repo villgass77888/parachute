@@ -24,7 +24,8 @@ use freefall_windows::CLIENT_NAME;
 use freefall_windows::brain::Launch;
 
 use crate::pill::{How, Question};
-use crate::settings::{Capture, Display, Settings};
+use crate::screens::Shared;
+use crate::settings::{Capture, Settings};
 use crate::supervisor::{Ready, Status};
 
 /// A session with no task closes after this long.
@@ -43,8 +44,8 @@ const BRAIN_ENDED: &str = "Parachute's brain stopped while it worked on this. As
 /// What a session may see.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scope {
-    /// One whole screen, by number.
-    Screen(u32),
+    /// One whole screen.
+    Screen(Shared),
     /// Only the windows of this app.
     App(String),
 }
@@ -64,8 +65,9 @@ pub struct Plan {
 }
 
 /// The plan of these settings, and what the user should know about it. An
-/// error is a sentence for the user: nothing is opened then.
-pub fn plan(s: &Settings) -> Result<(Plan, Option<&'static str>), String> {
+/// error is a sentence for the user: nothing is opened then. `screen` is the
+/// one to share when a full screen is.
+pub fn plan(s: &Settings, screen: &Shared) -> Result<(Plan, Option<&'static str>), String> {
     let vendor = s.provider.as_deref().and_then(|p| p.split(':').next());
     let demo = vendor.is_some_and(|v| v.trim().eq_ignore_ascii_case("fake"));
     let app = s.private_app.clone().filter(|_| s.capture == Capture::App);
@@ -84,10 +86,7 @@ pub fn plan(s: &Settings) -> Result<(Plan, Option<&'static str>), String> {
         (Capture::App, None) => {
             return Err("Only one app is to be shared, but none is picked. Choose Settings, then Sharing.".into());
         }
-        (Capture::Screen, _) => Scope::Screen(match s.display {
-            Display::Auto => 1,
-            Display::Number(n) => n,
-        }),
+        (Capture::Screen, _) => Scope::Screen(screen.clone()),
     };
     let plan = Plan {
         mode,
@@ -103,7 +102,7 @@ pub fn plan(s: &Settings) -> Result<(Plan, Option<&'static str>), String> {
 /// What is shared and how to stop, for the user.
 pub fn sharing(plan: &Plan) -> String {
     let what = match &plan.scope {
-        Scope::Screen(n) => format!("Parachute sees screen {n} while a task runs."),
+        Scope::Screen(screen) => format!("Parachute sees {} while a task runs.", screen.name),
         Scope::App(name) => format!("Parachute sees only the windows of {name} while a task runs."),
     };
     format!("{what} Windows draws a colored border around it. Press Esc twice to stop.")
@@ -1066,11 +1065,16 @@ mod tests {
             provider: Some("openai:a-model".into()),
             ..Settings::default()
         };
-        let of = |s: &Settings| plan(s).map(|(p, note)| (p.mode, p.scope, note));
-        assert_eq!(of(&s), Ok((Mode::DryRun, Scope::Screen(1), None)));
-        s.display = Display::Number(2);
+        let screen = Shared {
+            path: "right".into(),
+            name: "screen 2 (on the right)".into(),
+        };
+        let of = |s: &Settings| plan(s, &screen).map(|(p, note)| (p.mode, p.scope, note));
+        assert_eq!(of(&s), Ok((Mode::DryRun, Scope::Screen(screen.clone()), None)));
+        let said = sharing(&plan(&s, &screen).unwrap().0);
+        assert!(said.contains("Parachute sees screen 2 (on the right) while"), "{said}");
         s.mode = Mode::Guide;
-        assert_eq!(of(&s), Ok((Mode::Guide, Scope::Screen(2), None)));
+        assert_eq!(of(&s), Ok((Mode::Guide, Scope::Screen(screen.clone()), None)));
         s.mode = Mode::Background;
         assert!(of(&s).unwrap_err().contains("one app"));
         s.private_app = Some("notepad".into());
@@ -1099,7 +1103,7 @@ mod tests {
 
     #[test]
     fn a_session_is_told_what_the_plan_says() {
-        let (plan, _) = plan(&Settings::default()).unwrap();
+        let (plan, _) = plan(&Settings::default(), &Shared::default()).unwrap();
         let cfg = config(&plan, CaptureScope::FullScreen { display: 1 }, &ready(1));
         assert_eq!((cfg.mode, cfg.confirm), (Mode::DryRun, ConfirmPolicy::Ask));
         assert_eq!((cfg.confirm_wait, cfg.confirmations), (Duration::from_secs(3), true));
@@ -1121,7 +1125,7 @@ mod tests {
         assert!(cfg.hide_password_managers && !cfg.drive_consent);
         assert_eq!(cfg.owner_token, None);
         assert_eq!(cfg.platform.as_deref(), Some("windows"));
-        assert!(sharing(&plan).contains("screen 1"));
+        assert!(sharing(&plan).contains("sees your screen while"));
         let app = Plan {
             scope: Scope::App("notepad".into()),
             ..plan

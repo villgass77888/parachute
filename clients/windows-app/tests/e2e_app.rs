@@ -15,7 +15,7 @@ use freefall_windows_app::settings;
 use freefall_windows_app::win::ask_box::{ANSWER, FIELD, SEND, STATE, WHO};
 use freefall_windows_app::win::cred_manager::{self, CredManager};
 use freefall_windows_app::win::settings_window::{
-    CONFIRM, DRAW, DRIVE, MODEL, ONE_APP, OPEN_KEY, PAGE, PROVIDER, SAVE, SHORTCUTS, STOP_KEY, WAIT,
+    CONFIRM, DRAW, DRIVE, MODEL, ONE_APP, OPEN_KEY, PAGE, PROVIDER, SAVE, SHORTCUTS, STOP_KEY, WAIT, WHICH_SCREEN,
 };
 use freefall_windows_app::win::{PAGES_CLASS, SETTINGS_CLASS, TRAY_CLASS, WINDOW_CLASS, tray};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -543,6 +543,21 @@ fn the_safety_and_general_settings_count_at_once() {
         until("a control", || unsafe { GetDlgItem(Some(window), id) }.ok())
     };
     let page = |n: i32| post(window, WM_COMMAND, (PAGE + n) as usize, 0);
+
+    page(2);
+    // The first is "The screen I am working on", then the main one.
+    // SAFETY: a message without pointers to the program under test.
+    unsafe { SendMessageW(control(WHICH_SCREEN), CB_SETCURSEL, Some(WPARAM(1)), None) };
+    post(
+        window,
+        WM_COMMAND,
+        WHICH_SCREEN as usize | (CBN_SELENDOK as usize) << 16,
+        0,
+    );
+    until("the main screen in the file", || {
+        file().contains(r#""display": "\\\\?\\DISPLAY#"#).then_some(())
+    });
+    std::thread::sleep(Duration::from_millis(300));
 
     page(3);
     // SAFETY: a control of the program under test.

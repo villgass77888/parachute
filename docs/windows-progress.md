@@ -1026,3 +1026,35 @@ the owner's saved tabs. Character Map stands in for it.
 
 **The disk was full** during this work (0 bytes free), which broke one check run of
 PR 21. That run was thrown away and repeated.
+
+---
+
+## Phase 1, PR 23: which screen is shared (25 December 2026)
+
+Branch `windows/p1-23-displays-a`, on top of PR 22.
+
+- With a full screen shared, a request is about the screen with the window the user was
+  in before the ask box, else the one with the pointer, else the main one. Settings,
+  Sharing has a list to pick one screen instead. It is stored by its device path; while
+  it is not connected the choice is automatic again.
+- The ask box, the tray and the sentence before the first frame name that screen: "your
+  main screen", "screen 2 (on the right)", or "your screen" when there is only one.
+- **Found and fixed:** screens were numbered by position, read again for every frame.
+  When one was unplugged the next one took its number, so a session could have gone on
+  with a screen the user was never told about. A number now belongs to one physical
+  screen for as long as the session lives. When that screen is gone the session ends
+  and says so, and no other is shown.
+- `session.create` names the session's screen first, for a full screen too.
+- The test capture has several screens, also left of and above the main one, and a layout
+  that changes between two frames.
+
+**Measured on this PC (two monitors):** a frame of the second screen is the same as that
+screen at every point looked at (100 %, against 21 % for the main one); the pointer is
+drawn on the second screen; a screen that is not there gives a plain message. One look at
+the screens takes 0.35 ms.
+
+**Not tested:** a monitor really unplugged during a task. The test capture stands in.
+
+**Seen once:** `the_capture_border_is_there_only_while_a_task_runs` failed once in 13
+runs. Its message was overwritten by the next run and it did not come back. It reads one
+pixel at the top edge of the main screen, which other windows can change.

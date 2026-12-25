@@ -9,6 +9,7 @@ use freefall_client_core::protocol::Mode;
 use crate::ask_box::{self, View};
 use crate::consent;
 use crate::pill::{self, How, Question};
+use crate::screens::Shared;
 use crate::session::{self, Plan, Report, Scope};
 use crate::settings::Settings;
 use crate::supervisor::Change;
@@ -237,6 +238,8 @@ pub struct Shell {
     key_field: bool,
     /// Until Parachute ends, or the user lets it draw again.
     drawing_paused: bool,
+    /// The one the next request shares, when a full screen is shared.
+    screen: Shared,
 }
 
 impl Shell {
@@ -260,12 +263,18 @@ impl Shell {
             pending: None,
             key_field: false,
             drawing_paused: false,
+            screen: Shared::default(),
         }
     }
 
     /// What still needs a yes with these settings; None: nothing does.
     pub fn consent_pending(&mut self, request: Option<Request>) {
         self.pending = request;
+    }
+
+    /// The screen the user works on now, or the one picked in the settings.
+    pub fn works_on(&mut self, screen: Shared) {
+        self.screen = screen;
     }
 
     /// No picture is taken while a key is on its way in, although the window
@@ -474,7 +483,7 @@ impl Shell {
         } else if self.settings.provider.is_none() {
             Err("Pick a model in Settings first.".into())
         } else {
-            session::plan(&self.settings)
+            session::plan(&self.settings, &self.screen)
         };
         let (plan, note) = match no {
             Ok(plan) => plan,
@@ -676,7 +685,8 @@ impl Shell {
     fn scope(&self) -> Scope {
         match &self.plan {
             Some(plan) if self.running() => plan.scope.clone(),
-            _ => session::plan(&self.settings).map_or(Scope::Screen(1), |(plan, _)| plan.scope),
+            _ => session::plan(&self.settings, &self.screen)
+                .map_or_else(|_| Scope::Screen(self.screen.clone()), |(plan, _)| plan.scope),
         }
     }
 
@@ -761,7 +771,7 @@ mod tests {
         Effect::Run {
             run,
             text: text.into(),
-            plan: session::plan(&Settings::default()).unwrap().0,
+            plan: session::plan(&Settings::default(), &Shared::default()).unwrap().0,
         }
     }
 
@@ -987,7 +997,7 @@ mod tests {
         assert_eq!(off.on(Event::Menu(Command::ClearDrawings)), []);
         assert_eq!(off.on(Event::Menu(Command::PauseDrawing)), []);
         assert!(!enabled(&off).contains(&Command::PauseDrawing));
-        assert!(!session::plan(off.settings()).unwrap().0.draw);
+        assert!(!session::plan(off.settings(), &Shared::default()).unwrap().0.draw);
     }
 
     #[test]
@@ -1018,7 +1028,7 @@ mod tests {
         assert!(s.running() && s.view().busy);
         assert_eq!(
             s.tooltip(),
-            "Parachute sees screen 1. Nothing leaves this PC. Esc twice stops it."
+            "Parachute sees your screen. Nothing leaves this PC. Esc twice stops it."
         );
         assert_eq!(s.on(ask("more")), [], "one at a time");
         assert_eq!(s.view().problem.as_deref(), Some(BUSY));
@@ -1031,7 +1041,10 @@ mod tests {
         }
         let named = Report::Recipients(vec!["OpenAI".into()]);
         assert_eq!(s.on(Event::Session(1, named)), [Effect::ShowIcon]);
-        assert_eq!(s.tooltip(), "Parachute sends screen 1 to OpenAI. Esc twice stops it.");
+        assert_eq!(
+            s.tooltip(),
+            "Parachute sends your screen to OpenAI. Esc twice stops it."
+        );
         for report in [
             Report::Sharing("the screen".into()),
             Report::Said("Here".into()),
@@ -1059,6 +1072,24 @@ mod tests {
         assert_eq!(p.notes, ["a note", "One step did not work: off_target_window"]);
         assert_eq!(s.on(ask("more")), sent(2, "more"));
         assert_eq!(*s.progress(), Progress::default(), "nothing of the last one");
+    }
+
+    #[test]
+    fn a_request_shares_the_screen_the_user_was_on_when_they_sent_it() {
+        let screen = |n: &str| Shared {
+            path: n.into(),
+            name: format!("screen {n}"),
+        };
+        let mut s = shell(false);
+        s.works_on(screen("2"));
+        let sent = s.on(ask("look"));
+        assert!(
+            matches!(&sent[2], Effect::Run { plan, .. } if plan.scope == Scope::Screen(screen("2"))),
+            "{sent:?}"
+        );
+        // What runs keeps its screen, whatever the user does.
+        s.works_on(screen("1"));
+        assert!(s.tooltip().contains("screen 2"), "{}", s.tooltip());
     }
 
     #[test]

@@ -17,6 +17,7 @@ use freefall_windows::brain::Launch;
 use serde_json::{Value, json};
 
 use crate::consent::Consent;
+use crate::screens::Shared;
 use crate::session::{self, Connect, Job, Plan, Scope};
 use crate::supervisor::Ready;
 
@@ -27,7 +28,7 @@ pub fn job(run: u64, mode: Mode) -> Job {
         text: format!("request {run}"),
         plan: Plan {
             mode,
-            scope: Scope::Screen(1),
+            scope: Scope::Screen(Shared::default()),
             hide_password_managers: true,
             confirm_risky: true,
             confirm_wait: freefall_client_core::confirm::WAIT,
@@ -276,7 +277,7 @@ impl Connect for Stage {
                 let display = 1;
                 (Some(binding), CaptureScope::Private { display, binding, name })
             }
-            Scope::Screen(display) => (None, CaptureScope::FullScreen { display: *display }),
+            Scope::Screen(_) => (None, CaptureScope::FullScreen { display: 1 }),
         };
         let (backends, screen) = fakes::backends(target);
         let (overlay, shows) = fakes::overlay();

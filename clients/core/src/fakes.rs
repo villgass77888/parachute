@@ -3,7 +3,7 @@
 //! keyboard, so the whole client is testable on a Mac.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input, Overlay, Pointed};
@@ -17,8 +17,22 @@ use crate::protocol::{AxElement, DisplayInfo, Mode};
 pub const FIXTURE_JPEG: &[u8] = include_bytes!("../fixtures/frame.jpg");
 pub const FIXTURE_SIZE: [u32; 2] = [1280, 800];
 
+/// A 1280x800 screen at `origin`, which may be left of or above the first.
+pub fn screen(id: u32, origin: [f64; 2]) -> DisplayInfo {
+    DisplayInfo {
+        id,
+        width_pt: 1280.0,
+        height_pt: 800.0,
+        scale: 1.0,
+        origin,
+    }
+}
+
 pub struct FakeCapture {
-    pub display: DisplayInfo,
+    /// The screens as last read.
+    pub displays: Rc<RefCell<Vec<DisplayInfo>>>,
+    /// What the next reads find, one each; the last one stays.
+    pub layouts: Rc<RefCell<VecDeque<Vec<DisplayInfo>>>>,
     pub windows: Vec<WindowInfo>,
     /// The owner the next frames report (Private mode). None = full screen.
     pub owner: Option<TargetBinding>,
@@ -38,13 +52,8 @@ pub struct FakeCapture {
 impl FakeCapture {
     pub fn new() -> Self {
         FakeCapture {
-            display: DisplayInfo {
-                id: 1,
-                width_pt: 1280.0,
-                height_pt: 800.0,
-                scale: 1.0,
-                origin: [0.0, 0.0],
-            },
+            displays: Rc::new(RefCell::new(vec![screen(1, [0.0, 0.0])])),
+            layouts: Rc::default(),
             windows: Vec::new(),
             owner: None,
             grabs: Rc::new(RefCell::new(0)),
@@ -64,16 +73,18 @@ impl Default for FakeCapture {
 }
 
 impl Capture for FakeCapture {
+    fn refresh(&mut self) {
+        if let Some(now) = self.layouts.borrow_mut().pop_front() {
+            self.displays.replace(now);
+        }
+    }
     fn displays(&self) -> Vec<DisplayInfo> {
-        vec![self.display.clone()]
+        self.displays.borrow().clone()
     }
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
-        (display == self.display.id).then_some([
-            self.display.origin[0],
-            self.display.origin[1],
-            self.display.width_pt,
-            self.display.height_pt,
-        ])
+        let all = self.displays.borrow();
+        let d = all.iter().find(|d| d.id == display)?;
+        Some([d.origin[0], d.origin[1], d.width_pt, d.height_pt])
     }
     fn windows(&self) -> Vec<WindowInfo> {
         self.windows.clone()

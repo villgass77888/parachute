@@ -1,11 +1,11 @@
 //! A whole client session against a scripted brain in memory, with the fake
 //! OS backends. Nothing on this machine is captured or touched.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{AxAction, Backends, Capture, Frame, Input};
+use freefall_client_core::backend::{AxAction, Backends, Capture, DISPLAY_GONE, Frame, Input};
 use freefall_client_core::confirm::{self, End};
 use freefall_client_core::fakes::{self, FakeHandles, OverlayHandles, Shown};
 use freefall_client_core::media;
@@ -441,47 +441,86 @@ fn guide_mode_refuses_every_acting_command_and_posts_nothing() {
     assert!(h.acted.borrow().is_empty(), "no accessibility action in guide");
 }
 
+/// Three screens: the main one, one right of it, and one left of it and higher.
+fn three_screens() -> Rc<RefCell<Vec<DisplayInfo>>> {
+    let at = [(1, [0.0, 0.0]), (3, [1280.0, 0.0]), (7, [-1280.0, -200.0])];
+    Rc::new(RefCell::new(at.map(|(id, origin)| fakes::screen(id, origin)).to_vec()))
+}
+
+#[test]
+fn a_full_screen_session_announces_its_display_first_and_clicks_on_it() {
+    let (client_end, brain_end) = mem_pair();
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "test"}));
+    let (mut backends, h) = fakes::backends(None);
+    backends.capture = Box::new(fakes::FakeCapture {
+        displays: three_screens(),
+        ..Default::default()
+    });
+    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    cfg.scope = CaptureScope::FullScreen { display: 7 };
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(T).unwrap();
+    let create: SessionCreate = serde_json::from_value(brain.expect("session.create")).unwrap();
+    assert_eq!(create.displays.iter().map(|d| d.id).collect::<Vec<_>>(), [7, 1, 3]);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    assert_eq!(brain.expect("media.frame.meta")["display"], 7);
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "p", "line": "click 10 10", "frame_seq": 1, "mode": "dry-run"}]),
+    );
+    assert_eq!(r[0]["observed"]["planned"][0], "mouse_move -1269.5 -189.5");
+    assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
+fn a_display_that_is_gone_ends_the_session_and_no_other_is_shown() {
+    let (client_end, brain_end) = mem_pair();
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "test"}));
+    let (mut backends, _h) = fakes::backends(None);
+    let displays = three_screens();
+    let all = displays.borrow().clone();
+    let moved = vec![all[0].clone(), fakes::screen(7, [-1280.0, 0.0])];
+    let capture = fakes::FakeCapture {
+        displays,
+        // It moves, and then it is unplugged.
+        layouts: Rc::new(RefCell::new([all.clone(), moved, all[..2].to_vec()].into())),
+        ..Default::default()
+    };
+    let (plans, grabs) = (capture.plans.clone(), capture.grabs.clone());
+    backends.capture = Box::new(capture);
+    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    cfg.scope = CaptureScope::FullScreen { display: 7 };
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(T).unwrap();
+    for origin in [[-1280.0, -200.0], [-1280.0, 0.0]] {
+        assert!(c.capture_once().unwrap());
+        let region = plans.borrow().last().unwrap().region;
+        assert_eq!(region, [origin[0], origin[1], 1280.0, 800.0]);
+    }
+    assert_eq!(c.capture_once(), Err(DISPLAY_GONE.to_string()));
+    assert_eq!(*grabs.borrow(), 2, "no other screen instead");
+}
+
 #[test]
 fn windows_private_session_announces_the_selected_display_before_the_first_frame() {
-    struct Screens(fakes::FakeCapture);
-
-    impl Capture for Screens {
-        fn displays(&self) -> Vec<DisplayInfo> {
-            let screen = |id, origin| DisplayInfo {
-                id,
-                origin,
-                ..self.0.display.clone()
-            };
-            vec![
-                screen(1, [0.0, 0.0]),
-                screen(3, [1280.0, 0.0]),
-                screen(7, [-1280.0, -200.0]),
-            ]
-        }
-        fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
-            let d = self.displays().into_iter().find(|d| d.id == display)?;
-            Some([d.origin[0], d.origin[1], d.width_pt, d.height_pt])
-        }
-        fn windows(&self) -> Vec<WindowInfo> {
-            vec![WindowInfo {
-                owner: APP,
-                rect: [-1280.0, -200.0, 1280.0, 800.0],
-                on_screen: true,
-            }]
-        }
-        fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
-            self.0.grab(display, plan)
-        }
-    }
-
     let (client_end, brain_end) = mem_pair();
     let mut brain = Brain(brain_end);
     brain.say("session.created", json!({"session": "s_1", "brain": "test"}));
     let (mut backends, h) = fakes::backends(Some(APP));
-    backends.capture = Box::new(Screens(fakes::FakeCapture {
+    backends.capture = Box::new(fakes::FakeCapture {
+        displays: three_screens(),
+        windows: vec![WindowInfo {
+            owner: APP,
+            rect: [-1280.0, -200.0, 1280.0, 800.0],
+            on_screen: true,
+        }],
         owner: Some(APP),
         ..Default::default()
-    }));
+    });
     let mut cfg = ClientConfig::new("freefall-windows/0.1");
     cfg.scope = CaptureScope::Private {
         display: 7,
@@ -525,14 +564,10 @@ fn each_capture_cycle_reads_the_live_display_layout() {
             self.live = self.os.get();
         }
         fn displays(&self) -> Vec<DisplayInfo> {
-            vec![DisplayInfo {
-                origin: self.live,
-                ..self.inner.display.clone()
-            }]
+            vec![fakes::screen(1, self.live)]
         }
         fn display_bounds(&self, _display: u32) -> Option<[f64; 4]> {
-            let d = &self.inner.display;
-            Some([self.live[0], self.live[1], d.width_pt, d.height_pt])
+            Some([self.live[0], self.live[1], 1280.0, 800.0])
         }
         fn windows(&self) -> Vec<WindowInfo> {
             // Windows are always read live, as on Windows.

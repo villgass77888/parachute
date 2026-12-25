@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use freefall_client_core::consent::Request;
 use freefall_windows::hooks::{Pumped, pumped};
-use freefall_windows::win::input;
+use freefall_windows::win::{capture, input};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
@@ -22,9 +22,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, MOD_NOREPEA
 use windows::Win32::UI::Shell::NIN_SELECT;
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CallNextHookEx, DefWindowProcW, DispatchMessageW, FindWindowExW, FindWindowW,
-    GetMessageExtraInfo, GetMessageW, GetWindowThreadProcessId, HHOOK, ICON_BIG, ICON_SMALL, KillTimer, MSG, MSGF_MENU,
-    PBT_APMSUSPEND, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON, SendMessageW,
-    SetTimer, SetWindowDisplayAffinity, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+    GetCursorPos, GetMessageExtraInfo, GetMessageW, GetWindowThreadProcessId, HHOOK, ICON_BIG, ICON_SMALL, KillTimer,
+    MSG, MSGF_MENU, PBT_APMSUSPEND, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON,
+    SendMessageW, SetTimer, SetWindowDisplayAffinity, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
     WDA_EXCLUDEFROMCAPTURE, WH_MSGFILTER, WM_APP, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_ENTERIDLE,
     WM_HOTKEY, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETICON, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE,
     WS_EX_TOOLWINDOW, WS_POPUP, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
@@ -45,6 +45,7 @@ use crate::consent::{self, Consent};
 use crate::filter;
 use crate::hotkey::Hotkey;
 use crate::pill::How;
+use crate::screens;
 use crate::session::{Job, Msg, Plan, Report, Told};
 use crate::settings::{self, Settings, Store};
 use crate::shell::{Effect, Event, Shell};
@@ -261,7 +262,11 @@ pub fn run(open: bool) -> Result<(), String> {
     ask_box::create(ask_box::Host {
         view: Box::new({
             let app = app.clone();
-            move || app.shell.borrow().view()
+            move || {
+                let mut shell = app.shell.borrow_mut();
+                look_for_screen(&mut shell);
+                shell.view()
+            }
         }),
         tell: Box::new({
             let app = app.clone();
@@ -377,6 +382,23 @@ pub fn window_icons(hwnd: HWND) -> Option<[Icon; 2]> {
     }
 }
 
+/// The screen the next request is about. What runs keeps its own.
+fn look_for_screen(shell: &mut Shell) {
+    if shell.running() {
+        return;
+    }
+    let mut at = POINT::default();
+    // SAFETY: a valid out pointer.
+    let pointer = unsafe { GetCursorPos(&mut at) }.is_ok().then_some((at.x, at.y));
+    let screen = screens::choose(
+        &capture::displays(),
+        &shell.settings().display,
+        ask_box::came_from(),
+        pointer,
+    );
+    shell.works_on(screen);
+}
+
 impl App {
     fn on(&self, event: Event) {
         // The borrow ends here: an effect can bring the next event.
@@ -384,6 +406,7 @@ impl App {
             let mut shell = self.shell.borrow_mut();
             let pending = self.consent.pending(&consent::recipients(shell.settings()));
             shell.consent_pending(pending);
+            look_for_screen(&mut shell);
             shell.on(event)
         };
         for effect in effects {
@@ -445,7 +468,7 @@ impl App {
             mode: s.mode,
             capture: s.capture,
             private_app: s.private_app.clone(),
-            display: s.display,
+            display: s.display.clone(),
             confirm: (s.confirm_risky, s.confirm_wait_s),
             hide_password_managers: s.hide_password_managers,
             draw: s.draw,

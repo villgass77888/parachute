@@ -4,6 +4,7 @@
 use freefall_client_core::protocol::Mode;
 use freefall_windows::winlist::{RawWindow, SHELL_CLASSES};
 
+use crate::screens::sentence;
 use crate::session::Scope;
 use crate::tooltip;
 
@@ -39,7 +40,7 @@ pub fn who(names: &[String], scope: &Scope) -> String {
         return "Everything stays on this computer.".into();
     }
     let what = match scope {
-        Scope::Screen(_) => "Your screen".into(),
+        Scope::Screen(screen) => sentence(&screen.name),
         Scope::App(app) => format!("The windows of {app}"),
     };
     format!("{what} and what you type go to {}.", list(names))
@@ -49,7 +50,7 @@ pub fn who(names: &[String], scope: &Scope) -> String {
 /// are more who receive data than it names.
 pub fn working(names: &[String], scope: &Scope) -> String {
     let what = match scope {
-        Scope::Screen(n) => format!("screen {n}"),
+        Scope::Screen(screen) => screen.name.clone(),
         Scope::App(app) => format!("the windows of {app}"),
     };
     let stop = "Esc twice stops it.";
@@ -121,6 +122,13 @@ pub fn keep_inside(at: (i32, i32), work: Sides, size: (i32, i32)) -> (i32, i32) 
 mod tests {
     use super::*;
 
+    fn screen() -> Scope {
+        Scope::Screen(crate::screens::Shared {
+            path: "right".into(),
+            name: "screen 2 (on the right)".into(),
+        })
+    }
+
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()
     }
@@ -128,10 +136,10 @@ mod tests {
     #[test]
     fn everyone_who_receives_data_is_named() {
         let app = Scope::App("notepad".into());
-        assert_eq!(who(&[], &Scope::Screen(1)), "Everything stays on this computer.");
+        assert_eq!(who(&[], &screen()), "Everything stays on this computer.");
         assert_eq!(
-            who(&names(&["OpenAI"]), &Scope::Screen(1)),
-            "Your screen and what you type go to OpenAI."
+            who(&names(&["OpenAI"]), &screen()),
+            "Screen 2 (on the right) and what you type go to OpenAI."
         );
         assert_eq!(
             who(&names(&["OpenAI", "Google", "Example"]), &app),
@@ -142,8 +150,8 @@ mod tests {
     #[test]
     fn the_tray_says_what_goes_where_and_never_names_only_some() {
         assert_eq!(
-            working(&names(&["OpenAI"]), &Scope::Screen(2)),
-            "Parachute sends screen 2 to OpenAI. Esc twice stops it."
+            working(&names(&["OpenAI"]), &screen()),
+            "Parachute sends screen 2 (on the right) to OpenAI. Esc twice stops it."
         );
         assert_eq!(
             working(&[], &Scope::App("notepad".into())),
@@ -151,7 +159,7 @@ mod tests {
         );
         let long = "x".repeat(tooltip::MAX_UNITS);
         for (who, scope, says) in [
-            (names(&[&long, "Google"]), Scope::Screen(1), "2 companies"),
+            (names(&[&long, "Google"]), screen(), "2 companies"),
             (names(&["Google"]), Scope::App(long.clone()), "one company"),
             (names(&[]), Scope::App(long.clone()), "Nothing leaves"),
         ] {

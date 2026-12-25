@@ -20,6 +20,9 @@ pub struct Frame {
     pub owner: Option<TargetBinding>,
 }
 
+/// Said when the screen a session shows is gone. It never shows another one.
+pub const DISPLAY_GONE: &str = "The screen that was shared is not connected any more, so the task was stopped.";
+
 pub trait Capture {
     /// Re-read the display layout before bounds are used for a frame
     /// (#748). Default: no-op for backends that already read live
@@ -27,6 +30,12 @@ pub trait Capture {
     /// calls this at the top of every capture cycle.
     fn refresh(&mut self) {}
     fn displays(&self) -> Vec<DisplayInfo>;
+    /// The id of the display the system knows by `path`. An id stands for the
+    /// same display as long as this backend lives. Default: none is known so.
+    fn display_at(&self, path: &str) -> Option<u32> {
+        let _ = path;
+        None
+    }
     /// `[x, y, w, h]` of a display in global points.
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]>;
     /// Top-level windows with their owning process (for Private mode).
