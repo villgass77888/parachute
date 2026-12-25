@@ -134,6 +134,7 @@ impl Overlay {
                 | WS_EX_TOOLWINDOW
                 | WS_EX_NOREDIRECTIONBITMAP,
             rect: display.map(|v| v as i32),
+            owner: None,
         })
         .unwrap();
         assert!(window.excluded());
@@ -352,6 +353,7 @@ fn the_overlay_is_in_no_frame_and_clicks_pass_through_it() {
         style: WS_OVERLAPPEDWINDOW,
         ex_style: WINDOW_EX_STYLE(0),
         rect: [100, 100, 600, 400],
+        owner: None,
     })
     .unwrap();
     // SAFETY: a window of this thread.
@@ -383,6 +385,7 @@ fn an_ordinary_topmost_window_is_in_no_frame_either() {
         style: WS_POPUP,
         ex_style: WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
         rect: BLOCK,
+        owner: None,
     })
     .unwrap();
     // SAFETY: a window of this thread.
@@ -429,6 +432,7 @@ fn behind_it(screen: &mut Backends, hwnd: HWND, show: &dyn Fn()) -> [f64; 3] {
         style: WS_POPUP,
         ex_style: WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
         rect: behind,
+        owner: None,
     })
     .unwrap();
     in_captures(&own, true);
@@ -684,6 +688,7 @@ fn the_settings_and_a_key_being_typed_are_in_no_frame() {
         style: WS_POPUP,
         ex_style: WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
         rect: behind,
+        owner: None,
     })
     .unwrap();
     in_captures(&own, true);

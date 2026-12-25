@@ -7,6 +7,8 @@ pub mod autostart;
 mod controls;
 pub mod cred_manager;
 pub mod engine;
+pub mod glass;
+pub mod letters;
 pub mod mark;
 pub mod overlay;
 mod pages;
@@ -75,8 +77,8 @@ fn say(line: &str) {
     let _ = std::io::stdout().flush();
 }
 
-/// Can the app run here at all?
-fn check() -> Result<(), String> {
+/// Windows' own number for itself.
+fn build() -> Result<u32, String> {
     let mut version = OSVERSIONINFOW {
         dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
         ..Default::default()
@@ -84,7 +86,12 @@ fn check() -> Result<(), String> {
     // The manifest names Windows 10 and 11, so the answer is the real one.
     // SAFETY: a sized out structure.
     unsafe { GetVersionExW(&mut version) }.map_err(|e| format!("Windows version: {e}"))?;
-    if let Some(why) = crate::unsupported(version.dwBuildNumber) {
+    Ok(version.dwBuildNumber)
+}
+
+/// Can the app run here at all?
+fn check() -> Result<(), String> {
+    if let Some(why) = crate::unsupported(build()?) {
         return Err(why);
     }
     freefall_windows::win::require_physical_pixels()

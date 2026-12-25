@@ -89,6 +89,7 @@ pub fn open(request: Request, capturing: bool, store: Store, closed: Closed) -> 
         style: STYLE,
         ex_style: WINDOW_EX_STYLE(0),
         rect: [0; 4],
+        owner: None,
     })?;
     let at = window::pointer_monitor();
     let open = Rc::new(Open {

@@ -192,6 +192,7 @@ OS. `src/win/` only calls Windows.
 | `stage.rs` | a made-up brain, screen and hands, for `--self-test` and the tests |
 | `filter.rs` | which messages never reach a window: the agent's own input |
 | `theme.rs` | colours, sizes and fonts from `assets/parachute/tokens.json`, the glass look in dark and light among them |
+| `win/glass.rs`, `win/letters.rs` | paint it: the frosted card under a window's controls, the light around it, text and icons |
 | `glass.rs` | which form of the glass look a computer gets, and its shapes and noise as numbers (`docs/windows-ui-design.md`) |
 | `tooltip.rs`, `ico.rs`, `args.rs` | the tray text, icon files, the command line |
 | `win/pages.rs`, `win/settings_window.rs` | the consent pages, and the settings window |

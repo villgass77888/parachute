@@ -779,14 +779,18 @@ and **owned by the card** (the card's handle as the owner in
 `CreateWindowExW`; `Spec` gains an `owner` field). Windows keeps an owned
 window above its owner, so it is right above the card and below everything
 that is above the card. It is click-through as the overlay is. Its
-rectangle is the card's, 72 units larger on each side; it follows the card
+rectangle is the card's, 152 units larger on each side: the 72 of the
+light's own box and 80 for its blur to fade out, so that no straight edge
+is seen; it follows the card
 on `WM_WINDOWPOSCHANGED` and is shown and hidden with it.
 
 It paints, once for each size, look and live state: the two shadows (the
 Shadow effect, `CLSID_D2D1Shadow`, on the card's shape), then the halo
 shapes of section 4.2 drawn into a bitmap and passed through the Gaussian
 blur effect (`CLSID_D2D1GaussianBlur`, standard deviation `halo_sigma`
-times the scale, border mode soft). Then it clears the card's own rounded
+times the scale, border mode soft). Before each blur the context is flushed:
+without that an NVIDIA driver (RTX 3060) gave the light more than half as
+strong again in most pictures. Then it clears the card's own rounded
 shape to see-through (primitive blend `COPY`), so nothing lies over the
 card.
 
@@ -814,7 +818,8 @@ decides ("No animations" only changes motion and never ends the search):
 
 New crate features this needs: `Win32_Graphics_Dwm` is **not** needed.
 `Win32_System_Power` (battery saver) and `UI_ViewManagement` (transparency)
-are new features of the pinned crate; by the plan's rule a feature adds no
+are new features of the pinned crate (built with `Win32_System_Power` and the
+registry value below, so `UI_ViewManagement` was not needed); by the plan's rule a feature adds no
 package, but check `clients/Cargo.lock` stays unchanged. If
 `UI_ViewManagement` pulls in anything, read the registry value
 `EnableTransparency` under

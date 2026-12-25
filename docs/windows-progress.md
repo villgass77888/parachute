@@ -1249,3 +1249,23 @@ card. The settings file knows `look`: dark (the default), light, or as Windows; 
 no control for it yet. A test checks every text on every ground it can stand on, at the
 brightest and darkest place of a card, for 4.5:1. The numbers of the live blur are left
 out until that step is decided.
+
+---
+
+Phase 2, branch `windows/ui-03-painter`: the painter of the glass look. No window of the
+app uses it yet. It paints the frosted card under a window's controls, the light around it
+in a window of its own, text in the design's sizes, and icons from Windows' own font.
+
+- **Looked at without a screen.** `tests/glass_picture.rs` paints into memory, with the
+  graphics card and with the processor, and looks at every point: both text colours can be
+  read anywhere on a card, nothing of the light is on the card, and it fades to nothing
+  before its window ends. All 27 icons exist on this Windows.
+- **Found on the way:** on this PC's NVIDIA card the same light came out more than half as
+  strong again in about two of three pictures, because the blur read a drawing that was not
+  finished. The drawing is now finished first; 80 of 80 pictures were then the same, and
+  the same as those of the processor.
+- The overlay uses the same code to reach the graphics card. It draws as before.
+- On the real desktop (`tests/e2e_glass.rs`): the card and its light are in no capture, a
+  click on the light goes to what is under it, and nothing takes the keyboard.
+
+Not tried: Windows 10 and its older icon font, and a graphics card that goes away.

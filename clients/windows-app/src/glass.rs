@@ -2,6 +2,8 @@
 //! that are only numbers (docs/windows-ui-design.md, sections 4.2 and 8.5).
 //! `win/` finds out the facts and paints.
 
+use crate::theme::{Glass, Paint, Rgb, Theme};
+
 /// How a card is painted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Look {
@@ -158,6 +160,146 @@ pub fn halo(live: bool) -> Vec<Light> {
         all.push(ellipse(Glow::Ember, 70, (0.76, 0.77), (0.18, 0.15), 1.0));
     }
     all
+}
+
+impl Glow {
+    pub fn rgb(self) -> Rgb {
+        match self {
+            Glow::Emerald => Rgb(0x34, 0xD3, 0x99),
+            Glow::Bright => Rgb(0x6E, 0xE7, 0xB7),
+            Glow::Mist => Rgb(0xD1, 0xFA, 0xE5),
+            Glow::Ember => Rgb(0xE8, 0x69, 0x3C),
+        }
+    }
+}
+
+/// How far out of focus the light is.
+pub const HALO_SIGMA: f32 = 32.0;
+
+/// The card's own shape, moved down and out of focus.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadow {
+    pub paint: Paint,
+    pub down: f32,
+    pub sigma: f32,
+    /// So much smaller than the card on each side.
+    pub inside: f32,
+}
+
+/// The far one, then the near one.
+pub fn shadows(theme: Theme) -> [Shadow; 2] {
+    let g = Glass::get(theme);
+    let (far, near) = match theme {
+        Theme::Dark => (12.0, 6.0),
+        Theme::Light => (14.0, 8.0),
+    };
+    let shadow = |paint, down, sigma, inside| Shadow {
+        paint,
+        down,
+        sigma,
+        inside,
+    };
+    [
+        shadow(g.shadow_far, 30.0, 35.0, far),
+        shadow(g.shadow_near, 10.0, 12.0, near),
+    ]
+}
+
+/// A picture from Windows' own icon font.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    Look,
+    Window,
+    Hand,
+    Mouse,
+    Lock,
+    Globe,
+    Shield,
+    Key,
+    Robot,
+    Bulb,
+    Lightning,
+    List,
+    Warning,
+    Close,
+    Gear,
+    Microphone,
+    Muted,
+    Send,
+    Next,
+    Opens,
+    Stop,
+    Copy,
+    Delete,
+    Edit,
+    Pin,
+    Pinned,
+    Tick,
+}
+
+impl Icon {
+    pub const ALL: [Icon; 27] = [
+        Icon::Look,
+        Icon::Window,
+        Icon::Hand,
+        Icon::Mouse,
+        Icon::Lock,
+        Icon::Globe,
+        Icon::Shield,
+        Icon::Key,
+        Icon::Robot,
+        Icon::Bulb,
+        Icon::Lightning,
+        Icon::List,
+        Icon::Warning,
+        Icon::Close,
+        Icon::Gear,
+        Icon::Microphone,
+        Icon::Muted,
+        Icon::Send,
+        Icon::Next,
+        Icon::Opens,
+        Icon::Stop,
+        Icon::Copy,
+        Icon::Delete,
+        Icon::Edit,
+        Icon::Pin,
+        Icon::Pinned,
+        Icon::Tick,
+    ];
+
+    /// The same in "Segoe Fluent Icons" and "Segoe MDL2 Assets".
+    pub fn code(self) -> u16 {
+        match self {
+            Icon::Look => 0xE890,
+            Icon::Window => 0xE8A7,
+            Icon::Hand => 0xE7C9,
+            Icon::Mouse => 0xE962,
+            Icon::Lock => 0xE72E,
+            Icon::Globe => 0xE774,
+            Icon::Shield => 0xEA18,
+            Icon::Key => 0xE8D7,
+            Icon::Robot => 0xE99A,
+            Icon::Bulb => 0xEA80,
+            Icon::Lightning => 0xE945,
+            Icon::List => 0xE71D,
+            Icon::Warning => 0xE7BA,
+            Icon::Close => 0xE8BB,
+            Icon::Gear => 0xE713,
+            Icon::Microphone => 0xE720,
+            Icon::Muted => 0xE74F,
+            Icon::Send => 0xE74A,
+            Icon::Next => 0xE72A,
+            Icon::Opens => 0xE76C,
+            Icon::Stop => 0xE71A,
+            Icon::Copy => 0xE8C8,
+            Icon::Delete => 0xE74D,
+            Icon::Edit => 0xE70F,
+            Icon::Pin => 0xE718,
+            Icon::Pinned => 0xE840,
+            Icon::Tick => 0xE73E,
+        }
+    }
 }
 
 /// Whether a surface that is `normal` high needs its small measures on a

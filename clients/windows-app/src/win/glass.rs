@@ -1,0 +1,735 @@
+//! Paints the glass look (docs/windows-ui-design.md, section 8): a frosted
+//! card behind a window's own controls, and the light around it. What is
+//! painted is decided in [`crate::glass`] and [`crate::theme`].
+//!
+//! All measures here are at 96 DPI; Direct2D turns them into pixels.
+
+use windows::Win32::Foundation::{COLORREF, E_POINTER, HMODULE, HWND};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BORDER_MODE_SOFT, D2D1_COLOR_F,
+    D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
+};
+use windows::Win32::Graphics::Direct2D::{
+    CLSID_D2D1GaussianBlur, CLSID_D2D1Opacity, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_BITMAP_BRUSH_PROPERTIES1,
+    D2D1_BITMAP_OPTIONS, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET,
+    D2D1_BITMAP_PROPERTIES1, D2D1_BRUSH_PROPERTIES, D2D1_BUFFER_PRECISION_8BPC_UNORM,
+    D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED, D2D1_COLOR_SPACE_SRGB, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_WRAP, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE,
+    D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_INTERPOLATION_MODE_LINEAR,
+    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_OPACITY_PROP_OPACITY,
+    D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER, D2D1_PROPERTY_TYPE_ENUM, D2D1_PROPERTY_TYPE_FLOAT,
+    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateDevice,
+    ID2D1Bitmap1, ID2D1Brush, ID2D1Device, ID2D1DeviceContext, ID2D1GradientStopCollection1,
+};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice};
+use windows::Win32::Graphics::DirectComposition::{
+    DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionTarget, IDCompositionVisual2,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
+};
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, LWA_ALPHA, SM_REMOTESESSION, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetLayeredWindowAttributes, SetWindowPos, SystemParametersInfoW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+};
+use windows::core::{BOOL, Interface, PCWSTR, w};
+
+use super::paint;
+use super::window::{self, Spec, Window};
+use crate::glass::{self, AROUND, Device, Facts, GRAIN, Glow, Light, Look, Shadow};
+use crate::theme::{Glass, Paint, Rgb, SystemColors, Theme};
+
+pub const HALO_CLASS: PCWSTR = w!("ParachuteLight");
+
+/// The light window is so much larger than its card on each side: the light's
+/// own box, and room for it to fade out.
+pub const REACH: i32 = AROUND + 80;
+/// The seed of the noise. Any one will do, but always the same.
+const SEED: u32 = 0x5EED;
+
+type Done = windows::core::Result<()>;
+
+/// What everything is drawn with.
+#[derive(Clone)]
+pub struct Devices {
+    pub dxgi: IDXGIDevice,
+    pub d2d: ID2D1Device,
+    pub kind: Device,
+}
+
+impl Devices {
+    /// With the graphics card, or with the processor where there is none.
+    pub fn new() -> windows::core::Result<Devices> {
+        Devices::of(Device::Hardware).or_else(|_| Devices::of(Device::Software))
+    }
+
+    pub fn of(kind: Device) -> windows::core::Result<Devices> {
+        let driver = match kind {
+            Device::Hardware => D3D_DRIVER_TYPE_HARDWARE,
+            Device::Software => D3D_DRIVER_TYPE_WARP,
+            Device::None => return Err(E_POINTER.into()),
+        };
+        let mut d3d = None;
+        // SAFETY: a valid out pointer; the objects release themselves.
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                driver,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut d3d),
+                None,
+                None,
+            )?;
+            let dxgi: IDXGIDevice = d3d.ok_or(E_POINTER)?.cast()?;
+            Ok(Devices {
+                d2d: D2D1CreateDevice(&dxgi, None)?,
+                dxgi,
+                kind,
+            })
+        }
+    }
+
+    /// To draw with, not on anything yet.
+    pub fn context(&self) -> windows::core::Result<ID2D1DeviceContext> {
+        // SAFETY: a live device.
+        unsafe {
+            let dc = self.d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            // Colour fringes need to know what is behind the letters.
+            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            Ok(dc)
+        }
+    }
+}
+
+fn dword(key: PCWSTR, name: PCWSTR) -> Option<u32> {
+    let (mut value, mut size) = (0u32, size_of::<u32>() as u32);
+    // SAFETY: an out pointer with its size.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key,
+            name,
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut value).cast()),
+            Some(&mut size),
+        )
+    };
+    read.is_ok().then_some(value)
+}
+
+const PERSONAL: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+
+/// Windows shows its apps light. So it is when it does not say.
+pub fn windows_is_light() -> bool {
+    dword(PERSONAL, w!("AppsUseLightTheme")) != Some(0)
+}
+
+/// Windows shows things that move.
+pub fn moves() -> bool {
+    let mut moves = BOOL(1);
+    // SAFETY: a valid out pointer; a failure leaves it on.
+    unsafe {
+        let out = Some((&raw mut moves).cast());
+        let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, out, Default::default());
+    }
+    moves.as_bool()
+}
+
+/// What decides the look, now.
+pub fn facts(device: Device) -> Facts {
+    let mut power = SYSTEM_POWER_STATUS::default();
+    // SAFETY: a valid out pointer; a failure leaves it at "not saving".
+    let remote = unsafe {
+        let _ = GetSystemPowerStatus(&mut power);
+        GetSystemMetrics(SM_REMOTESESSION) != 0
+    };
+    Facts {
+        high_contrast: paint::high_contrast().is_some(),
+        device,
+        remote,
+        battery_saver: power.SystemStatusFlag == 1,
+        transparency: dword(PERSONAL, w!("EnableTransparency")) != Some(0),
+        animations: moves(),
+        build: super::build().unwrap_or(0),
+        live_built: false,
+    }
+}
+
+fn properties(options: D2D1_BITMAP_OPTIONS, dpi: f32) -> D2D1_BITMAP_PROPERTIES1 {
+    D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: dpi,
+        dpiY: dpi,
+        bitmapOptions: options,
+        ..Default::default()
+    }
+}
+
+/// The picture of a window that has none of its own
+/// (`WS_EX_NOREDIRECTIONBITMAP`), under its controls.
+pub struct Surface {
+    chain: IDXGISwapChain1,
+    dc: ID2D1DeviceContext,
+    _shown: (IDCompositionDesktopDevice, IDCompositionTarget, IDCompositionVisual2),
+    size: (u32, u32),
+    dpi: u32,
+}
+
+impl Surface {
+    /// `size` in pixels.
+    pub fn new(devices: &Devices, hwnd: HWND, size: (i32, i32), dpi: u32) -> windows::core::Result<Surface> {
+        let size = (size.0.max(1) as u32, size.1.max(1) as u32);
+        // SAFETY: COM objects that release themselves, structures that outlive
+        // the calls, and a window of this thread.
+        unsafe {
+            let factory: IDXGIFactory2 = devices.dxgi.GetAdapter()?.GetParent()?;
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: size.0,
+                Height: size.1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                ..Default::default()
+            };
+            let chain = factory.CreateSwapChainForComposition(&devices.dxgi, &desc, None)?;
+            let comp: IDCompositionDesktopDevice = DCompositionCreateDevice2(&devices.dxgi)?;
+            // False: under the window's own controls.
+            let on = comp.CreateTargetForHwnd(hwnd, false)?;
+            let visual = comp.CreateVisual()?;
+            visual.SetContent(&chain)?;
+            on.SetRoot(&visual)?;
+            comp.Commit()?;
+            let surface = Surface {
+                chain,
+                dc: devices.context()?,
+                _shown: (comp, on, visual),
+                size,
+                dpi,
+            };
+            surface.aim()?;
+            Ok(surface)
+        }
+    }
+
+    /// Draw on the chain's next picture.
+    fn aim(&self) -> Done {
+        let dpi = self.dpi as f32;
+        // SAFETY: structures that outlive the calls.
+        unsafe {
+            let next: IDXGISurface = self.chain.GetBuffer(0)?;
+            let options = D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+            let target = self
+                .dc
+                .CreateBitmapFromDxgiSurface(&next, Some(&properties(options, dpi)))?;
+            self.dc.SetTarget(&target);
+            self.dc.SetDpi(dpi, dpi);
+        }
+        Ok(())
+    }
+
+    /// The window has another size or is on another screen. What was drawn is
+    /// gone: draw again.
+    pub fn resize(&mut self, size: (i32, i32), dpi: u32) -> Done {
+        let size = (size.0.max(1) as u32, size.1.max(1) as u32);
+        if (size, dpi) == (self.size, self.dpi) {
+            return Ok(());
+        }
+        // SAFETY: nothing else holds the chain's pictures.
+        unsafe {
+            self.dc.SetTarget(None);
+            self.chain
+                .ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+        }
+        (self.size, self.dpi) = (size, dpi);
+        self.aim()
+    }
+
+    /// Width and height at 96 DPI.
+    pub fn size(&self) -> (f32, f32) {
+        let part = |v: u32| v as f32 * 96.0 / self.dpi as f32;
+        (part(self.size.0), part(self.size.1))
+    }
+
+    /// Draw all of it anew and show it.
+    pub fn frame(&self, draw: impl FnOnce(&ID2D1DeviceContext) -> Done) -> Done {
+        // SAFETY: the context and the swap chain are used on this thread only.
+        unsafe {
+            self.dc.BeginDraw();
+            self.dc.Clear(None);
+            let drawn = draw(&self.dc);
+            self.dc.EndDraw(None, None)?;
+            drawn?;
+            self.chain.Present(1, DXGI_PRESENT(0)).ok()
+        }
+    }
+}
+
+fn color(p: Paint) -> D2D1_COLOR_F {
+    let part = |v: u8| f32::from(v) / 255.0;
+    D2D1_COLOR_F {
+        r: part(p.rgb.0),
+        g: part(p.rgb.1),
+        b: part(p.rgb.2),
+        a: f32::from(p.alpha) / 1000.0,
+    }
+}
+
+fn solid(rgb: Rgb) -> Paint {
+    Paint { rgb, alpha: 1000 }
+}
+
+fn faded(p: Paint) -> Paint {
+    Paint { alpha: 0, ..p }
+}
+
+/// A rounded box: left, top, width, height, and the radius of its corners.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shape(pub [f32; 4], pub f32);
+
+impl Shape {
+    /// The same `by` further inside on each side.
+    pub fn inside(self, by: f32) -> Shape {
+        let Shape([x, y, w, h], radius) = self;
+        Shape([x + by, y + by, w - 2.0 * by, h - 2.0 * by], (radius - by).max(0.0))
+    }
+
+    fn d2d(self) -> D2D1_ROUNDED_RECT {
+        let Shape([x, y, w, h], radius) = self;
+        D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            },
+            radiusX: radius,
+            radiusY: radius,
+        }
+    }
+}
+
+/// Fills and lines on a context that is drawing.
+pub struct Brush<'a>(pub &'a ID2D1DeviceContext);
+
+impl Brush<'_> {
+    pub fn solid(&self, p: Paint) -> windows::core::Result<ID2D1Brush> {
+        // SAFETY: a structure that outlives the call.
+        unsafe { self.0.CreateSolidColorBrush(&color(p), None) }?.cast()
+    }
+
+    fn stops(&self, stops: &[(f32, Paint)]) -> windows::core::Result<ID2D1GradientStopCollection1> {
+        let stop = |(position, p): &(f32, Paint)| D2D1_GRADIENT_STOP {
+            position: *position,
+            color: color(*p),
+        };
+        let stops: Vec<_> = stops.iter().map(stop).collect();
+        // SAFETY: the stops are copied.
+        unsafe {
+            self.0.CreateGradientStopCollection(
+                &stops,
+                D2D1_COLOR_SPACE_SRGB,
+                D2D1_COLOR_SPACE_SRGB,
+                D2D1_BUFFER_PRECISION_8BPC_UNORM,
+                D2D1_EXTEND_MODE_CLAMP,
+                D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
+            )
+        }
+    }
+
+    pub fn linear(
+        &self,
+        from: (f32, f32),
+        to: (f32, f32),
+        stops: &[(f32, Paint)],
+    ) -> windows::core::Result<ID2D1Brush> {
+        let mut line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES::default();
+        (line.startPoint.X, line.startPoint.Y) = from;
+        (line.endPoint.X, line.endPoint.Y) = to;
+        // SAFETY: structures that outlive the call.
+        unsafe { self.0.CreateLinearGradientBrush(&line, None, &self.stops(stops)?) }?.cast()
+    }
+
+    /// `p` in the middle, nothing at the radii.
+    fn radial(&self, middle: (f32, f32), radii: (f32, f32), p: Paint) -> windows::core::Result<ID2D1Brush> {
+        let mut round = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+            radiusX: radii.0,
+            radiusY: radii.1,
+            ..Default::default()
+        };
+        (round.center.X, round.center.Y) = middle;
+        let stops = self.stops(&[(0.0, p), (1.0, faded(p))])?;
+        // SAFETY: structures that outlive the call.
+        unsafe { self.0.CreateRadialGradientBrush(&round, None, &stops) }?.cast()
+    }
+
+    pub fn fill(&self, shape: Shape, brush: &ID2D1Brush) {
+        // SAFETY: a structure that outlives the call.
+        unsafe { self.0.FillRoundedRectangle(&shape.d2d(), brush) }
+    }
+
+    /// A line of this width just inside the shape.
+    pub fn line(&self, shape: Shape, width: f32, brush: &ID2D1Brush) {
+        // SAFETY: as above.
+        unsafe {
+            self.0
+                .DrawRoundedRectangle(&shape.inside(width / 2.0).d2d(), brush, width, None)
+        }
+    }
+}
+
+/// The tile of noise, one point for each pixel.
+pub fn grain(dc: &ID2D1DeviceContext) -> windows::core::Result<ID2D1Bitmap1> {
+    // White, with the strength in all four parts: the colour is premultiplied.
+    let points: Vec<u8> = glass::grain(SEED).iter().flat_map(|v| [*v; 4]).collect();
+    let (mut dpi, mut dpi_y) = (96.0, 96.0);
+    let side = GRAIN as u32;
+    // SAFETY: the points are copied, and are as many as the size says.
+    unsafe {
+        dc.GetDpi(&mut dpi, &mut dpi_y);
+        dc.CreateBitmap(
+            D2D_SIZE_U {
+                width: side,
+                height: side,
+            },
+            Some(points.as_ptr().cast()),
+            side * 4,
+            &properties(D2D1_BITMAP_OPTIONS_NONE, dpi),
+        )
+    }
+}
+
+/// A card's frost.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Card {
+    pub shape: Shape,
+    pub theme: Theme,
+    /// Something is listening or working.
+    pub live: bool,
+    /// There is no light around it: it needs an outer line.
+    pub alone: bool,
+}
+
+impl Card {
+    /// `noise`: from [`grain`], for the same context.
+    pub fn paint(&self, dc: &ID2D1DeviceContext, noise: &ID2D1Bitmap1) -> Done {
+        let (b, g) = (Brush(dc), Glass::get(self.theme));
+        let Shape([x, y, w, h], _) = self.shape;
+        let card = self.shape;
+        b.fill(card, &b.solid(solid(g.tint))?);
+        let leak = b.radial((x, y), (w * 0.9 * 0.62, h * 0.7 * 0.62), g.leak)?;
+        b.fill(card, &leak);
+        if self.live {
+            let warm = b.radial((x + w, y + h), (w * 0.7 * 0.64, h * 0.55 * 0.64), g.leak_live)?;
+            b.fill(card, &warm);
+        }
+        let sheen = [(0.0, g.sheen), (1.0, faded(g.sheen))];
+        b.fill(card, &b.linear((x, y), (x, y + h * 0.34), &sheen)?);
+        let tiled = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+            extendModeX: D2D1_EXTEND_MODE_WRAP,
+            extendModeY: D2D1_EXTEND_MODE_WRAP,
+            interpolationMode: D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+        };
+        let mut weak = D2D1_BRUSH_PROPERTIES {
+            opacity: f32::from(g.grain.alpha) / 1000.0,
+            ..Default::default()
+        };
+        (weak.transform.M11, weak.transform.M22) = (1.0, 1.0);
+        // SAFETY: structures that outlive the call.
+        let noise = unsafe { dc.CreateBitmapBrush(noise, Some(&tiled), Some(&weak)) }?;
+        b.fill(card, &noise.cast()?);
+
+        b.line(card, 1.0, &b.solid(g.edge)?);
+        let top = [(0.0, g.edge_top), (1.0, faded(g.edge_top))];
+        b.line(card, 1.0, &b.linear((x, y), (x, y + 28.0), &top)?);
+        let rim = [(0.0, g.rim[0]), (0.20, g.rim[1]), (0.44, faded(g.rim[1]))];
+        b.line(card, 1.5, &b.linear((x, y), (x + w, y + h), &rim)?);
+        if self.alone {
+            let line = match self.theme {
+                Theme::Dark => Paint {
+                    rgb: Rgb(0, 0, 0),
+                    alpha: 400,
+                },
+                Theme::Light => Paint {
+                    rgb: g.text,
+                    alpha: 140,
+                },
+            };
+            b.line(card, 1.0, &b.solid(line)?);
+        }
+        Ok(())
+    }
+}
+
+/// A card in the user's own colours, for high contrast.
+pub fn plain_card(dc: &ID2D1DeviceContext, area: [f32; 4], colors: &SystemColors) -> Done {
+    let (b, card) = (Brush(dc), Shape(area, 8.0));
+    b.fill(card, &b.solid(solid(colors.window))?);
+    b.line(card, 2.0, &b.solid(solid(colors.window_text))?);
+    Ok(())
+}
+
+/// What the light around a card depends on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Glowing {
+    /// The card's width, height and radius.
+    pub card: (f32, f32),
+    pub radius: f32,
+    pub theme: Theme,
+    pub live: bool,
+    /// The question's card has half of it.
+    pub half: bool,
+}
+
+/// Draw something, then all of it out of focus.
+fn blurred(
+    dc: &ID2D1DeviceContext,
+    sigma: f32,
+    opacity: f32,
+    draw: impl FnOnce(&Brush) -> Done,
+) -> windows::core::Result<()> {
+    let (mut dpi, mut dpi_y) = (96.0, 96.0);
+    // SAFETY: valid out pointers, structures that outlive the calls, and a
+    // context of this thread; the first target is put back in any case.
+    unsafe {
+        dc.GetDpi(&mut dpi, &mut dpi_y);
+        let onto = dc.GetTarget()?;
+        let sheet = dc.CreateBitmap(dc.GetPixelSize(), None, 0, &properties(D2D1_BITMAP_OPTIONS_TARGET, dpi))?;
+        dc.SetTarget(&sheet);
+        dc.Clear(None);
+        // Finished before the blur reads it. Without this an NVIDIA driver
+        // sometimes gave a light more than half as strong again.
+        let drawn = draw(&Brush(dc)).and_then(|()| dc.Flush(None, None));
+        dc.SetTarget(&onto);
+        drawn?;
+        let blur = dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+        blur.SetInput(0, &sheet, true);
+        let deviation = D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32;
+        blur.SetValue(deviation, D2D1_PROPERTY_TYPE_FLOAT, &sigma.to_ne_bytes())?;
+        let border = D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32;
+        blur.SetValue(border, D2D1_PROPERTY_TYPE_ENUM, &D2D1_BORDER_MODE_SOFT.0.to_ne_bytes())?;
+        let weaker = dc.CreateEffect(&CLSID_D2D1Opacity)?;
+        weaker.SetInput(0, &blur.GetOutput()?, true);
+        let strength = D2D1_OPACITY_PROP_OPACITY.0 as u32;
+        weaker.SetValue(strength, D2D1_PROPERTY_TYPE_FLOAT, &opacity.to_ne_bytes())?;
+        dc.DrawImage(
+            &weaker.GetOutput()?,
+            None,
+            None,
+            D2D1_INTERPOLATION_MODE_LINEAR,
+            D2D1_COMPOSITE_MODE_SOURCE_OVER,
+        );
+    }
+    Ok(())
+}
+
+impl Glowing {
+    /// With the card's corner at `REACH`, and nothing where the card is.
+    pub fn paint(&self, dc: &ID2D1DeviceContext) -> Done {
+        let g = Glass::get(self.theme);
+        let (w, h) = self.card;
+        let reach = REACH as f32;
+        let card = Shape([reach, reach, w, h], self.radius);
+        for Shadow {
+            paint,
+            down,
+            sigma,
+            inside,
+        } in glass::shadows(self.theme)
+        {
+            blurred(dc, sigma, 1.0, |b| {
+                let Shape([x, y, w, h], radius) = card.inside(inside);
+                b.fill(Shape([x, y + down, w, h], radius), &b.solid(paint)?);
+                Ok(())
+            })?;
+        }
+        let shown = f32::from(g.halo_percent) / if self.half { 200.0 } else { 100.0 };
+        blurred(dc, glass::HALO_SIGMA, shown, |b| self.lights(b))?;
+        let nothing = Brush(dc).solid(Paint {
+            rgb: Rgb(0, 0, 0),
+            alpha: 0,
+        })?;
+        // SAFETY: a context of this thread.
+        unsafe {
+            dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            Brush(dc).fill(card, &nothing);
+            dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        }
+        Ok(())
+    }
+
+    fn lights(&self, b: &Brush) -> Done {
+        let around = AROUND as f32;
+        let (w, h) = (self.card.0 + 2.0 * around, self.card.1 + 2.0 * around);
+        let from = (REACH - AROUND) as f32;
+        let paint = |of: Glow, percent: u16| Paint {
+            rgb: of.rgb(),
+            alpha: percent * 10,
+        };
+        let clip = Shape([from, from, w, h], 0.0).d2d().rect;
+        // SAFETY: a structure that outlives the call; popped below.
+        unsafe { b.0.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED) };
+        let drawn = glass::halo(self.live).into_iter().try_for_each(|light| {
+            match light {
+                Light::Ellipse {
+                    of,
+                    percent,
+                    centre,
+                    radii,
+                    gone,
+                } => {
+                    let middle = (from + centre.0 * w, from + centre.1 * h);
+                    let radii = (radii.0 * w * gone, radii.1 * h * gone);
+                    let mut round = D2D1_ELLIPSE {
+                        radiusX: radii.0,
+                        radiusY: radii.1,
+                        ..Default::default()
+                    };
+                    (round.point.X, round.point.Y) = middle;
+                    // SAFETY: a structure that outlives the call.
+                    unsafe { b.0.FillEllipse(&round, &b.radial(middle, radii, paint(of, percent))?) };
+                }
+                Light::Beam {
+                    top,
+                    width,
+                    height,
+                    degrees,
+                    around,
+                    stops,
+                } => {
+                    let bar = [from, from + top * h, width * w, height];
+                    let stops = stops.map(|(at, of, percent)| (at, paint(of, percent)));
+                    let brush = b.linear((bar[0], bar[1]), (bar[0] + bar[2], bar[1]), &stops)?;
+                    let (px, py) = (bar[0] + around * bar[2], bar[1] + height / 2.0);
+                    let (sin, cos) = degrees.to_radians().sin_cos();
+                    let mut turn = Default::default();
+                    // SAFETY: valid pointers; the turn is taken back.
+                    unsafe {
+                        b.0.GetTransform(&mut turn);
+                        let before = turn;
+                        (turn.M11, turn.M12, turn.M21, turn.M22) = (cos, sin, -sin, cos);
+                        (turn.M31, turn.M32) = (px - px * cos + py * sin, py - px * sin - py * cos);
+                        b.0.SetTransform(&turn);
+                        b.fill(Shape(bar, height / 2.0), &brush);
+                        b.0.SetTransform(&before);
+                    }
+                }
+            }
+            Ok(())
+        });
+        // SAFETY: pushed above.
+        unsafe { b.0.PopAxisAlignedClip() };
+        drawn
+    }
+}
+
+/// The light around a card, in a window of its own right above it. Clicks
+/// pass through it, and it is in no capture.
+pub struct Halo {
+    surface: Surface,
+    window: Window,
+    /// What is on it.
+    painted: Option<(Glowing, u32)>,
+}
+
+impl Halo {
+    /// An error when Windows would show it in captures: the card then does
+    /// without ([`Card::alone`]).
+    pub fn new(devices: &Devices, card: HWND) -> Result<Halo, String> {
+        static CLASS: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+        CLASS
+            .get_or_init(|| window::register(HALO_CLASS, Some(window::quiet)))
+            .clone()?;
+        let window = window::create(&Spec {
+            class: HALO_CLASS,
+            title: w!("Parachute light"),
+            style: WS_POPUP,
+            ex_style: WS_EX_LAYERED
+                | WS_EX_TRANSPARENT
+                | WS_EX_NOACTIVATE
+                | WS_EX_TOOLWINDOW
+                | WS_EX_NOREDIRECTIONBITMAP,
+            rect: [0, 0, 1, 1],
+            owner: Some(card),
+        })?;
+        if !window.excluded() {
+            return Err("Windows would show the light around a window in captures, so there is none".into());
+        }
+        // SAFETY: a window of this thread.
+        unsafe { SetLayeredWindowAttributes(window.hwnd, COLORREF(0), 255, LWA_ALPHA) }
+            .map_err(|e| format!("light: {e}"))?;
+        let surface = Surface::new(devices, window.hwnd, (1, 1), 96).map_err(|e| format!("light: {e}"))?;
+        Ok(Halo {
+            surface,
+            window,
+            painted: None,
+        })
+    }
+
+    /// Around a card at this place (left, top, width, height in pixels).
+    /// `glow.card` is taken from there.
+    pub fn follow(&mut self, card: [i32; 4], dpi: u32, glow: Glowing) -> Done {
+        let reach = crate::theme::scale(REACH, dpi);
+        let size = (card[2] + 2 * reach, card[3] + 2 * reach);
+        let part = |v: i32| v as f32 * 96.0 / dpi as f32;
+        let glow = Glowing {
+            card: (part(card[2]), part(card[3])),
+            ..glow
+        };
+        // SAFETY: a window of this thread.
+        unsafe {
+            let flags = SWP_NOACTIVATE | SWP_NOZORDER;
+            SetWindowPos(
+                self.window.hwnd,
+                None,
+                card[0] - reach,
+                card[1] - reach,
+                size.0,
+                size.1,
+                flags,
+            )?;
+        }
+        if self.painted != Some((glow, dpi)) {
+            self.painted = None;
+            self.surface.resize(size, dpi)?;
+            self.surface.frame(|dc| glow.paint(dc))?;
+            self.painted = Some((glow, dpi));
+        }
+        Ok(())
+    }
+
+    pub fn show(&self, yes: bool) {
+        match yes {
+            // It is in no capture, so it may be there during one.
+            true => drop(self.window.show_as(true, true)),
+            false => self.window.hide(),
+        }
+    }
+
+    pub fn hwnd(&self) -> HWND {
+        self.window.hwnd
+    }
+}
+
+/// The look for a window now; None when nothing can be drawn.
+pub fn look(devices: Option<&Devices>) -> Option<Look> {
+    glass::look(&facts(devices.map_or(Device::None, |d| d.kind)))
+}

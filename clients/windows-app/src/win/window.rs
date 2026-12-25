@@ -1,17 +1,17 @@
 //! The one place that makes a top-level window. Each is left out of every
 //! capture, and Windows is asked whether it really is.
 
-use windows::Win32::Foundation::{HINSTANCE, HWND, POINT, RECT};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetCursorPos, GetWindowDisplayAffinity, HCURSOR, HWND_TOPMOST, IDC_ARROW,
-    LoadCursorW, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowDisplayAffinity, HCURSOR, HWND_TOPMOST,
+    IDC_ARROW, LoadCursorW, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WNDCLASSW, WNDPROC,
+    WINDOW_STYLE, WM_CLOSE, WNDCLASSW, WNDPROC,
 };
 use windows::core::PCWSTR;
 
@@ -42,6 +42,16 @@ pub fn register(class: PCWSTR, procedure: WNDPROC) -> Result<(), String> {
     Ok(())
 }
 
+/// For a window that only shows something.
+pub extern "system" fn quiet(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        // Only this program takes it away.
+        WM_CLOSE => LRESULT(0),
+        // SAFETY: default handling.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
 pub struct Spec {
     pub class: PCWSTR,
     pub title: PCWSTR,
@@ -49,6 +59,8 @@ pub struct Spec {
     pub ex_style: WINDOW_EX_STYLE,
     /// Left, top, width, height in physical pixels.
     pub rect: [i32; 4],
+    /// It stays right above this one, and goes with it.
+    pub owner: Option<HWND>,
 }
 
 /// A top-level window of this program, made hidden. Destroyed when it drops.
@@ -70,7 +82,7 @@ pub fn create(spec: &Spec) -> Result<Window, String> {
             spec.rect[1],
             spec.rect[2],
             spec.rect[3],
-            None,
+            spec.owner,
             None,
             Some(instance()),
             None,

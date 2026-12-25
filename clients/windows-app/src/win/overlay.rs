@@ -16,7 +16,7 @@ use freefall_client_core::draw::board::{Item, Rect};
 use freefall_client_core::draw::place::{Font, Screen, TextMeasure};
 use freefall_client_core::privacy::TargetBinding;
 use freefall_windows::win::{capture, probe};
-use windows::Win32::Foundation::{COLORREF, CloseHandle, E_POINTER, HANDLE, HMODULE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
     D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
@@ -25,11 +25,9 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND,
     D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
     D2D1_ELLIPSE, D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateDevice, ID2D1Bitmap1, ID2D1Brush, ID2D1Device, ID2D1DeviceContext,
-    ID2D1Factory, ID2D1PathGeometry, ID2D1StrokeStyle,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1Bitmap1, ID2D1Brush, ID2D1Device, ID2D1DeviceContext, ID2D1Factory,
+    ID2D1PathGeometry, ID2D1StrokeStyle,
 };
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
-use windows::Win32::Graphics::Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice};
 use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionTarget, IDCompositionVisual2,
 };
@@ -48,13 +46,14 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DispatchMessageW, FindWindowW, HWND_TOPMOST, IsWindowVisible, LWA_ALPHA, MSG, MWMO_INPUTAVAILABLE,
-    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, SystemParametersInfoW, WM_CLOSE,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
-use windows::core::{BOOL, HSTRING, Interface, PCWSTR, w};
+use windows::core::{HSTRING, Interface, PCWSTR, w};
 
+use super::glass::{self, Devices};
 use super::window::{self, Spec, Window};
 use super::{PILL_CLASS, paint};
 use crate::overlay::{Ink, Layer, Next, Order, Paint};
@@ -399,19 +398,9 @@ struct Taste {
 
 impl Taste {
     fn now() -> Taste {
-        let mut moves = BOOL(1);
-        // SAFETY: a valid out pointer; a failure leaves it on.
-        unsafe {
-            let _ = SystemParametersInfoW(
-                SPI_GETCLIENTAREAANIMATION,
-                0,
-                Some((&raw mut moves).cast()),
-                Default::default(),
-            );
-        }
         Taste {
             palette: paint::palette(),
-            still: !moves.as_bool(),
+            still: !glass::moves(),
         }
     }
 }
@@ -439,8 +428,8 @@ struct Sheet {
 impl Easel {
     fn new() -> Result<Easel, String> {
         let screens = capture::screens();
-        let (dxgi, device) = devices().map_err(|e| format!("graphics: {e}"))?;
-        let sheets = screens.iter().map(|s| Sheet::new(&dxgi, &device, s.bounds));
+        let Devices { dxgi, d2d, .. } = Devices::new().map_err(|e| format!("graphics: {e}"))?;
+        let sheets = screens.iter().map(|s| Sheet::new(&dxgi, &d2d, s.bounds));
         Ok(Easel {
             sheets: sheets.collect::<Result<_, _>>()?,
             screens,
@@ -472,33 +461,6 @@ impl Easel {
     }
 }
 
-fn devices() -> windows::core::Result<(IDXGIDevice, ID2D1Device)> {
-    let made = |kind| {
-        let mut d3d = None;
-        // SAFETY: a valid out pointer; the object releases itself.
-        unsafe {
-            D3D11CreateDevice(
-                None,
-                kind,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut d3d),
-                None,
-                None,
-            )?;
-        }
-        d3d.ok_or_else(|| windows::core::Error::from(E_POINTER))?
-            .cast::<IDXGIDevice>()
-    };
-    // Without a graphics card Windows draws with the processor (WARP).
-    let dxgi = made(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| made(D3D_DRIVER_TYPE_WARP))?;
-    // SAFETY: a live device.
-    let device = unsafe { D2D1CreateDevice(&dxgi, None) }?;
-    Ok((dxgi, device))
-}
-
 impl Sheet {
     fn new(dxgi: &IDXGIDevice, device: &ID2D1Device, bounds: Rect) -> Result<Sheet, String> {
         let window = window::create(&Spec {
@@ -512,6 +474,7 @@ impl Sheet {
                 | WS_EX_TOOLWINDOW
                 | WS_EX_NOREDIRECTIONBITMAP,
             rect: bounds.map(|v| v as i32),
+            owner: None,
         })?;
         if !window.excluded() {
             return Err("Windows would show the drawings in captures, so there are none".into());

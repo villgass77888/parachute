@@ -206,6 +206,7 @@ fn light_app(rect: [i32; 4]) -> Window {
         style: WS_POPUP,
         ex_style: WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         rect,
+        owner: None,
     })
     .unwrap();
     // SAFETY: a window of this thread.
@@ -298,6 +299,7 @@ fn a_box_is_on_the_button_in_no_frame_and_takes_no_click() {
         style: WS_OVERLAPPEDWINDOW,
         ex_style: WINDOW_EX_STYLE(0),
         rect: [100, 100, 600, 400],
+        owner: None,
     })
     .unwrap();
     drop(under);

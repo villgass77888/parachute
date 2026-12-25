@@ -83,6 +83,7 @@ pub fn create(tell: Box<dyn Fn(Event)>) -> Result<(), String> {
         style: WS_POPUP,
         ex_style: WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         rect: [0; 4],
+        owner: None,
     })?;
     OPEN.set(Some(Rc::new(Open {
         window,
