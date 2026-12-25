@@ -7,6 +7,7 @@ pub mod autostart;
 mod controls;
 pub mod cred_manager;
 pub mod engine;
+pub mod overlay;
 mod pages;
 mod paint;
 pub mod pill;
@@ -27,6 +28,7 @@ use crate::args::Start;
 /// and the tests find a running app by it.
 pub use app::TRAY_CLASS;
 pub use ask_box::WINDOW_CLASS;
+pub use overlay::OVERLAY_CLASS;
 pub use pages::PAGES_CLASS;
 pub use pill::PILL_CLASS;
 pub use settings_window::SETTINGS_CLASS;

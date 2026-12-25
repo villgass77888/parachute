@@ -374,7 +374,8 @@ pub fn connector(d: &Drawing, p: &Placed) -> Option<[At; 2]> {
     ((to.0 - from.0).hypot(to.1 - from.1) > 12.0 * p.scale).then_some([from, to])
 }
 
-fn length(line: &[At]) -> f64 {
+/// In pixels.
+pub fn length(line: &[At]) -> f64 {
     line.windows(2).map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1)).sum()
 }
 
@@ -405,6 +406,12 @@ pub fn draw_time(d: &Drawing, p: &Placed) -> Duration {
     };
     let pace = f64::from(d.speed.unwrap_or(pace)) * p.scale;
     Duration::from_secs_f64((length(&p.points) / pace).clamp(0.2, 6.0))
+}
+
+/// The part of the screen the agent's pointer covers with its tip at `at`: the
+/// arrow below and right of it, and the ring around it when it arrives.
+pub fn pointer_covers(at: At, scale: f64) -> Rect {
+    [at.0 - 14.0 * scale, at.1 - 14.0 * scale, 42.0 * scale, 42.0 * scale]
 }
 
 /// Every part of the screen the drawing covers, a little generously.

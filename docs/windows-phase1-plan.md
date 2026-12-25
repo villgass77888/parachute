@@ -317,7 +317,7 @@ silently drops the Windows branches in core and the `platform` field.
    .venv\Scripts\python.exe scripts\ci\gate.py leaks
    .venv\Scripts\python.exe scripts\ci\gate.py conflicts
    ```
-   Baseline to hold: 623 Rust tests pass (since PR 20), clippy clean.
+   Baseline to hold: 632 Rust tests pass (since PR 21), clippy clean.
    - **Linux view** (needs yes C once: `rustup target add
      x86_64-unknown-linux-gnu --toolchain 1.98.1`). For every PR that
      touches `clients/core`, `clients/protocol`, `clients/linux` or the new
@@ -1183,6 +1183,8 @@ drawing over another app's window. Each client error. One Esc clears and
 Esc twice still stops. The spec tests.
 
 ### PR 21: overlay windows and renderer
+
+**Built**, in review. Results in the progress log.
 
 **Goal.** Pixels on screen, on the design PR 7 proved.
 

@@ -8,6 +8,9 @@
 //! to it: the same window, allowed into the capture, is in the frame.
 #![cfg(windows)]
 
+#[path = "common/frame.rs"]
+mod frame;
+
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -15,7 +18,7 @@ use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::time::Duration;
 
-use freefall_client_core::backend::{Backends, Frame};
+use freefall_client_core::backend::Backends;
 use freefall_client_core::lines::Button;
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{self, CaptureScope};
@@ -43,14 +46,8 @@ use windows::Win32::Graphics::DirectComposition::{
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{CreateSolidBrush, UpdateWindow};
-use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat24bppBGR, IWICImagingFactory, WICBitmapDitherTypeNone,
-    WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
-};
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Controls::{COMBOBOXINFO, GetComboBoxInfo};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
-use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
     CB_SETCURSEL, CB_SHOWDROPDOWN, CBN_SELENDOK, DefWindowProcW, DispatchMessageW, FindWindowW, GetCursorPos,
     GetDlgItem, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowRect, GetWindowTextLengthW,
@@ -226,9 +223,9 @@ fn magenta_in(b: &mut Backends, at: [i32; 4]) -> f64 {
     // The first frame of a stream may be older than the window.
     let _ = b.capture.grab(1, &plan).unwrap();
     std::thread::sleep(Duration::from_millis(100));
-    let frame = b.capture.grab(1, &plan).unwrap();
-    let (rows, stride) = pixels(&frame);
-    let scale = f64::from(frame.width) / display[2];
+    let shot = b.capture.grab(1, &plan).unwrap();
+    let (rows, stride) = frame::pixels(&shot);
+    let scale = f64::from(shot.width) / display[2];
     let edge = |v: i32| (f64::from(v) * scale) as usize;
     let mut pointer = POINT::default();
     // SAFETY: a plain out structure.
@@ -247,33 +244,6 @@ fn magenta_in(b: &mut Backends, at: [i32; 4]) -> f64 {
         }
     }
     hits as f64 / all as f64
-}
-
-/// The frame's pixels, three bytes each: blue, green, red.
-fn pixels(frame: &Frame) -> (Vec<u8>, usize) {
-    // SAFETY: COM is ready on this thread; the buffer has the size given.
-    unsafe {
-        let factory: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap();
-        let stream = SHCreateMemStream(Some(&frame.jpeg)).unwrap();
-        let decoder = factory
-            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
-            .unwrap();
-        let bgr = factory.CreateFormatConverter().unwrap();
-        bgr.Initialize(
-            &decoder.GetFrame(0).unwrap(),
-            &GUID_WICPixelFormat24bppBGR,
-            WICBitmapDitherTypeNone,
-            None,
-            0.0,
-            WICBitmapPaletteTypeCustom,
-        )
-        .unwrap();
-        let stride = frame.width as usize * 3;
-        let mut out = vec![0; stride * frame.height as usize];
-        bgr.CopyPixels(std::ptr::null(), stride as u32, &mut out).unwrap();
-        (out, stride)
-    }
 }
 
 fn listed(w: &Window) -> (usize, RawWindow) {
