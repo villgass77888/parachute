@@ -25,8 +25,8 @@ pub struct View {
     pub answer: String,
     pub problem: Option<String>,
     pub retry: bool,
-    /// What the button that opens the microphone says.
-    pub talk: &'static str,
+    /// The user speaks, or is about to.
+    pub hears: Option<Hears>,
     pub shortcut: String,
     /// The state in one word.
     pub chip: &'static str,
@@ -34,6 +34,26 @@ pub struct View {
     pub asked: Option<String>,
     /// Nothing can be asked yet.
     pub no_model: bool,
+}
+
+/// The microphone, from when it is asked for until it is closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hears {
+    /// It is open.
+    pub open: bool,
+    /// The user holds the keys; else a button was pressed.
+    pub by_key: bool,
+}
+
+/// What only the window knows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Now {
+    /// The answer it shows is on the clipboard.
+    pub copied: bool,
+    /// How loud it was, the last moment last; [`BARS`] of them.
+    pub levels: Vec<u8>,
+    /// The microphone is open for so long.
+    pub seconds: u64,
 }
 
 pub const TITLE: i32 = 200;
@@ -61,6 +81,12 @@ pub const MODE_FIRST: i32 = 220;
 /// Opens the settings, beside the words that no model is chosen.
 pub const PICK: i32 = 218;
 
+/// What was said is forgotten.
+pub const CANCEL: i32 = 219;
+
+/// So many looks at the level are shown.
+pub const BARS: usize = 42;
+
 pub const WIDTH: i32 = 440;
 /// The top of the box, to move it by.
 pub const HEADER: i32 = 56;
@@ -71,10 +97,11 @@ const ANSWER_LEAST: i32 = 68;
 const ASKED_MOST: i32 = 80;
 
 /// The order of Tab and of screen readers. What is not here comes first.
-const ORDER: [i32; 22] = [
+const ORDER: [i32; 23] = [
     TITLE,
     FIELD,
     SEND,
+    CANCEL,
     TALK,
     ASKED,
     MODE,
@@ -97,24 +124,29 @@ const ORDER: [i32; 22] = [
 ];
 
 /// All of the box, for a screen that is `work` high without the taskbar.
-/// `copied`: the answer it shows is on the clipboard.
-pub fn page(view: &View, copied: bool, m: &dyn Measure, work: i32) -> Page {
-    let normal = arrange(view, copied, m, false, ANSWER_MOST);
+pub fn page(view: &View, now: &Now, m: &dyn Measure, work: i32) -> Page {
+    let normal = arrange(view, now, m, false, ANSWER_MOST);
     if !glass::compact(normal.size.1, work) {
         return normal;
     }
-    let small = arrange(view, copied, m, true, ANSWER_MOST);
+    let small = arrange(view, now, m, true, ANSWER_MOST);
     match small.size.1 + 24 - work {
-        over if over > 0 => arrange(view, copied, m, true, (ANSWER_MOST - over).max(ANSWER_LEAST)),
+        over if over > 0 => arrange(view, now, m, true, (ANSWER_MOST - over).max(ANSWER_LEAST)),
         _ => small,
     }
 }
 
-fn arrange(view: &View, copied: bool, m: &dyn Measure, compact: bool, answer_most: i32) -> Page {
+fn arrange(view: &View, now: &Now, m: &dyn Measure, compact: bool, answer_most: i32) -> Page {
     let (top, side) = if compact { (14, 18) } else { (20, 24) };
     let mut f = Flow::new(m, compact, (side, WIDTH - side), top);
     let (left, right) = (f.left, f.right);
     let one_line = |font: Font, text: &str| m.size(font, text, 1000).0;
+    // An old answer is not in the way of the next request.
+    let answer = if view.busy || view.hears.is_none() {
+        view.answer.as_str()
+    } else {
+        ""
+    };
 
     let y = f.y;
     f.put(PLAIN, Kind::Mark, "", [left, y + 4, 28, 28]);
@@ -123,7 +155,11 @@ fn arrange(view: &View, copied: bool, m: &dyn Measure, compact: bool, answer_mos
     let (close, gear) = ([right - 36, y, 36, 36], [right - 76, y, 36, 36]);
     f.put(CLOSE, Kind::IconButton(Icon::Close), "Close", close);
     f.put(SETTINGS, Kind::IconButton(Icon::Gear), "Settings", gear);
-    let dot = if view.busy { Dot::Live } else { Dot::Ready };
+    let dot = if view.busy || view.hears.is_some_and(|h| h.open) {
+        Dot::Live
+    } else {
+        Dot::Ready
+    };
     let wide = layout::chip_width(m, view.chip, dot);
     f.put(CHIP, Kind::Chip(dot), view.chip, [gear[0] - 8 - wide, y + 6, wide, 24]);
     f.y += 36;
@@ -131,6 +167,8 @@ fn arrange(view: &View, copied: bool, m: &dyn Measure, compact: bool, answer_mos
 
     if view.busy {
         f.put(PLAIN, Kind::Working, "", [0, 0, WIDTH, 3]);
+    }
+    if view.busy || view.hears.is_some() {
         f.text(STATE, Font::Title, Ink::Text, &view.state);
         f.gap(12);
     } else if !compact {
@@ -138,29 +176,34 @@ fn arrange(view: &View, copied: bool, m: &dyn Measure, compact: bool, answer_mos
         f.gap(12);
     }
 
-    let y = f.y;
-    let (hint, room) = if view.busy {
-        ("One request at a time", 56)
-    } else {
-        ("Type it, or press the microphone", 100)
-    };
-    let field = layout::Field {
-        large: true,
-        secret: false,
-        hint: hint.into(),
-        room,
-    };
-    f.put(FIELD, Kind::Field(field), ASK, [left, y, right - left, 56]);
-    let mut talk = [right - 46, y + 10, 36, 36];
-    if !view.busy {
-        f.put(SEND, Kind::Round(Icon::Send), "Send", [right - 48, y + 8, 40, 40]);
-        talk[0] = right - 92;
+    match view.hears {
+        Some(hears) => listening(&mut f, hears, now),
+        None => {
+            let y = f.y;
+            let (hint, room) = if view.busy {
+                ("One request at a time", 56)
+            } else {
+                ("Type it, or press the microphone", 100)
+            };
+            let field = layout::Field {
+                large: true,
+                secret: false,
+                hint: hint.into(),
+                room,
+            };
+            f.put(FIELD, Kind::Field(field), ASK, [left, y, right - left, 56]);
+            let mut talk = [right - 46, y + 10, 36, 36];
+            if !view.busy {
+                f.put(SEND, Kind::Round(Icon::Send), "Send", [right - 48, y + 8, 40, 40]);
+                talk[0] = right - 92;
+            }
+            f.put(TALK, Kind::IconButton(Icon::Microphone), "Talk", talk);
+            f.y += 56;
+        }
     }
-    f.put(TALK, Kind::IconButton(Icon::Microphone), view.talk, talk);
-    f.y += 56;
 
-    if view.busy {
-        if let Some(asked) = &view.asked {
+    if view.busy || view.hears.is_some() {
+        if let Some(asked) = view.asked.as_ref().filter(|_| view.hears.is_none()) {
             f.gap(12);
             let (y, wide) = (f.y, right - left - 32);
             let high = f.height(Font::Body, asked, wide).min(ASKED_MOST);
@@ -176,7 +219,7 @@ fn arrange(view: &View, copied: bool, m: &dyn Measure, compact: bool, answer_mos
             f.put(ASKED, Kind::Text(Font::Body, Ink::Text), asked, words);
             f.y += high + 44;
         }
-        f.gap(12);
+        f.gap(if view.hears.is_some() { 16 } else { 12 });
         let y = f.y;
         let name = mode_name(view.mode);
         let wide = layout::chip_width(m, name, Dot::None);
@@ -200,7 +243,7 @@ fn arrange(view: &View, copied: bool, m: &dyn Measure, compact: bool, answer_mos
     f.gap(16);
     f.strip(WHO, Icon::Look, &view.who);
 
-    if !view.answer.is_empty() {
+    if !answer.is_empty() {
         f.gap(16);
         let y = f.y;
         let label = "Parachute says";
@@ -216,9 +259,9 @@ fn arrange(view: &View, copied: bool, m: &dyn Measure, compact: bool, answer_mos
         f.gap(8);
         // Windows' own letters in the control are a little wider than ours.
         let wide = (right - left - 18 - 6 - layout::STRIP) * 24 / 25;
-        let high = (f.height(Font::Body, &view.answer, wide) + 28).min(answer_most);
+        let high = (f.height(Font::Body, answer, wide) + 28).min(answer_most);
         let at = [left, f.y, right - left, high];
-        f.put(ANSWER, Kind::Area(label), &view.answer, at);
+        f.put(ANSWER, Kind::Area(label), answer, at);
         f.y += high;
     }
     if let Some(problem) = &view.problem {
@@ -242,13 +285,13 @@ fn arrange(view: &View, copied: bool, m: &dyn Measure, compact: bool, answer_mos
     f.gap(16);
 
     let (mut end, mut line) = (right, layout::CAP_HEIGHT);
-    if view.busy || !view.answer.is_empty() {
+    if view.busy || !answer.is_empty() {
         line = 32;
         let y = f.y;
         end = if view.busy {
             f.button(STOP, Kind::QuietSmall(Some(Icon::Stop)), "Stop", right, (y, line))
         } else {
-            let (icon, label) = if copied {
+            let (icon, label) = if now.copied {
                 (Icon::Tick, "Copied")
             } else {
                 (Icon::Copy, "Copy")
@@ -256,13 +299,15 @@ fn arrange(view: &View, copied: bool, m: &dyn Measure, compact: bool, answer_mos
             f.button(COPY, Kind::QuietSmall(Some(icon)), label, right, (y, line))
         } - 12;
     }
-    let text = if view.busy {
-        "Esc Esc stops it too"
-    } else {
-        &view.shortcut
+    let text = match view.hears {
+        _ if view.busy => "Esc Esc stops it too",
+        None => &view.shortcut,
+        Some(Hears { open: false, .. }) => "The microphone is not on yet.",
+        Some(Hears { by_key: true, .. }) => "The microphone is on. Nothing is sent until you let go.",
+        Some(_) => "The microphone is on. Nothing is sent until you press Done.",
     };
     let mut keys_from = left;
-    if !view.busy && view.answer.is_empty() {
+    if !view.busy && view.hears.is_none() && answer.is_empty() {
         // The state, and the keys behind it where both fit.
         let y = f.y;
         let pick = view.no_model.then_some(Kind::QuietSmall(Some(Icon::Gear)));
@@ -305,6 +350,64 @@ fn arrange(view: &View, copied: bool, m: &dyn Measure, compact: bool, answer_mos
     let place = |id: i32| ORDER.iter().position(|o| *o == id).map_or(0, |n| n + 1);
     f.parts.sort_by_key(|p| place(p.id));
     f.page(WIDTH, top)
+}
+
+/// Where the field was, while the user speaks.
+fn listening(f: &mut Flow, hears: Hears, now: &Now) {
+    const ORB: i32 = 40;
+    let (left, right, top) = (f.left, f.right, f.y);
+    let (from, to) = (left + 18, right - 18);
+    let words = match hears {
+        Hears { open: false, .. } => "You can speak in a moment.",
+        Hears { by_key: true, .. } => "What Parachute heard shows here when you let go.",
+        _ => "What Parachute heard shows here when you press Done.",
+    };
+    let high = f.height(Font::Body, words, to - from);
+    f.put(
+        PLAIN,
+        Kind::Well(hears.open),
+        "",
+        [left, top, right - left, 16 + ORB + 12 + high + 16],
+    );
+    f.put(PLAIN, Kind::Orb(hears.open), "", [from, top + 16, ORB, ORB]);
+    if hears.open {
+        let time = format!("{}:{:02}", now.seconds / 60, now.seconds % 60);
+        // As wide as any time, so that nothing moves when it goes on.
+        let (wide, line) = f.m.size(Font::Caption, "00:00", 1000);
+        let at = [to - wide, top + 16 + (ORB - line) / 2, wide, line];
+        f.put(PLAIN, Kind::Text(Font::Caption, Ink::Muted), &time, at);
+        let (bars, end) = (from + ORB + 14, to - wide - 12);
+        let n = usize::try_from((end - bars) / layout::BAR_STEP).unwrap_or(0);
+        // The last moment is always there.
+        let shown = now.levels[now.levels.len().saturating_sub(n)..].to_vec();
+        let wide = shown.len() as i32 * layout::BAR_STEP;
+        if wide > 0 {
+            f.put(
+                PLAIN,
+                Kind::Bars(shown),
+                "",
+                [bars, top + 16 + (ORB - 32) / 2, wide, 32],
+            );
+        }
+    }
+    let at = [from, top + 16 + ORB + 12, to - from, high];
+    f.put(PLAIN, Kind::Text(Font::Body, Ink::Muted), words, at);
+    f.y = at[1] + high + 16;
+    f.gap(12);
+
+    let (y, line) = (f.y, 40);
+    let cancel = left + f.button_width(&Kind::Quiet(None), "Cancel");
+    f.button(CANCEL, Kind::Quiet(None), "Cancel", cancel, (y, line));
+    if hears.by_key {
+        // No button to press: the hands are on the keys.
+        let says = "Let go of the keys to send";
+        let (wide, high) = f.m.size(Font::Sub, says, right - cancel - 12);
+        let at = [right - wide, y + (line - high) / 2, wide, high];
+        f.put(PLAIN, Kind::Text(Font::Sub, Ink::Muted), says, at);
+    } else {
+        f.button(TALK, Kind::Main(Some(Icon::Tick)), "Done", right, (y, line));
+    }
+    f.y += line;
 }
 
 /// The box asks this, and its field has it as its name.
@@ -430,11 +533,19 @@ pub(crate) mod tests {
             answer: String::new(),
             problem: None,
             retry: false,
-            talk: "Talk",
+            hears: None,
             shortcut: "Ctrl+Alt+Space opens this box".into(),
             chip: "Ready",
             asked: None,
             no_model: false,
+        }
+    }
+
+    fn now() -> Now {
+        Now {
+            levels: vec![90; BARS],
+            seconds: 6,
+            ..Now::default()
         }
     }
 
@@ -453,7 +564,17 @@ pub(crate) mod tests {
             ..view()
         };
         let long = "Many words that go on and on. ".repeat(40);
+        let hears = |open, by_key, view: &View| View {
+            state: if open { "Listening" } else { "Starting the microphone" }.into(),
+            chip: if open { "Listening" } else { "Starting" },
+            hears: Some(Hears { open, by_key }),
+            ..view.clone()
+        };
         vec![
+            ("starting", hears(false, true, &view())),
+            ("keys held", hears(true, true, &answer)),
+            ("speaking", hears(true, false, &view())),
+            ("speaking while it works", hears(true, false, &working)),
             ("idle", view()),
             (
                 "two shortcuts",
@@ -506,7 +627,7 @@ pub(crate) mod tests {
         // and of a small screen at 150 %.
         for work in [1032, 816, 672, 464] {
             for (name, view) in views() {
-                let page = page(&view, false, &fake::Letters, work);
+                let page = page(&view, &now(), &fake::Letters, work);
                 fake::check(&page, &format!("{name}, {work}"));
                 // The last: words that no real request makes so long.
                 if !name.starts_with("long") && !name.contains("and an") {
@@ -518,16 +639,16 @@ pub(crate) mod tests {
 
     #[test]
     fn the_box_is_as_high_as_it_was_drawn() {
-        let high = |n: usize, work| page(&views()[n].1, false, &fake::Letters, work).size.1;
-        assert_eq!(high(0, 1032), 388);
-        assert!(high(0, 400) < 300, "small on a small screen: {}", high(0, 400));
+        let high = |work| page(&view(), &now(), &fake::Letters, work).size.1;
+        assert_eq!(high(1032), 388);
+        assert!(high(400) < 300, "small on a small screen: {}", high(400));
     }
 
     #[test]
     fn who_receives_data_and_the_mode_are_always_there_in_full() {
         for (name, view) in views() {
             for work in [1032, 464] {
-                let page = page(&view, false, &fake::Letters, work);
+                let page = page(&view, &now(), &fake::Letters, work);
                 for (id, text) in [(WHO, view.who.as_str()), (MEANING, view.meaning)] {
                     let part = page.parts.iter().find(|p| p.id == id).unwrap();
                     assert_eq!(part.text, text, "{name}");
@@ -542,9 +663,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_microphone_looks_open_only_while_it_is() {
+        for (name, view) in views() {
+            let parts = page(&view, &now(), &fake::Letters, 1032).parts;
+            let open = view.hears.is_some_and(|h| h.open);
+            let warm = |p: &layout::Part| matches!(p.kind, Kind::Orb(true) | Kind::Well(true) | Kind::Bars(_));
+            assert_eq!(
+                parts.iter().filter(|p| warm(p)).count(),
+                if open { 3 } else { 0 },
+                "{name}"
+            );
+            assert_eq!(parts.iter().any(|p| p.text == "0:06"), open, "{name}");
+            let bars = parts.iter().find_map(|p| match &p.kind {
+                Kind::Bars(levels) => Some(levels.len()),
+                _ => None,
+            });
+            assert!(bars.is_none_or(|n| (30..=BARS).contains(&n)), "{name}: {bars:?}");
+        }
+    }
+
+    #[test]
     fn what_can_be_pressed_is_what_can_be_done_now() {
         let ids = |view: &View| {
-            let page = page(view, false, &fake::Letters, 1032);
+            let page = page(view, &now(), &fake::Letters, 1032);
             let used = page.parts.iter().filter(|p| p.kind.is_used() && !p.off);
             used.map(|p| p.id).collect::<Vec<_>>()
         };
@@ -558,6 +699,13 @@ pub(crate) mod tests {
         assert_eq!(ids(find("answer")), answer);
         assert!(ids(find("no model")).contains(&PICK));
         assert!(!ids(find("problem")).contains(&RETRY));
+        // While the user speaks: to finish it, to forget it, and to stop.
+        assert_eq!(ids(find("speaking")), [CANCEL, TALK, SETTINGS, CLOSE]);
+        assert_eq!(ids(find("keys held")), [CANCEL, SETTINGS, CLOSE]);
+        assert_eq!(
+            ids(find("speaking while it works")),
+            [CANCEL, TALK, SETTINGS, STOP, CLOSE]
+        );
     }
 
     #[test]

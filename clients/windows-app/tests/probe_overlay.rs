@@ -477,7 +477,7 @@ fn the_ask_box_and_the_question_are_in_no_frame() {
         answer: "An answer.\n".repeat(30),
         problem: Some("A problem.".into()),
         retry: true,
-        talk: "Talk",
+        hears: None,
         shortcut: String::new(),
         chip: "Working",
         asked: None,

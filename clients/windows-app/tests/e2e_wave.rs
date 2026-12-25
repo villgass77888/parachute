@@ -74,7 +74,7 @@ impl Opened {
             answer: String::new(),
             problem: None,
             retry: false,
-            talk: "Talk",
+            hears: None,
             shortcut: "Ctrl+Alt+Space opens this box".into(),
             chip: "Ready",
             asked: None,

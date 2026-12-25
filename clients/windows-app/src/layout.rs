@@ -102,6 +102,8 @@ pub enum Kind {
     /// The time that is left, of 1000, along the bottom of the card.
     Time(u16),
 
+    /// Around what the microphone hears: true while it is open.
+    Well(bool),
     /// The microphone: true while it is open.
     Orb(bool),
     /// How loud it was, the last moment at the right; each to 255.
@@ -168,7 +170,7 @@ impl Kind {
     pub fn is_ground(&self) -> bool {
         matches!(
             self,
-            Kind::Panel(_) | Kind::Bar | Kind::Side | Kind::Field(_) | Kind::Area(_)
+            Kind::Panel(_) | Kind::Well(_) | Kind::Bar | Kind::Side | Kind::Field(_) | Kind::Area(_)
         )
     }
 
@@ -186,6 +188,7 @@ impl Kind {
                 | Kind::Sign(_)
                 | Kind::Working
                 | Kind::Time(_)
+                | Kind::Well(_)
                 | Kind::Orb(_)
                 | Kind::Bars(_)
         )
@@ -532,7 +535,7 @@ pub mod fake {
             for b in &page.parts[i + 1..] {
                 // A box holds other parts; its own words do not.
                 let place = |p: &Part| match p.kind {
-                    Kind::Panel(_) | Kind::Bar | Kind::Side => None,
+                    Kind::Panel(_) | Kind::Well(_) | Kind::Bar | Kind::Side => None,
                     _ => Some(p.inside()),
                 };
                 let (Some(p), Some(q)) = (place(a), place(b)) else {

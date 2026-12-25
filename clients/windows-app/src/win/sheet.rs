@@ -250,6 +250,20 @@ impl Sheet {
         self.repaint();
     }
 
+    /// How loud it is now: nothing else in the window changes.
+    pub fn hear(&self, levels: &[u8]) {
+        for part in &mut self.page.borrow_mut().parts {
+            if let layout::Kind::Bars(bars) = &mut part.kind {
+                let n = bars.len().min(levels.len());
+                *bars = levels[levels.len() - n..].to_vec();
+            }
+        }
+        if let Some(running) = self.wave.borrow_mut().as_mut() {
+            running.stale = true;
+        }
+        self.repaint();
+    }
+
     fn shown(&self) -> Shown {
         let page = self.page.borrow().clone();
         Shown {
