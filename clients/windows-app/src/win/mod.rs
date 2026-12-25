@@ -8,6 +8,7 @@ pub mod cred_manager;
 pub mod engine;
 mod pages;
 mod paint;
+pub mod pill;
 pub mod settings_window;
 pub mod tray;
 pub mod window;
@@ -26,6 +27,7 @@ use crate::args::Start;
 pub use app::TRAY_CLASS;
 pub use ask_box::WINDOW_CLASS;
 pub use pages::PAGES_CLASS;
+pub use pill::PILL_CLASS;
 pub use settings_window::SETTINGS_CLASS;
 
 pub fn run(start: Result<Start, String>) -> i32 {

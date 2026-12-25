@@ -70,6 +70,8 @@ pub struct Setup {
     pub capture: Capture,
     pub private_app: Option<String>,
     pub display: Display,
+    /// Ask before risky steps, and how long.
+    pub confirm: (bool, u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,7 +92,9 @@ pub fn change(old: &Setup, new: &Setup, accepted: bool) -> Change {
         Change::Ask
     } else if !old.launch.same_brain(&new.launch) {
         Change::Restart
-    } else if (old.mode, old.capture, old.display) != (new.mode, new.capture, new.display) || app(old) != app(new) {
+    } else if (old.mode, old.capture, old.display, old.confirm) != (new.mode, new.capture, new.display, new.confirm)
+        || app(old) != app(new)
+    {
         Change::Reconnect
     } else {
         Change::Nothing
@@ -512,6 +516,7 @@ mod tests {
             capture: Capture::Screen,
             private_app: None,
             display: Display::Auto,
+            confirm: (true, 3),
         };
         let after = |f: &dyn Fn(&mut Setup)| {
             let mut new = old.clone();
@@ -527,6 +532,7 @@ mod tests {
         assert_eq!(after(&|s| s.mode = Mode::Guide), Change::Reconnect);
         assert_eq!(after(&|s| s.capture = Capture::App), Change::Reconnect);
         assert_eq!(after(&|s| s.display = Display::Number(2)), Change::Reconnect);
+        assert_eq!(after(&|s| s.confirm = (false, 3)), Change::Reconnect);
         let restart = |s: &mut Setup| {
             s.mode = Mode::Guide;
             s.launch = with("ollama:b");

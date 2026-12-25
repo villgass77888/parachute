@@ -69,6 +69,22 @@ It opens above the tray and is in no capture.
   own mark is dropped (`filter.rs`).
 - When a request fails, the box says why and offers Retry.
 
+## The question before a risky step
+
+Before a step that sends, buys, deletes or the like, a small window at the top of
+the screen says what Parachute wants to do and waits for you (3 seconds, unless
+you set another time). It never takes the keyboard.
+
+- **Do it now** is the only yes, and only your own mouse or touchpad can give it.
+  A click made by any program does nothing there, Parachute's own included
+  (`pill.rs` has every rule). That also holds for remote control and for tools
+  that click for you: with those you can only say no.
+- **Cancel**, Esc and silence are a no. So is a question that can not be shown.
+- The countdown waits while your pointer is on it, for 55 seconds at most.
+- Turning "ask before risky steps" off makes the brain ask less. What it still
+  asks is shown and needs the same yes.
+- The app's output says for every answer where it came from.
+
 ## A request
 
 One thread runs every session (`session.rs`); the windows only hear from it and
@@ -122,6 +138,7 @@ OS. `src/win/` only calls Windows.
 | `models.rs` | the providers, their starting models, and the form that picks one |
 | `supervisor.rs`, `brain_log.rs` | when the brain starts, restarts and stops; its log |
 | `ask_box.rs`, `win/ask_box.rs` | what the ask box says and where it goes; its window |
+| `pill.rs`, `win/pill.rs` | which click is a yes, and the window that asks |
 | `session.rs` | the session thread: when a session opens and closes, and what it reports |
 | `stage.rs` | a made-up brain, screen and hands, for `--self-test` and the tests |
 | `filter.rs` | which messages never reach a window: the agent's own input |
@@ -152,14 +169,15 @@ powershell -ExecutionPolicy Bypass -File clients\windows\scripts\dev.ps1 e2e -On
 
 `-Test probe_overlay` asks Windows what the overlay and the ask box rest on: it
 shows a magenta block for about two seconds and checks that it is in no frame,
-that clicks pass through it and that it never takes the focus. The ask box and
-the settings window, with a made-up key being typed, are checked the same way.
+that clicks pass through it and that it never takes the focus. The ask box, the
+question and the settings window, with a made-up key being typed, are checked
+the same way.
 
 `-Test brain` starts the real brain (`FREEFALL_PYTHON`) and checks that no
 console window shows. Quit a running Parachute first.
 
 `-Test session` runs requests in a small test window with a scripted model: a
 dry run that touches nothing, background that types and presses only there (also
-under the ask box), stopping with the menu and with Esc twice in every mode, and
-a panic. One test captures the main screen, to see Windows' border around it
+under the ask box), a question that no program can answer with yes, stopping with
+the menu and with Esc twice in every mode, and a panic. One test captures the main screen, to see Windows' border around it
 come and go. No picture is saved.

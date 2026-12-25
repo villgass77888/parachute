@@ -17,26 +17,34 @@ use std::time::{Duration, Instant};
 
 use freefall_client_core::protocol::Mode;
 use freefall_windows::brain::{Launch, listening};
+use freefall_windows::keys::EXTRA_INFO;
 use freefall_windows::win::{find_target, input};
 use freefall_windows_app::brain_log::Log;
 use freefall_windows_app::consent::Consent;
+use freefall_windows_app::pill::How;
 use freefall_windows_app::session::{Job, Msg, Plan, Report, Scope, Sessions, Told, plan};
 use freefall_windows_app::settings::{Capture, Settings};
 use freefall_windows_app::shell::{Effect, Event as Happened, Shell};
 use freefall_windows_app::supervisor::{self, ASKED, Event, Ready, RealHost, Status, Supervisor};
 use freefall_windows_app::win::ask_box::{self, FIELD, SEND};
 use freefall_windows_app::win::engine::{self, Engine, Real};
+use freefall_windows_app::win::pill::{self, PILL_CLASS};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_RETURN, VK_SPACE};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, FindWindowW, GA_ROOT, GetAncestor, GetDlgItem, GetForegroundWindow, GetWindowRect,
-    IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, SendMessageW, SetWindowTextW, WM_COMMAND, WindowFromPoint,
+    IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SendMessageW, SetWindowTextW, WM_COMMAND, WM_KEYDOWN,
+    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WindowFromPoint,
 };
-use windows::core::w;
+use windows::core::HSTRING;
 
 #[path = "../../windows/tests/common/shield.rs"]
 mod shield;
 use shield::Shield;
+#[path = "common/click.rs"]
+mod click;
+use click::click;
 
 const FIXTURE: &str = "freefall-fixture";
 const LONG: Duration = Duration::from_secs(60);
@@ -189,6 +197,8 @@ fn background() -> Plan {
         mode: Mode::Background,
         scope: Scope::App(FIXTURE.into()),
         hide_password_managers: true,
+        confirm_risky: true,
+        confirm_wait: Duration::from_secs(10),
     }
 }
 
@@ -427,8 +437,8 @@ fn esc_twice_stops_in_every_mode() {
             "{mode:?}: {alone:?}"
         );
         // The agent's own do not count.
-        shield.escape(freefall_windows::keys::EXTRA_INFO);
-        shield.escape(freefall_windows::keys::EXTRA_INFO);
+        shield.escape(EXTRA_INFO);
+        shield.escape(EXTRA_INFO);
         let quiet = heard.recv_timeout(Duration::from_millis(500));
         assert!(
             !matches!(quiet, Ok(Told::Run(_, ref r)) if r.is_the_end()),
@@ -473,7 +483,7 @@ fn the_capture_border_is_there_only_while_a_task_runs() {
         let plan = Plan {
             mode: Mode::DryRun,
             scope: Scope::Screen(1),
-            hide_password_managers: true,
+            ..background()
         };
         sessions.ask(job(run, plan));
         say(Status::For(run));
@@ -512,52 +522,174 @@ fn pump() {
     }
 }
 
-/// The real shell, box and session thread, with the app that is worked in
-/// right under the box. In between only the effects are carried out, as
-/// `win::app` does.
+/// The app without its tray: the real shell, ask box, question and session
+/// thread. `turn` does what `win::app` does.
+struct Desk {
+    shell: Rc<RefCell<Shell>>,
+    effects: Rc<RefCell<Vec<Effect>>>,
+    /// What the question's window said.
+    said: Rc<RefCell<Vec<Happened>>>,
+    ready: Ready,
+    sessions: Sessions,
+    heard: Receiver<Told>,
+    ask_box: HWND,
+}
+
+impl Desk {
+    fn new(folder: &Folder, ready: Ready, wait: u64) -> Desk {
+        let shell = Rc::new(RefCell::new(Shell::new(Settings {
+            // A name that is not the demo's. The brain is the scripted one.
+            provider: Some("openai:not-used".into()),
+            mode: Mode::Background,
+            capture: Capture::App,
+            private_app: Some(FIXTURE.into()),
+            confirm_wait_s: wait,
+            ..Settings::default()
+        })));
+        let effects: Rc<RefCell<Vec<Effect>>> = Rc::default();
+        let said: Rc<RefCell<Vec<Happened>>> = Rc::default();
+        let tell = |said: Option<Rc<RefCell<Vec<Happened>>>>| {
+            let (shell, effects) = (shell.clone(), effects.clone());
+            Box::new(move |event: Happened| {
+                if let Some(said) = &said {
+                    said.borrow_mut().push(event.clone());
+                }
+                let more = shell.borrow_mut().on(event);
+                effects.borrow_mut().extend(more);
+            })
+        };
+        ask_box::register().unwrap();
+        pill::register().unwrap();
+        let view = shell.clone();
+        ask_box::create(ask_box::Host {
+            view: Box::new(move || view.borrow().view()),
+            tell: tell(None),
+        })
+        .unwrap();
+        pill::create(tell(Some(said.clone()))).unwrap();
+        let (sessions, heard) = sessions(folder);
+        Desk {
+            shell,
+            effects,
+            said,
+            ready,
+            sessions,
+            heard,
+            // SAFETY: a static name.
+            ask_box: unsafe { FindWindowW(ask_box::WINDOW_CLASS, None) }.unwrap(),
+        }
+    }
+
+    /// Type a request in the box and press Send.
+    fn ask(&self, text: &str) {
+        // SAFETY: controls of this thread and a string that outlives the call.
+        unsafe {
+            SetWindowTextW(GetDlgItem(Some(self.ask_box), FIELD).unwrap(), &HSTRING::from(text)).unwrap();
+            SendMessageW(self.ask_box, WM_COMMAND, Some(WPARAM(SEND as usize)), Some(LPARAM(0)));
+        }
+        let start = Instant::now();
+        while !self.running() {
+            assert!(start.elapsed() < LONG, "it was not sent");
+            self.turn();
+        }
+    }
+
+    fn running(&self) -> bool {
+        self.shell.borrow().running()
+    }
+
+    /// One round of the message loop; what the session thread said.
+    fn turn(&self) -> Vec<Report> {
+        pump();
+        let mut reports = Vec::new();
+        for told in self.heard.try_iter() {
+            let Told::Run(run, report) = told else {
+                panic!("{told:?}")
+            };
+            println!("{report:?}");
+            reports.push(report.clone());
+            let more = self.shell.borrow_mut().on(Happened::Session(run, report));
+            self.effects.borrow_mut().extend(more);
+        }
+        let inbox = self.sessions.inbox();
+        let now = self.effects.take();
+        for effect in now {
+            match effect {
+                Effect::LeaveBox { sent, hide } => {
+                    assert!(hide);
+                    ask_box::leave(&sent, hide);
+                }
+                Effect::Run { run, text, plan } => {
+                    assert!(!shown(self.ask_box), "it hides first");
+                    self.sessions.ask(Job { text, ..job(run, plan) });
+                    inbox.send(Msg::Brain(Status::For(run))).unwrap();
+                    inbox.send(Msg::Brain(Status::Ready(self.ready.clone()))).unwrap();
+                }
+                Effect::ShowQuietly => ask_box::show_quietly(self.running()),
+                Effect::ShowQuestion(question) => assert!(pill::ask(question, self.running()), "it is on screen"),
+                Effect::HideQuestion => pill::hide(),
+                Effect::Answer { id, approve, how } => inbox.send(Msg::Answer { id, approve, how }).unwrap(),
+                Effect::Hold(on) => inbox.send(Msg::Hold(on)).unwrap(),
+                Effect::StopTask(run) => self.sessions.stops().stop(run),
+                Effect::ShowIcon => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        ask_box::refresh();
+        std::thread::sleep(Duration::from_millis(5));
+        reports
+    }
+
+    /// Rounds until `there`; all that was said.
+    fn until(&self, what: &str, there: impl Fn() -> bool) -> Vec<Report> {
+        let (start, mut all) = (Instant::now(), Vec::new());
+        while !there() {
+            assert!(start.elapsed() < LONG, "no {what}: {all:?}");
+            all.extend(self.turn());
+        }
+        all
+    }
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        ask_box::close();
+        pill::close();
+        assert!(self.sessions.quit(Duration::from_secs(5)) || std::thread::panicking());
+    }
+}
+
+fn shown(hwnd: HWND) -> bool {
+    // SAFETY: any handle may be asked.
+    unsafe { IsWindowVisible(hwnd) }.as_bool()
+}
+
+fn place(hwnd: HWND) -> RECT {
+    let mut r = RECT::default();
+    // SAFETY: a valid out pointer.
+    unsafe { GetWindowRect(hwnd, &mut r) }.unwrap();
+    r
+}
+
+fn front() -> HWND {
+    // SAFETY: no arguments.
+    unsafe { GetForegroundWindow() }
+}
+
+/// With the app that is worked in right under the box.
 #[test]
 fn background_clicks_where_the_ask_box_was() {
     if !real_desktop() {
         return;
     }
     let folder = Folder::new("corner");
-    let shell = Rc::new(RefCell::new(Shell::new(Settings {
-        // A name that is not the demo's. The brain below is the scripted one.
-        provider: Some("openai:not-used".into()),
-        mode: Mode::Background,
-        capture: Capture::App,
-        private_app: Some(FIXTURE.into()),
-        ..Settings::default()
-    })));
-    let effects: Rc<RefCell<Vec<Effect>>> = Rc::default();
-    ask_box::register().unwrap();
-    let (view, tell, to_do) = (shell.clone(), shell.clone(), effects.clone());
-    ask_box::create(ask_box::Host {
-        view: Box::new(move || view.borrow().view()),
-        tell: Box::new(move |event| {
-            let more = tell.borrow_mut().on(event);
-            to_do.borrow_mut().extend(more);
-        }),
-    })
-    .unwrap();
-    // SAFETY: static name; a window of this thread; a valid out pointer.
-    let (hwnd, r) = unsafe {
-        let hwnd = FindWindowW(ask_box::WINDOW_CLASS, None).unwrap();
-        let mut r = RECT::default();
-        ask_box::show_quietly(false);
-        GetWindowRect(hwnd, &mut r).unwrap();
-        (hwnd, r)
-    };
-    // SAFETY: any handle may be asked.
-    let visible = || unsafe { IsWindowVisible(hwnd) }.as_bool();
-    // SAFETY: a point; no arguments.
-    let (at, front) = (
-        |p| unsafe { GetAncestor(WindowFromPoint(p), GA_ROOT) },
-        || unsafe { GetForegroundWindow() },
-    );
-
     // The middle of the fixture's button (clients/windows/src/bin/fixture.rs).
     let button = POINT { x: 171, y: 128 };
+    let script = format!("click {} {}\ndone \"clicked\"\n", button.x, button.y);
+    let (_brain, ready) = scripted(&folder, &script);
+    let desk = Desk::new(&folder, ready, 3);
+    ask_box::show_quietly(false);
+    let r = place(desk.ask_box);
     let spot = POINT {
         x: r.left + 60,
         y: r.bottom - 30,
@@ -566,65 +698,163 @@ fn background_clicks_where_the_ask_box_was() {
     // It comes up above another topmost window.
     ask_box::show_quietly(false);
     pump();
-    assert!(visible() && at(spot) == hwnd, "the box is over the button");
+    // SAFETY: a point.
+    let on_top = || unsafe { GetAncestor(WindowFromPoint(spot), GA_ROOT) } == desk.ask_box;
+    assert!(shown(desk.ask_box) && on_top(), "the box is over the button");
 
-    let script = format!("click {} {}\ndone \"clicked\"\n", button.x, button.y);
-    let (_brain, ready) = scripted(&folder, &script);
-    let (sessions, heard) = sessions(&folder);
-    let inbox = sessions.inbox();
     let before = front();
-    // SAFETY: controls of this thread and a static string.
-    unsafe {
-        SetWindowTextW(GetDlgItem(Some(hwnd), FIELD).unwrap(), w!("press the button")).unwrap();
-        SendMessageW(hwnd, WM_COMMAND, Some(WPARAM(SEND as usize)), Some(LPARAM(0)));
-    }
-    let start = Instant::now();
-    let mut sent = None;
-    loop {
-        assert!(start.elapsed() < LONG);
-        pump();
-        for told in heard.try_iter() {
-            let Told::Run(run, report) = told else {
-                panic!("{told:?}")
-            };
-            println!("{report:?}");
+    desk.ask("press the button");
+    while desk.running() {
+        assert!(!shown(desk.ask_box), "it stays away while the task runs");
+        for report in desk.turn() {
             assert!(
                 !matches!(report, Report::Step(Err(_)) | Report::Failed(_)),
                 "{report:?}"
             );
-            assert!(!visible(), "it stays away while the task runs");
-            let more = shell.borrow_mut().on(Happened::Session(run, report));
-            effects.borrow_mut().extend(more);
         }
-        let now = effects.take();
-        for effect in now {
-            match effect {
-                Effect::LeaveBox { sent, hide } => {
-                    assert!(hide);
-                    ask_box::leave(&sent, hide);
-                }
-                Effect::Run { run, text, plan } => {
-                    assert!(!visible(), "it hides first");
-                    sent = Some(text.clone());
-                    sessions.ask(Job { text, ..job(run, plan) });
-                    inbox.send(Msg::Brain(Status::For(run))).unwrap();
-                    inbox.send(Msg::Brain(Status::Ready(ready.clone()))).unwrap();
-                }
-                Effect::ShowQuietly => ask_box::show_quietly(shell.borrow().running()),
-                Effect::ShowIcon => {}
-                other => panic!("{other:?}"),
-            }
-        }
-        ask_box::refresh();
-        if sent.is_some() && !shell.borrow().running() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(sent.as_deref(), Some("press the button"));
     assert!(fx.line().starts_with("pressed"), "the click arrived under the box");
-    assert!(visible() && at(spot) == hwnd, "and the box is back");
+    assert!(shown(desk.ask_box) && on_top(), "and the box is back");
     assert_eq!(front(), before, "without taking the keyboard");
-    ask_box::close();
-    assert!(sessions.quit(Duration::from_secs(5)));
+}
+
+/// Everything a program can do to say yes for the user.
+#[test]
+fn no_program_can_answer_the_question_with_yes() {
+    if !real_desktop() {
+        return;
+    }
+    let folder = Folder::new("question");
+    let fx = fixture();
+    let (_brain, ready) = scripted(&folder, "press return\ndone \"sent\"\n");
+    let desk = Desk::new(&folder, ready, 10);
+    // SAFETY: a static name.
+    let question = unsafe { FindWindowW(PILL_CLASS, None) }.unwrap();
+    let before = front();
+    desk.ask("send it");
+    desk.until("question", || shown(question));
+    assert_eq!(front(), before, "it takes no keyboard");
+    let [yes, no] = pill::buttons().unwrap();
+    let middle = |r: RECT| POINT {
+        x: (r.left + r.right) / 2,
+        y: (r.top + r.bottom) / 2,
+    };
+    let start = Instant::now();
+    desk.until("time to read it", || start.elapsed() > Duration::from_millis(700));
+    let answered = || desk.said.borrow().iter().any(|e| matches!(e, Happened::Answer { .. }));
+    let mut turn = || {
+        desk.turn();
+    };
+    // The agent's click, and one another program made. Nothing filters them here.
+    click(question, middle(yes), EXTRA_INFO, &mut turn);
+    assert!(!answered(), "a tagged click");
+    click(question, middle(yes), 0, &mut turn);
+    assert!(!answered(), "an injected click");
+    // Messages alone, and the keys a button would take.
+    let at = place(question);
+    let inside = (middle(yes).x - at.left) | (middle(yes).y - at.top) << 16;
+    for (msg, wparam, lparam) in [
+        (WM_LBUTTONDOWN, 1, inside),
+        (WM_LBUTTONUP, 0, inside),
+        (WM_KEYDOWN, VK_RETURN.0.into(), 1),
+        (WM_KEYUP, VK_RETURN.0.into(), 1),
+        (WM_KEYDOWN, VK_SPACE.0.into(), 1),
+        (WM_KEYUP, VK_SPACE.0.into(), 1),
+        (WM_COMMAND, 1, 0),
+    ] {
+        // SAFETY: a message with no pointers.
+        unsafe { PostMessageW(Some(question), msg, WPARAM(wparam), LPARAM(lparam as isize)) }.unwrap();
+        desk.turn();
+    }
+    assert!(!answered(), "posted messages");
+    assert!(shown(question) && desk.running());
+    assert_eq!(front(), before, "a click on it takes no keyboard either");
+    let held = |on: bool| {
+        let said = desk.said.borrow();
+        said.iter()
+            .any(|e| matches!(e, Happened::Hold { on: o, .. } if *o == on))
+    };
+    // The countdown waited while the pointer was there.
+    desk.until("pause", || held(true) && held(false));
+
+    // A no counts from anyone.
+    click(question, middle(no), 0, &mut turn);
+    let said = desk.said.borrow().last().cloned();
+    let refused = |e: &Happened| {
+        matches!(
+            e,
+            Happened::Answer {
+                approve: false,
+                how: How::Cancel,
+                ..
+            }
+        )
+    };
+    assert!(desk.said.borrow().iter().any(refused), "{said:?}");
+    desk.until("end", || !desk.running());
+    assert!(!shown(question));
+    let answer = desk.shell.borrow().view().answer;
+    assert!(
+        answer.contains("You said no, so this was not done: press return"),
+        "{answer}"
+    );
+    assert!(fx.1.try_recv().is_err());
+}
+
+/// The way of an answer once it is given: a yes lets the key go, and silence
+/// or Esc does not.
+#[test]
+fn a_yes_lets_the_step_go_and_silence_or_esc_does_not() {
+    if !real_desktop() {
+        return;
+    }
+    let folder = Folder::new("answers");
+    let shield = Shield::start();
+    let _fx = fixture();
+    let (_brain, ready) = scripted(&folder, "press return\ndone \"sent\"\n");
+    let desk = Desk::new(&folder, ready, 1);
+    // SAFETY: a static name.
+    let question = unsafe { FindWindowW(PILL_CLASS, None) }.unwrap();
+    for how in ["silence", "esc", "yes"] {
+        desk.ask("send it");
+        desk.until("question", || shown(question));
+        match how {
+            // Only this test may skip the click: no test can press a real button.
+            "yes" => {
+                let start = Instant::now();
+                desk.until("time to read it", || start.elapsed() > Duration::from_millis(600));
+                let id = pill::asked().unwrap();
+                let yes = Happened::Answer {
+                    id,
+                    approve: true,
+                    how: How::Click,
+                };
+                let more = desk.shell.borrow_mut().on(yes);
+                desk.effects.borrow_mut().extend(more);
+            }
+            "esc" => shield.escape(0),
+            _ => {}
+        }
+        let start = Instant::now();
+        let all = desk.until("end", || !desk.running());
+        println!("{how}: over after {} ms", start.elapsed().as_millis());
+        let pressed = all.iter().filter(|r| matches!(r, Report::Step(Ok(())))).count();
+        let refused = all.iter().any(|r| matches!(r, Report::Step(Err(_))));
+        let answer = desk.shell.borrow().view().answer;
+        println!("{how}: {pressed} done, refused {refused}, {answer:?}");
+        assert!(!shown(question));
+        assert_eq!(pressed > 0, how == "yes");
+        let first = all.iter().find_map(|r| match r {
+            Report::Answered { approved, .. } => Some(*approved),
+            _ => None,
+        });
+        assert_eq!(first, Some(how == "yes"));
+        // After the yes the brain asks once more: nothing changed on screen,
+        // and it does not send twice by itself.
+        let why = match how {
+            "esc" => "You said no",
+            _ => "There was no answer in time",
+        };
+        assert!(answer.contains(&format!("{why}, so this was not done")), "{answer}");
+    }
 }

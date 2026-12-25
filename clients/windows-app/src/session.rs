@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::ClientConfig;
+use freefall_client_core::confirm;
 use freefall_client_core::consent::Request;
 use freefall_client_core::driver::{self, Command, Driver, OpenError};
 use freefall_client_core::privacy::CaptureScope;
@@ -22,6 +23,7 @@ use freefall_client_core::transport::Transport;
 use freefall_windows::CLIENT_NAME;
 use freefall_windows::brain::Launch;
 
+use crate::pill::{How, Question};
 use crate::settings::{Capture, Display, Settings};
 use crate::supervisor::{Ready, Status};
 
@@ -53,6 +55,10 @@ pub struct Plan {
     pub mode: Mode,
     pub scope: Scope,
     pub hide_password_managers: bool,
+    /// Off: the brain asks less. What it still asks is shown.
+    pub confirm_risky: bool,
+    /// How long a question waits for its answer.
+    pub confirm_wait: Duration,
 }
 
 /// The plan of these settings, and what the user should know about it. An
@@ -85,6 +91,8 @@ pub fn plan(s: &Settings) -> Result<(Plan, Option<&'static str>), String> {
         mode,
         scope,
         hide_password_managers: s.hide_password_managers,
+        confirm_risky: s.confirm_risky,
+        confirm_wait: Duration::from_secs(s.confirm_wait_s),
     };
     Ok((plan, (mode != s.mode).then_some(DEMO)))
 }
@@ -103,8 +111,10 @@ pub fn config(plan: &Plan, scope: CaptureScope, ready: &Ready) -> ClientConfig {
     ClientConfig {
         mode: plan.mode,
         scope,
-        // Until the app can ask, a question from the brain is a no.
-        confirm: ConfirmPolicy::Deny,
+        // Always: no setting turns a question into an answer.
+        confirm: ConfirmPolicy::Ask,
+        confirm_wait: plan.confirm_wait,
+        confirmations: plan.confirm_risky,
         owner_token: ready.owner_token.as_ref().map(|t| t.expose().to_string()),
         hide_password_managers: plan.hide_password_managers,
         ..ClientConfig::new(CLIENT_NAME)
@@ -127,6 +137,14 @@ pub enum Msg {
     Ask(Job),
     /// From the supervisor.
     Brain(Status),
+    /// The answer to question `id`, and where it came from.
+    Answer {
+        id: String,
+        approve: bool,
+        how: How,
+    },
+    /// The pointer is over the question, or no longer: the countdown waits.
+    Hold(bool),
     /// Close the session, if one is open.
     End,
     Quit,
@@ -146,6 +164,14 @@ pub enum Report {
     /// What the brain is doing, in a word.
     Status(String),
     Said(String),
+    /// Show this and send back [`Msg::Answer`]. Silence is a no.
+    Question(Question),
+    /// The question is over.
+    Answered {
+        id: String,
+        approved: bool,
+        end: confirm::End,
+    },
     /// A step was done, or was not: why.
     Step(Result<(), String>),
     /// Someone is still to be accepted. Nothing was sent.
@@ -289,6 +315,12 @@ impl<C: Connect> Worker<C> {
                 }
             }
             Msg::End => self.end("The session was closed."),
+            Msg::Answer { id, approve, how } => {
+                let word = if approve { "yes" } else { "no" };
+                (self.log)(&format!("answered {word}: {}", how.words()));
+                self.command(Command::AnswerConfirm { id, approve });
+            }
+            Msg::Hold(on) => self.command(Command::HoldConfirm(on)),
             Msg::Quit => {
                 self.waiting = None;
                 self.end("Parachute is closing.");
@@ -317,6 +349,15 @@ impl<C: Connect> Worker<C> {
             }
             Msg::Brain(Status::Problem(why)) => self.no_brain(why),
             Msg::Brain(Status::Off) => self.no_brain("Parachute's brain was stopped. Ask again.".into()),
+        }
+    }
+
+    /// One that a session which is over does not need: its question is a no.
+    fn command(&mut self, command: Command) {
+        if let Some(live) = &mut self.live
+            && let Ok(events) = live.driver.send(command)
+        {
+            self.hear(events);
         }
     }
 
@@ -461,9 +502,12 @@ impl<C: Connect> Worker<C> {
                     self.lost(why);
                     return;
                 }
-                // Tasks come and go inside one request; `Idle` is its end. A
-                // question cannot come while every answer is a no.
-                E::Closed(Ok(())) | E::Created(_) | E::Task { .. } | E::Confirm(_) => continue,
+                // Tasks come and go inside one request; `Idle` is its end.
+                E::Closed(Ok(())) | E::Created(_) | E::Task { .. } => continue,
+                E::Confirm(confirm::Event::Asked { id, summary, wait }) => {
+                    Report::Question(Question { id, summary, wait })
+                }
+                E::Confirm(confirm::Event::Closed { id, approved, end }) => Report::Answered { id, approved, end },
                 E::Recipients(names) => Report::Recipients(names),
                 E::Sharing(what) => Report::Sharing(what),
                 E::Label(label) => Report::Status(label),
@@ -666,6 +710,54 @@ mod tests {
 
     fn ends(heard: &Heard) -> Vec<(u64, Report)> {
         heard.borrow().iter().filter(|(_, r)| r.is_the_end()).cloned().collect()
+    }
+
+    #[test]
+    fn a_question_reaches_the_user_and_only_their_yes_the_brain() {
+        for (answer, sent, end) in [
+            (Some(true), true, confirm::End::Answered),
+            (Some(false), false, confirm::End::Answered),
+            (None, false, confirm::End::Stopped),
+        ] {
+            let stage = Stage::default();
+            stage.hold(true);
+            let (mut w, heard) = worker(&stage);
+            ask(&mut w, 1, Mode::DryRun);
+            w.on(Msg::Brain(Status::Ready(ready(1))));
+            turns(&mut w, &stage);
+            stage.question("k", "press return (send)");
+            turns(&mut w, &stage);
+            let question = Question {
+                id: "k".into(),
+                summary: "press return (send)".into(),
+                wait: Duration::from_secs(3),
+            };
+            assert!(heard.borrow().contains(&(1, Report::Question(question))));
+            std::thread::sleep(confirm::SETTLE);
+            w.on(Msg::Hold(true));
+            let reply = |id: &str, approve| Msg::Answer {
+                id: id.into(),
+                approve,
+                how: How::Click,
+            };
+            w.on(reply("another", true));
+            assert!(stage.replies().is_empty(), "an old question");
+            match answer {
+                Some(approve) => w.on(reply("k", approve)),
+                None => w.stops.stop(1),
+            }
+            turns(&mut w, &stage);
+            assert_eq!(stage.replies(), [("k".to_string(), sent)]);
+            let over = Report::Answered {
+                id: "k".into(),
+                approved: sent,
+                end,
+            };
+            assert!(answer.is_none() || heard.borrow().contains(&(1, over)), "{heard:?}");
+            w.on(reply("k", true));
+            turns(&mut w, &stage);
+            assert_eq!(stage.replies().len(), 1, "one answer, once");
+        }
     }
 
     #[test]
@@ -900,7 +992,23 @@ mod tests {
     fn a_session_is_told_what_the_plan_says() {
         let (plan, _) = plan(&Settings::default()).unwrap();
         let cfg = config(&plan, CaptureScope::FullScreen { display: 1 }, &ready(1));
-        assert_eq!((cfg.mode, cfg.confirm), (Mode::DryRun, ConfirmPolicy::Deny));
+        assert_eq!((cfg.mode, cfg.confirm), (Mode::DryRun, ConfirmPolicy::Ask));
+        assert_eq!((cfg.confirm_wait, cfg.confirmations), (Duration::from_secs(3), true));
+        let quiet = Plan {
+            confirm_risky: false,
+            confirm_wait: Duration::from_secs(9),
+            ..plan.clone()
+        };
+        let quiet = config(&quiet, CaptureScope::FullScreen { display: 1 }, &ready(1));
+        assert_eq!(
+            quiet.confirm,
+            ConfirmPolicy::Ask,
+            "it asks less, and never answers itself"
+        );
+        assert_eq!(
+            (quiet.confirm_wait, quiet.confirmations),
+            (Duration::from_secs(9), false)
+        );
         assert!(cfg.hide_password_managers && !cfg.drive_consent);
         assert_eq!(cfg.owner_token, None);
         assert_eq!(cfg.platform.as_deref(), Some("windows"));

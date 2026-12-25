@@ -753,3 +753,40 @@ watch it run, stop it.
 **Not seen here:** another display scale, high contrast, or a screen reader. The
 brain does not pass on a task's closing words, only what it says aloud, so a
 silent task ends with "Done" and no answer.
+
+---
+
+## Phase 1, PR 14: the question before a risky step (25 December 2026)
+
+Branch `windows/p1-14-confirm`, on top of PR 13. Milestone 2, first half: risky
+steps ask in the app, and the agent can not answer.
+
+- `pill.rs` in the app has every rule for which click is a yes, and
+  `win/pill.rs` the window: top centre of the screen the pointer is on, never
+  active, its two buttons painted, not controls.
+- Sessions always ask. The `confirm_risky` setting only tells the brain to ask
+  less; no setting answers a question. Its settings page comes with PR 15.
+- `freefall-windows`: the mouse hook notes the last left press that no program
+  made and that carries no tag, and where it was. `since_input` says how long
+  ago the agent last sent or posted anything.
+- The box says "Waiting for your answer", and afterwards what was not done and
+  why.
+
+**Tested on the real screen:** on "Do it now", a click with the agent's tag, a
+click injected without it, a posted down and up, and posted Enter, Space and
+`WM_COMMAND` give no yes. The question takes no keyboard, also when it is
+clicked. An injected click on Cancel is a no. Esc is a no (task over after about
+45 ms), and so is silence. A yes lets the key go to the app. The question is in
+no capture (100 % of what is behind it shows; 22 % once it is allowed in).
+
+**Stricter than the brief:** the press that the hook saw must itself have been on
+"Do it now", not just recent. No live hooks means no yes.
+
+**Found on the way:** after a yes to "press return" where nothing changes on
+screen, the brain asks a second time before it sends again. That is its own rule
+and stays.
+
+**Not tested:** a yes by a real hand. Windows marks everything a test sends as
+injected, which is the very thing the rule refuses. The owner should press "Do it
+now" once. For the same reason someone who works over remote control, or with a
+tool that clicks for them, can only say no.

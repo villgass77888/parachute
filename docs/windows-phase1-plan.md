@@ -317,7 +317,7 @@ silently drops the Windows branches in core and the `platform` field.
    .venv\Scripts\python.exe scripts\ci\gate.py leaks
    .venv\Scripts\python.exe scripts\ci\gate.py conflicts
    ```
-   Baseline to hold: 561 Rust tests pass (since PR 13), clippy clean.
+   Baseline to hold: 573 Rust tests pass (since PR 14), clippy clean.
    - **Linux view** (needs yes C once: `rustup target add
      x86_64-unknown-linux-gnu --toolchain 1.98.1`). For every PR that
      touches `clients/core`, `clients/protocol`, `clients/linux` or the new
@@ -995,6 +995,8 @@ background and guide, typing in the ask box does not interrupt the task
 do not change the rule to make typing count.
 
 ### PR 14: confirmation pill
+
+**Built**, in review. Results in the progress log.
 
 **Goal.** Milestone 2, first half: risky steps ask in the app, and the agent
 can never answer.

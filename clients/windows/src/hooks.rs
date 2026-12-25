@@ -129,6 +129,18 @@ pub fn mouse(wparam: u32, extra: usize, t: f64) -> Option<UserEvent> {
     })
 }
 
+/// LLMHF_INJECTED and LLMHF_LOWER_IL_INJECTED: a program made this event.
+const INJECTED: u32 = 0x01 | 0x02;
+
+/// The user pressed the button that clicks, with their own hand: no program
+/// made the event and it carries no tag of the agent. `flags` is of the
+/// MSLLHOOKSTRUCT. `swapped`: the user changed the buttons over; then either
+/// one counts, as it is not said which of the two names Windows uses here.
+pub fn is_the_users_click(wparam: u32, extra: usize, flags: u32, swapped: bool) -> bool {
+    let button = wparam == WM_LBUTTONDOWN || (swapped && wparam == WM_RBUTTONDOWN);
+    button && flags & INJECTED == 0 && extra as i64 != freefall_client_core::safety::EVENT_TAG
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -196,6 +208,23 @@ mod tests {
         assert!(!user(mouse(WM_LBUTTONUP, 0, 0.0)));
         assert!(!user(mouse(WM_MOUSEMOVE, 0, 0.0)));
     }
+
+    #[test]
+    fn only_a_press_no_program_made_is_the_users_click() {
+        assert!(is_the_users_click(WM_LBUTTONDOWN, 0, 0, false));
+        // A touchpad or a pen driver may add its own value and flags.
+        assert!(is_the_users_click(WM_LBUTTONDOWN, 0x1234, 0x10, false));
+        for flags in [1, 2, 3] {
+            assert!(!is_the_users_click(WM_LBUTTONDOWN, 0, flags, false), "{flags}");
+        }
+        assert!(!is_the_users_click(WM_LBUTTONDOWN, EXTRA_INFO, 0, false));
+        for other in [WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_MBUTTONDOWN] {
+            assert!(!is_the_users_click(other, 0, 0, false), "{other:#x}");
+        }
+        assert!(is_the_users_click(WM_RBUTTONDOWN, 0, 0, true));
+        assert!(!is_the_users_click(WM_RBUTTONDOWN, 0, 1, true));
+    }
+
     #[test]
     fn only_the_agents_own_move_proves_the_hooks() {
         assert!(is_proof(&mouse(WM_MOUSEMOVE, EXTRA_INFO, 0.0).unwrap()));

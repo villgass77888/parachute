@@ -35,13 +35,15 @@ use super::ask_box;
 use super::cred_manager::CredManager;
 use super::engine::{self, Engine};
 use super::pages;
+use super::pill;
 use super::settings_window::{self, Host};
 use super::tray::{self, Icon};
 use super::window::{self, Spec, Window};
 use crate::consent::{self, Consent};
 use crate::filter;
 use crate::hotkey::Hotkey;
-use crate::session::{Job, Plan, Report, Told};
+use crate::pill::How;
+use crate::session::{Job, Msg, Plan, Report, Told};
 use crate::settings::{self, Settings, Store};
 use crate::shell::{Effect, Event, Shell};
 use crate::supervisor::{self, Change, Setup};
@@ -198,6 +200,7 @@ pub fn run(open: bool) -> Result<(), String> {
     );
     window::register(TRAY_CLASS, Some(tray_proc))?;
     ask_box::register()?;
+    pill::register()?;
     pages::register()?;
     settings_window::register()?;
     // Hidden, but top-level: a message-only window never hears that Explorer
@@ -262,6 +265,10 @@ pub fn run(open: bool) -> Result<(), String> {
             move |event| app.on(event)
         }),
     })?;
+    pill::create(Box::new({
+        let app = app.clone();
+        move |event| app.on(event)
+    }))?;
     app.on(Event::Started { open });
 
     let mut msg = MSG::default();
@@ -284,6 +291,7 @@ pub fn run(open: bool) -> Result<(), String> {
     pages::close();
     settings_window::close();
     ask_box::close();
+    pill::close();
     // Before the windows go: their last messages must not come back here.
     APP.set(None);
     Ok(())
@@ -343,6 +351,19 @@ impl App {
                 Effect::OpenSettings => self.open_settings(),
                 Effect::CheckConsent => self.on(Event::ConsentDue),
                 Effect::Run { run, text, plan } => self.run(run, text, plan),
+                Effect::ShowQuestion(question) => {
+                    let id = question.id.clone();
+                    if !pill::ask(question, self.running()) {
+                        self.on(Event::Answer {
+                            id,
+                            approve: false,
+                            how: How::NotShown,
+                        });
+                    }
+                }
+                Effect::HideQuestion => pill::hide(),
+                Effect::Answer { id, approve, how } => self.engine.send(Msg::Answer { id, approve, how }),
+                Effect::Hold(on) => self.engine.send(Msg::Hold(on)),
                 Effect::StopTask(run) => self.engine.stop(run),
                 Effect::Release => self.engine.release(),
                 Effect::EndSession => self.engine.end_session(),
@@ -375,6 +396,7 @@ impl App {
             capture: s.capture,
             private_app: s.private_app.clone(),
             display: s.display,
+            confirm: (s.confirm_risky, s.confirm_wait_s),
         })
     }
 

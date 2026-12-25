@@ -28,6 +28,8 @@ pub fn job(run: u64, mode: Mode) -> Job {
             mode,
             scope: Scope::Screen(1),
             hide_password_managers: true,
+            confirm_risky: true,
+            confirm_wait: freefall_client_core::confirm::WAIT,
         },
         names: Launch {
             planner: "fake:demo".into(),
@@ -52,6 +54,8 @@ struct Played {
     opened: RefCell<Vec<Opened>>,
     requests: RefCell<Vec<String>>,
     told_to_stop: Cell<bool>,
+    /// The answers the brain got to its questions.
+    replies: RefCell<Vec<(String, bool)>>,
     provider: RefCell<Option<String>>,
     refuse: RefCell<Option<String>>,
     /// Requests that are not answered yet.
@@ -115,6 +119,19 @@ impl Stage {
         self.0.hold.set(on);
     }
 
+    /// The brain asks before a risky step.
+    pub fn question(&self, id: &str, summary: &str) {
+        if let Some(o) = self.0.opened.borrow_mut().last_mut() {
+            let asks = json!({"confirm_id": id, "cmd_id": "c1", "summary": summary, "countdown_s": 60});
+            say(&mut o.brain, ev::CONFIRM_REQUEST, asks);
+        }
+    }
+
+    pub fn replies(&self) -> Vec<(String, bool)> {
+        self.read();
+        self.0.replies.borrow().clone()
+    }
+
     /// Runs once, while the next session is being opened.
     pub fn when_opening(&self, act: impl FnOnce() + 'static) {
         *self.0.when_opening.borrow_mut() = Some(Box::new(act));
@@ -144,6 +161,11 @@ impl Stage {
                         let text = v["data"]["text"].as_str().unwrap_or_default();
                         self.0.requests.borrow_mut().push(text.into());
                         self.0.open.set(self.0.open.get() + 1);
+                    }
+                    Some(ev::CONFIRM_REPLY) => {
+                        let id = v["data"]["confirm_id"].as_str().unwrap_or_default();
+                        let yes = v["data"]["approved"] == json!(true);
+                        self.0.replies.borrow_mut().push((id.into(), yes));
                     }
                     Some(ev::INPUT_NACK) => {
                         self.0.told_to_stop.set(true);

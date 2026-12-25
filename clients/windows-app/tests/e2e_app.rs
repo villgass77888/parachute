@@ -18,24 +18,26 @@ use freefall_windows_app::win::settings_window::{MODEL, ONE_APP, PAGE, PROVIDER,
 use freefall_windows_app::win::{PAGES_CLASS, SETTINGS_CLASS, TRAY_CLASS, WINDOW_CLASS, tray};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-    MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, RegisterHotKey, SendInput,
-    UnregisterHotKey, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_RIGHT, VK_UP,
+    HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, RegisterHotKey,
+    SendInput, UnregisterHotKey, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_RIGHT, VK_UP,
 };
 use windows::Win32::UI::Shell::{
     NIM_DELETE, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CB_SETCURSEL, CBN_SELENDOK, CreateWindowExW, DispatchMessageW, FindWindowExW,
-    FindWindowW, GetCursorPos, GetDlgItem, GetForegroundWindow, GetTitleBarInfo, GetWindowDisplayAffinity,
-    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, MSG, PBT_APMSUSPEND,
-    PM_REMOVE, PeekMessageW, PostMessageW, RegisterWindowMessageW, SMTO_BLOCK, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SendMessageTimeoutW, SendMessageW, SetCursorPos, SetWindowPos, TITLEBARINFO, WDA_EXCLUDEFROMCAPTURE, WM_APP,
-    WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_GETTEXT, WM_KEYDOWN, WM_KEYUP,
-    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_WTSSESSION_CHANGE, WS_BORDER, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
-    WTS_SESSION_LOCK, WindowFromPoint,
+    FindWindowW, GetDlgItem, GetForegroundWindow, GetTitleBarInfo, GetWindowDisplayAffinity, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, MSG, PBT_APMSUSPEND, PM_REMOVE,
+    PeekMessageW, PostMessageW, RegisterWindowMessageW, SMTO_BLOCK, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SendMessageTimeoutW, SendMessageW, SetWindowPos, TITLEBARINFO, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CHAR, WM_CLOSE,
+    WM_COMMAND, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_GETTEXT, WM_KEYDOWN, WM_KEYUP, WM_POWERBROADCAST,
+    WM_QUERYENDSESSION, WM_WTSSESSION_CHANGE, WS_BORDER, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WTS_SESSION_LOCK,
 };
 use windows::core::{PCWSTR, w};
+
+#[path = "common/click.rs"]
+mod click;
+use click::click;
 
 const APP: &str = env!("CARGO_BIN_EXE_parachute-app");
 const TRAY_MESSAGE: u32 = WM_APP + 1;
@@ -213,36 +215,6 @@ fn topmost(hwnd: HWND) {
     unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }.unwrap();
 }
 
-/// Click `on` at `at` as the user (`extra` 0) or as the agent, then put the
-/// pointer back. Never clicks when something else is there.
-fn click(on: HWND, at: POINT, extra: usize) {
-    let button = |flags: MOUSE_EVENT_FLAGS| INPUT {
-        r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 {
-            mi: MOUSEINPUT {
-                dwFlags: flags,
-                dwExtraInfo: extra,
-                ..Default::default()
-            },
-        },
-    };
-    // SAFETY: input records that outlive the call.
-    unsafe {
-        let mut before = POINT::default();
-        GetCursorPos(&mut before).unwrap();
-        SetCursorPos(at.x, at.y).unwrap();
-        std::thread::sleep(Duration::from_millis(50));
-        let mut now = POINT::default();
-        GetCursorPos(&mut now).unwrap();
-        assert!(now == at && WindowFromPoint(at) == on, "another window is in the way");
-        for flags in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
-            assert_eq!(SendInput(&[button(flags)], size_of::<INPUT>() as i32), 1);
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let _ = SetCursorPos(before.x, before.y);
-    }
-}
-
 /// A window of this test, to click on. It goes with this thread.
 fn click_target() -> HWND {
     // SAFETY: a system class.
@@ -280,7 +252,7 @@ fn pump() {
 /// real click on the tray gives that to the app; here a click on our own
 /// window gives it to us, and we pass it on.
 fn allow_front(target: HWND, app: &App) {
-    click(target, POINT { x: 140, y: 120 }, 0);
+    click(target, POINT { x: 140, y: 120 }, 0, &mut || ());
     until("our window in front", || {
         pump();
         // SAFETY: no arguments.
@@ -459,7 +431,7 @@ impl Asked {
                 x: (r.left + r.right) / 2,
                 y: (r.top + r.bottom) / 2,
             };
-            click(button, at, extra);
+            click(button, at, extra, &mut || ());
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -553,7 +525,7 @@ fn a_model_picked_in_the_settings_is_saved_and_asked_about() {
         x: (r.left + r.right) / 2,
         y: (r.top + r.bottom) / 2,
     };
-    click(control(MODEL), middle, 0);
+    click(control(MODEL), middle, 0, &mut || ());
     post(control(MODEL), WM_CONTEXTMENU, 0, -1);
     let of_field = until("the field's menu", || {
         find(w!("#32768"), app.0.id()).filter(|m| visible(*m))
@@ -633,7 +605,7 @@ fn a_click_elsewhere_closes_the_menu() {
     let elsewhere = click_target();
     allow_front(elsewhere, &app);
     let menu = menu(&app, tray, POINT { x: 500, y: 400 });
-    click(elsewhere, POINT { x: 140, y: 120 }, 0);
+    click(elsewhere, POINT { x: 140, y: 120 }, 0, &mut || ());
     until("the menu to close", || {
         pump();
         (!visible(menu)).then_some(())
@@ -705,10 +677,10 @@ fn the_agents_own_click_does_nothing_here() {
         y: bar.rcTitleBar.top + half,
     };
     assert!(close.x < r.right && close.y > r.top);
-    click(main, close, EXTRA_INFO);
+    click(main, close, EXTRA_INFO, &mut || ());
     std::thread::sleep(Duration::from_millis(500));
     assert!(visible(main), "a tagged click never reaches the window");
-    click(main, close, 0);
+    click(main, close, 0, &mut || ());
     until("the user's click to close it", || (!visible(main)).then_some(()));
 }
 
@@ -754,7 +726,7 @@ fn a_request_typed_in_the_box_runs_and_the_agent_cannot_send_one() {
         y: (r.top + r.bottom) / 2,
     };
     enter(main, EXTRA_INFO);
-    click(control(SEND).unwrap(), middle(r), EXTRA_INFO);
+    click(control(SEND).unwrap(), middle(r), EXTRA_INFO, &mut || ());
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(state(), "Ready. Nothing is running.");
     assert_eq!(says(field), "what is on my screen?", "nothing was sent");
@@ -763,7 +735,7 @@ fn a_request_typed_in_the_box_runs_and_the_agent_cannot_send_one() {
     for way in ["enter", "button"] {
         match way {
             "enter" => enter(main, 0),
-            _ => click(control(SEND).unwrap(), middle(r), 0),
+            _ => click(control(SEND).unwrap(), middle(r), 0, &mut || ()),
         }
         until("the request to start", || {
             pump();
