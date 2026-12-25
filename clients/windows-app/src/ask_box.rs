@@ -130,6 +130,7 @@ fn arrange(view: &View, copied: bool, m: &dyn Measure, compact: bool, answer_mos
     f.gap(20);
 
     if view.busy {
+        f.put(PLAIN, Kind::Working, "", [0, 0, WIDTH, 3]);
         f.text(STATE, Font::Title, Ink::Text, &view.state);
         f.gap(12);
     } else if !compact {

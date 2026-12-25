@@ -39,6 +39,7 @@ use super::ask_box;
 use super::autostart::RunKey;
 use super::cred_manager::CredManager;
 use super::engine::{self, Engine};
+use super::glass;
 use super::mark;
 use super::pages;
 use super::pill;
@@ -259,6 +260,7 @@ pub fn run(open: bool) -> Result<(), String> {
         .map(|stop| format!("{stop} is in use by another app, so it stops nothing. Esc twice does."));
     let talk = keys(&settings).2;
     let talk_set = talk.is_none_or(|talk| hotkey(tray.hwnd, HOTKEY_TALK, talk));
+    glass::want(settings.look);
     let mut shell = Shell::new(settings);
     shell.open_key_registered(key_set);
     shell.talk_key_registered(talk_set);

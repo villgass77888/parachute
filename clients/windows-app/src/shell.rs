@@ -1680,6 +1680,30 @@ mod tests {
     }
 
     #[test]
+    fn the_chip_says_the_state_and_a_request_is_shown_while_it_runs() {
+        let chip = |s: &Shell| (s.view().chip, s.view().asked);
+        let asked = Some("do it".to_string());
+        let mut s = shell(false);
+        assert_eq!(chip(&s), ("Ready", None));
+        s.consent_pending(Some(request(&["Anthropic"])));
+        s.on(ask("go"));
+        assert_eq!(chip(&s), ("Waiting", None), "it is still in the field");
+
+        let mut s = shell(true);
+        assert_eq!(chip(&s), ("Working", asked.clone()));
+        s.on(Event::Session(1, Report::Question(question("k"))));
+        assert_eq!(chip(&s), ("Waiting", asked));
+        s.on(Event::StopPressed);
+        assert_eq!(chip(&s), ("Stopping", None));
+        s.on(Event::Session(1, Report::Stopped));
+        assert_eq!(chip(&s), ("Stopped", None));
+
+        let mut s = shell(true);
+        s.on(Event::Session(1, Report::Done));
+        assert_eq!(chip(&s), ("Done", None));
+    }
+
+    #[test]
     fn a_question_is_shown_answered_once_and_said() {
         for (approve, how, said) in [
             (true, How::Click, ""),

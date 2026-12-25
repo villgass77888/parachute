@@ -3,14 +3,15 @@
 //! page and what a press does.
 
 use std::cell::{Cell, RefCell};
+use std::time::Instant;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
-use windows::Win32::Graphics::Gdi::{ScreenToClient, ValidateRect};
+use windows::Win32::Graphics::Gdi::{RDW_NOCHILDREN, RDW_VALIDATE, RedrawWindow, ScreenToClient};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, HTCAPTION, HTCLIENT, IsWindowVisible, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WINDOW_STYLE,
-    WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_NCHITTEST, WM_PAINT,
-    WM_WINDOWPOSCHANGED, WS_CLIPCHILDREN, WS_POPUP, WS_SYSMENU,
+    GetWindowRect, HTCAPTION, HTCLIENT, IsWindowVisible, KillTimer, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetTimer, SetWindowPos, WINDOW_STYLE, WINDOWPOS, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_ERASEBKGND,
+    WM_LBUTTONDOWN, WM_NCHITTEST, WM_PAINT, WM_TIMER, WM_WINDOWPOSCHANGED, WS_CLIPCHILDREN, WS_POPUP, WS_SYSMENU,
 };
 
 use super::controls::{Controls, GlassStyle};
@@ -19,12 +20,16 @@ use super::letters::Letters;
 use super::paint::high_contrast;
 use super::parts::{Painter, Sizes, State};
 use super::window::Window;
-use crate::glass::Look;
+use crate::glass::{Device, Look};
 use crate::layout::Page;
 use crate::theme::{Skin, SystemColors, Theme, scale};
 
 /// Of a window that is a sheet; with `WS_EX_NOREDIRECTIONBITMAP`.
 pub const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_POPUP.0 | WS_SYSMENU.0 | WS_CLIPCHILDREN.0);
+
+/// Of the timer that lets lights move.
+const BEAT: usize = 0xBEA7;
+const BEAT_MS: u32 = 33;
 
 /// What it is painted with; made again when Windows' settings change.
 struct Clothes {
@@ -32,6 +37,8 @@ struct Clothes {
     skin: Skin,
     system: Option<SystemColors>,
     look: Look,
+    /// Lights may move.
+    lively: bool,
 }
 
 /// What kind of sheet it is; sizes at 96 DPI.
@@ -59,6 +66,8 @@ pub struct Sheet {
     dpi: Cell<u32>,
     /// Something listens or works: the light is warm.
     live: Cell<bool>,
+    /// Since when lights move.
+    clock: Cell<Option<Instant>>,
     form: Form,
     /// Last, so that it goes last.
     pub window: Window,
@@ -66,18 +75,21 @@ pub struct Sheet {
 
 fn clothes(devices: &Devices) -> Result<Clothes, String> {
     let (theme, system) = (glass::theme(), high_contrast());
+    let facts = glass::facts(devices.kind);
     Ok(Clothes {
         theme,
         skin: Skin::new(theme, system),
         system,
-        look: glass::look(Some(devices)).ok_or("this computer cannot draw the window")?,
+        look: crate::glass::look(&facts).ok_or("this computer cannot draw the window")?,
+        // It costs too much without a graphics card, and over a network.
+        lively: facts.animations && !facts.battery_saver && !facts.remote && devices.kind == Device::Hardware,
     })
 }
 
 impl Sheet {
     pub fn new(window: Window, dpi: u32, form: Form) -> Result<Sheet, String> {
         let said = |e: windows::core::Error| format!("glass: {e}");
-        let devices = Devices::new().map_err(said)?;
+        let devices = Devices::shared().map_err(said)?;
         let sheet = Sheet {
             controls: Controls::new(window.hwnd),
             states: RefCell::new(None),
@@ -93,6 +105,7 @@ impl Sheet {
             }),
             dpi: Cell::new(dpi),
             live: Cell::new(false),
+            clock: Cell::new(None),
             form,
             window,
         };
@@ -135,6 +148,11 @@ impl Sheet {
             let made = Halo::new(&self.devices.borrow(), self.window.hwnd);
             *halo = made.map_err(|e| eprintln!("{e}")).ok();
         }
+    }
+
+    /// It shows just this already.
+    pub fn shows(&self, page: &Page, live: bool) -> bool {
+        self.live.get() == live && *self.page.borrow() == *page
     }
 
     /// What is in the window now. Place it when its size changed.
@@ -205,8 +223,27 @@ impl Sheet {
         }
     }
 
+    /// Lights move only in a window that is there.
+    fn keep_time(&self, there: bool) {
+        let wanted = there && self.live.get() && self.clothes.borrow().lively;
+        if wanted == self.clock.get().is_some() {
+            return;
+        }
+        self.clock.set(wanted.then(Instant::now));
+        // SAFETY: our own window and timer.
+        unsafe {
+            if wanted {
+                SetTimer(Some(self.window.hwnd), BEAT, BEAT_MS, None);
+            } else {
+                let _ = KillTimer(Some(self.window.hwnd), BEAT);
+            }
+        }
+    }
+
     /// The light goes where the window is, and only while that is there.
     fn follow(&self) {
+        // SAFETY: our own window.
+        self.keep_time(unsafe { IsWindowVisible(self.window.hwnd) }.as_bool());
         let Ok(mut halo) = self.halo.try_borrow_mut() else {
             return;
         };
@@ -268,6 +305,7 @@ impl Sheet {
                 letters: &self.letters,
                 skin: &clothes.skin,
                 card: Shape([0.0, 0.0, w, h], self.form.radius as f32),
+                clock: self.clock.get().map(|since| since.elapsed().as_secs_f32()),
             };
             painter.paint(&page.parts, &states)
         })
@@ -277,7 +315,8 @@ impl Sheet {
     pub fn paint(&self) -> bool {
         // SAFETY: our own window.
         unsafe {
-            let _ = ValidateRect(Some(self.window.hwnd), None);
+            // Not the fields in it: they still have to paint themselves.
+            let _ = RedrawWindow(Some(self.window.hwnd), None, None, RDW_VALIDATE | RDW_NOCHILDREN);
         }
         let Err(first) = self.draw() else { return true };
         // The graphics card may have gone, or its driver was changed: once
@@ -286,7 +325,8 @@ impl Sheet {
         self.surface.replace(None);
         self.halo.replace(None);
         self.noise.replace(None);
-        let Ok(devices) = Devices::new() else { return false };
+        let failed = self.devices.borrow().clone();
+        let Ok(devices) = failed.after() else { return false };
         self.devices.replace(devices);
         self.light();
         self.follow();
@@ -303,6 +343,7 @@ impl Sheet {
                 self.paint();
             }
             WM_ERASEBKGND => return Some(LRESULT(1)),
+            WM_TIMER if wparam.0 == BEAT => self.repaint(),
             WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => return Some(self.controls.glass_colors(wparam)),
             // `paint` paints the buttons.
             WM_DRAWITEM => {}
@@ -319,6 +360,11 @@ impl Sheet {
             }
             WM_LBUTTONDOWN if self.controls.strip(&self.page.borrow(), point()) => {}
             WM_WINDOWPOSCHANGED => {
+                // SAFETY: Windows passes the change.
+                let change = unsafe { &*(lparam.0 as *const WINDOWPOS) };
+                if change.flags.contains(SWP_SHOWWINDOW) {
+                    self.controls.came_on_screen();
+                }
                 self.follow();
                 return None;
             }

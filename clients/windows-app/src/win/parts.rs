@@ -45,6 +45,8 @@ pub struct Painter<'a> {
     pub skin: &'a Skin,
     /// The whole window; what lies along its edge ends where it is round.
     pub card: Shape,
+    /// Lights move, and for so many seconds. None: they stand still.
+    pub clock: Option<f32>,
 }
 
 const WHITE: Paint = Paint {
@@ -160,6 +162,19 @@ impl Painter<'_> {
                     let dash = Shape([left + f32::from(n) * 36.0, y, 28.0, 4.0], 2.0);
                     self.fill(dash, if n < *reached { solid(g.primary) } else { g.dash })?;
                 }
+                Ok(())
+            }
+            Kind::Working => {
+                let b = Brush(self.dc);
+                let Some(clock) = self.clock else {
+                    b.fill_within(self.card, at, &b.solid(solid(g.ember))?);
+                    return Ok(());
+                };
+                let long = w * 0.42;
+                let left = x - long + (w + long) * (clock / 1.6).fract();
+                let (none, full) = (weaker(solid(g.ember), 0), solid(g.ember));
+                let glow = b.linear((left, y), (left + long, y), &[(0.0, none), (0.5, full), (1.0, none)])?;
+                b.fill_within(self.card, at, &glow);
                 Ok(())
             }
             Kind::Time(left) => {
@@ -327,7 +342,12 @@ impl Painter<'_> {
             let [x, y, _, h] = at;
             let round = [x + 10.0, y + (h - 8.0) / 2.0, 8.0, 8.0];
             let color = if dot == Dot::Live {
-                self.fill(Shape(round, 4.0).around(4.0), weaker(solid(g.ember), 22))?;
+                // Out and back in 1.2 s.
+                let wide = self.clock.map_or(4.0, |clock| {
+                    let way = 1.0 - ((clock / 0.6) % 2.0 - 1.0).abs();
+                    2.0 + 3.0 * way * way * (3.0 - 2.0 * way)
+                });
+                self.fill(Shape(round, 4.0).around(wide), weaker(solid(g.ember), 22))?;
                 g.ember
             } else {
                 g.emerald_text
