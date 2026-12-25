@@ -10,12 +10,14 @@
 //! Parachute never shows itself to the model and never takes its input.
 
 pub mod args;
+pub mod brain_log;
 pub mod filter;
 pub mod hotkey;
 pub mod ico;
 pub mod secrets;
 pub mod settings;
 pub mod shell;
+pub mod supervisor;
 pub mod theme;
 pub mod tooltip;
 

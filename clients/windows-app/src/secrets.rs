@@ -6,25 +6,6 @@ use std::collections::BTreeMap;
 
 pub use freefall_windows::secret::Secret;
 
-/// Every key variable the brain reads: `DEFAULT_KEY_ENVS` in
-/// `src/freefall/config.py`, in its order. A test holds the two together.
-pub const KEY_NAMES: [&str; 14] = [
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "CLAUDE_API_KEY",
-    "GEMINI_API_KEY",
-    "GOOGLE_API_KEY",
-    "OPENROUTER_API_KEY",
-    "DEEPSEEK_API_KEY",
-    "AI_GATEWAY_API_KEY",
-    "OPENAI_COMPATIBLE_API_KEY",
-    "OLLAMA_API_KEY",
-    "DEEPGRAM_API_KEY",
-    "TYPESAFE_API_KEY",
-    "DASHSCOPE_API_KEY",
-    "FREEFALL_DEXTER_KEY",
-];
-
 /// Errors never contain a key.
 pub trait SecretStore {
     fn save(&self, name: &str, key: &Secret) -> Result<(), String>;
@@ -66,20 +47,6 @@ impl SecretStore for Fake {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_names_are_the_ones_the_brain_reads() {
-        let config = include_str!("../../../src/freefall/config.py");
-        let start = config.find("DEFAULT_KEY_ENVS: ").unwrap();
-        let block = &config[start..start + config[start..].find("\n}").unwrap()];
-        let names: Vec<&str> = block
-            .lines()
-            .filter(|line| !line.trim_start().starts_with('#'))
-            .flat_map(|line| line.split('"').skip(1).step_by(2))
-            .filter(|word| word.contains('_') && word.chars().all(|c| c.is_ascii_uppercase() || c == '_'))
-            .collect();
-        assert_eq!(names, KEY_NAMES);
-    }
 
     #[test]
     fn a_key_is_saved_replaced_and_deleted() {

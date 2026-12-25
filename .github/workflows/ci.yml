@@ -129,7 +129,7 @@ jobs:
         # and the DPI state of a fresh process. The tests that open many
         # sessions in one process do so themselves.
         run: |
-          for suite in "freefall-windows e2e_windows" "freefall-windows-app e2e_app" "freefall-windows-app probe_overlay"; do
+          for suite in "freefall-windows e2e_windows" "freefall-windows-app e2e_app" "freefall-windows-app probe_overlay" "freefall-windows-app brain"; do
             read -r package file <<< "$suite"
             e2e() { rustup run "$RUST_TOOLCHAIN" cargo test --locked --manifest-path clients/Cargo.toml -p "$package" --test "$file" -- "$@"; }
             tests=$(e2e --list --format terse | sed -n 's/: test$//p')

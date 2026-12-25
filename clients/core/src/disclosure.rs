@@ -65,7 +65,8 @@ fn model_company(model: &str) -> Option<&'static str> {
     })
 }
 
-fn self_hosted(vendor: &str) -> Option<&'static str> {
+/// The name of a server the user runs, whose address decides who receives.
+pub fn self_hosted(vendor: &str) -> Option<&'static str> {
     Some(match vendor {
         "ollama" => "Ollama",
         "lmstudio" => "LM Studio",
@@ -136,14 +137,18 @@ pub fn brain_recipient(brain_url: &str) -> Option<String> {
     (!host.is_empty() && !is_loopback(host)).then(|| format!("the brain at {host}"))
 }
 
-/// `FREEFALL_<VENDOR>_BASE_URL` from this environment: what a brain
-/// started from the same shell reads first.
-pub fn env_base_url(vendor: &str) -> Option<String> {
+/// The variable a brain reads a vendor's address from first.
+pub fn base_url_name(vendor: &str) -> String {
     // Short lines: the public export renames the prefix, and rustfmt must lay
     // this out the same before and after.
     let upper = vendor.to_ascii_uppercase().replace('-', "_");
-    let name = format!("FREEFALL_{upper}_BASE_URL");
-    std::env::var(name).ok().filter(|v| !v.is_empty())
+    format!("FREEFALL_{upper}_BASE_URL")
+}
+
+/// `FREEFALL_<VENDOR>_BASE_URL` from this environment: what a brain
+/// started from the same shell reads first.
+pub fn env_base_url(vendor: &str) -> Option<String> {
+    std::env::var(base_url_name(vendor)).ok().filter(|v| !v.is_empty())
 }
 
 /// Who receives what: each hosted service with the brain's jobs that send
