@@ -23,6 +23,21 @@ pub trait SecretStore {
     }
 }
 
+impl<S: SecretStore> SecretStore for std::rc::Rc<S> {
+    fn save(&self, name: &str, key: &Secret) -> Result<(), String> {
+        (**self).save(name, key)
+    }
+    fn read(&self, name: &str) -> Result<Option<Secret>, String> {
+        (**self).read(name)
+    }
+    fn delete(&self, name: &str) -> Result<(), String> {
+        (**self).delete(name)
+    }
+    fn names(&self) -> Result<Vec<String>, String> {
+        (**self).names()
+    }
+}
+
 /// In memory, for tests and the self-test.
 #[derive(Default)]
 pub struct Fake(RefCell<BTreeMap<String, Secret>>);

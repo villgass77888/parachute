@@ -48,6 +48,14 @@ pub fn proof(token: &str, role: Role, nonce: &str) -> String {
     hex(&hmac_sha256(token.as_bytes(), &message))
 }
 
+/// A seal on something kept in a file, by a key kept elsewhere. It cannot be
+/// taken for a proof of the token: no role starts like this.
+pub fn seal(key: &str, what: &str) -> String {
+    let mut message = b"parachute-seal\0".to_vec();
+    message.extend_from_slice(what.as_bytes());
+    hex(&hmac_sha256(key.as_bytes(), &message))
+}
+
 /// Whether two proofs are equal, in time that does not depend on where
 /// they differ.
 pub fn matches(a: &str, b: &str) -> bool {

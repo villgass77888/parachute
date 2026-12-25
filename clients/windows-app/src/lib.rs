@@ -31,6 +31,7 @@ pub mod stage;
 pub mod supervisor;
 pub mod theme;
 pub mod tooltip;
+pub mod voice;
 
 #[cfg(windows)]
 pub mod win;

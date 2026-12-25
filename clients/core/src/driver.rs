@@ -8,7 +8,7 @@
 //!
 //! | State | Commands | `step` |
 //! |---|---|---|
-//! | idle | `Ask`, `AnswerConfirm`, `HoldConfirm`, `ClearDrawings`, `PauseDrawing`, `Close` | reads the brain, sends no frame |
+//! | idle | `Ask`, `Speech`, `AnswerConfirm`, `HoldConfirm`, `ClearDrawings`, `PauseDrawing`, `Close` | reads the brain, sends no frame |
 //! | pending (a task runs) | all but `Ask` | a frame every second |
 //! | stopped (Esc twice, the stop flag, the frame guard) | `Close` | reads the brain only |
 //! | closed | none | an error |
@@ -24,12 +24,13 @@ use std::time::{Duration, Instant};
 use crate::backend::{Backends, Overlay};
 use crate::confirm;
 use crate::consent::{Gate, Request};
-use crate::disclosure;
+use crate::disclosure::{self, Speech};
 use crate::protocol::{BrainEvent, CommandResult, SessionCreated};
 use crate::runner::{NOT_VERIFIED, log_lines};
 use crate::session::{Client, ClientConfig, REFUSED_REQUEST, UserMonitor};
 use crate::transport::Transport;
 use crate::typed::without_typed_text;
+use crate::voice::Recording;
 
 /// The brain pings every 20 s and drops a client that has not read for 20 s
 /// more; the client answers only while it reads. Call [`Driver::step`] at
@@ -37,11 +38,27 @@ use crate::typed::without_typed_text;
 pub const MAX_STEP_GAP: Duration = Duration::from_secs(5);
 const CREATE_WAIT: Duration = Duration::from_secs(5);
 const FRAME_EVERY: Duration = Duration::from_secs(1);
+/// How long the brain may take to make something of what was said. Its slowest
+/// speech engine has 60 s.
+const SPEECH_LIMIT: Duration = Duration::from_secs(90);
+/// Errors about what was said: nothing comes of it.
+const NOT_HEARD: [&str; 4] = ["audio", "audio_empty", "audio_busy", "missing_key"];
+/// How many old messages are read before a recording goes out.
+const STALE: usize = 256;
+/// Said when nothing at all came of it.
+pub const NO_ANSWER: &str = "No answer about what you said.";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     /// A request, as the user typed it.
     Ask(String),
+    /// A request, as the user said it. While a task runs the brain only looks
+    /// for a word that stops it.
+    Speech {
+        what: Arc<Recording>,
+        /// Where the user agreed that their voice goes.
+        to: Speech,
+    },
     /// The user's answer to an open [`Event::Confirm`].
     AnswerConfirm {
         id: String,
@@ -136,6 +153,8 @@ enum State {
         /// and it sends a label only when it changes.
         resting: bool,
         frame_at: Instant,
+        /// Since when the brain works on what was said, when the request was.
+        said: Option<Instant>,
     },
     Stopped,
     Closed,
@@ -147,6 +166,10 @@ pub struct Driver<T: Transport> {
     state: State,
     stop: Arc<AtomicBool>,
     frame_every: Duration,
+    speech_limit: Duration,
+    /// Where this brain sends a voice. `Off` too when it did not prove that
+    /// the app started it.
+    speech: Speech,
     /// Tasks that already ended: the brain may report one again later.
     ended: HashSet<String>,
 }
@@ -177,6 +200,10 @@ impl<T: Transport> Driver<T> {
             // `client` drops here: the connection closes with nothing sent.
             return Err(OpenError::NeedsConsent(request));
         }
+        let speech = match verified {
+            true => disclosure::speech(&created, &hooks.base_url),
+            false => Speech::Off,
+        };
         let mut events = Vec::new();
         if !verified {
             events.push(Event::Log(format!("{NOT_VERIFIED} at {}", hooks.brain_url)));
@@ -190,6 +217,8 @@ impl<T: Transport> Driver<T> {
             state: State::Idle,
             stop,
             frame_every: FRAME_EVERY,
+            speech_limit: SPEECH_LIMIT,
+            speech,
             ended: HashSet::new(),
         };
         driver.drain(&mut events);
@@ -200,6 +229,11 @@ impl<T: Transport> Driver<T> {
     /// the next command, not at the next `step`.
     pub fn stop_flag(&self) -> Arc<AtomicBool> {
         self.stop.clone()
+    }
+
+    /// Where this brain would send what the user says.
+    pub fn speech(&self) -> &Speech {
+        &self.speech
     }
 
     /// One turn: the user first, then at most one message from the brain, then
@@ -224,6 +258,12 @@ impl<T: Transport> Driver<T> {
             Command::Ask(text) => {
                 self.may_ask(&text)?;
                 if let Err(e) = self.ask(&text, &mut events) {
+                    self.close(Err(e), &mut events);
+                }
+            }
+            Command::Speech { what, to } => {
+                self.may_speak(&to)?;
+                if let Err(e) = self.speak(&what, &mut events) {
                     self.close(Err(e), &mut events);
                 }
             }
@@ -267,7 +307,56 @@ impl<T: Transport> Driver<T> {
         }
     }
 
+    fn may_speak(&self, to: &Speech) -> Result<(), String> {
+        match self.state {
+            State::Stopped => Err("session stopped: open a new one".into()),
+            State::Closed => Err("session closed".into()),
+            // The last look before a voice leaves this program.
+            _ if self.speech == Speech::Off => Err("the brain has no speech-to-text".into()),
+            _ if self.speech != *to => Err("the brain sends speech somewhere else than was agreed".into()),
+            State::Pending {
+                task: false,
+                said: Some(_),
+                ..
+            } => Err("still working on what was said before".into()),
+            State::Idle | State::Pending { .. } => Ok(()),
+        }
+    }
+
+    fn speak(&mut self, what: &Recording, events: &mut Vec<Event>) -> Result<(), String> {
+        if self.state != State::Idle {
+            if let Some(client) = &mut self.client {
+                client.poll_user()?;
+                if !client.stopped() {
+                    client.send_speech(what)?;
+                }
+            }
+            self.settle(events);
+            return Ok(());
+        }
+        // What is older than the recording is read first: a `Paused` that
+        // still waits there would look like the answer to it.
+        for _ in 0..STALE {
+            let Some(client) = &mut self.client else { return Ok(()) };
+            let Some(event) = client.pump(Duration::ZERO)? else {
+                break;
+            };
+            self.observe(event, events);
+        }
+        self.begin(events, |client| client.send_speech(what), true)
+    }
+
     fn ask(&mut self, text: &str, events: &mut Vec<Event>) -> Result<(), String> {
+        self.begin(events, |client| client.send_text(text).map(|()| true), false)
+    }
+
+    /// A new request. `send` says false when a stop kept it from going out.
+    fn begin(
+        &mut self,
+        events: &mut Vec<Event>,
+        send: impl FnOnce(&mut Client<T>) -> Result<bool, String>,
+        said: bool,
+    ) -> Result<(), String> {
         let Some(client) = &mut self.client else {
             return Ok(());
         };
@@ -280,13 +369,17 @@ impl<T: Transport> Driver<T> {
             if !sent {
                 events.push(Event::Log("no frame went out with this request".into()));
             }
-            if let Some(client) = &mut self.client {
-                client.send_text(text)?;
+            if let Some(client) = &mut self.client
+                && !send(client)?
+            {
+                self.settle(events);
+                return Ok(());
             }
             self.state = State::Pending {
                 task: false,
                 resting: true,
                 frame_at: Instant::now(),
+                said: said.then(Instant::now),
             };
         }
         Ok(())
@@ -317,6 +410,19 @@ impl<T: Transport> Driver<T> {
         }
         if over {
             self.rest(events);
+        } else if let State::Pending {
+            task: false,
+            said: Some(since),
+            ..
+        } = self.state
+            && since.elapsed() >= self.speech_limit
+        {
+            // A task that still came would run with no picture: no more of it.
+            events.push(Event::Refused {
+                code: "speech_no_answer".into(),
+                message: NO_ANSWER.into(),
+            });
+            self.close(Err(NO_ANSWER.into()), events);
         } else if let State::Pending { frame_at, .. } = &mut self.state
             && frame_at.elapsed() >= every
             && let Some(client) = &mut self.client
@@ -336,7 +442,8 @@ impl<T: Transport> Driver<T> {
     /// began sends the two the other way round, and an instant command that
     /// fails early sends no label at all: there the end is a task of this
     /// request ending while the brain rests. A resting label on its own may be
-    /// older than the request, so it never ends it.
+    /// older than the request, so it never ends it. After something was said it
+    /// is not older ([`Driver::speak`]), and `Paused` is a spoken stop.
     fn observe(&mut self, event: BrainEvent, events: &mut Vec<Event>) -> bool {
         match event {
             BrainEvent::TaskUpdated(t) => {
@@ -363,14 +470,25 @@ impl<T: Transport> Driver<T> {
             }
             BrainEvent::Label(l) => {
                 let rests = matches!(l.label.as_str(), "Listening" | "Paused");
-                if let State::Pending { task, resting, .. } = &mut self.state {
+                if let State::Pending {
+                    task, resting, said, ..
+                } = &mut self.state
+                {
                     *resting = rests;
-                    return rests && *task;
+                    return rests && (*task || said.is_some() && l.label == "Paused");
                 }
             }
             BrainEvent::Error(e) => {
                 let message = without_typed_text(&e.message);
-                let refused = REFUSED_REQUEST.contains(&e.code.as_str());
+                let not_heard = matches!(
+                    self.state,
+                    State::Pending {
+                        task: false,
+                        said: Some(_),
+                        ..
+                    }
+                ) && NOT_HEARD.contains(&e.code.as_str());
+                let refused = REFUSED_REQUEST.contains(&e.code.as_str()) || not_heard;
                 // `bad_event` before any task: the brain did not take the request.
                 let not_taken = e.code == "bad_event" && matches!(self.state, State::Pending { task: false, .. });
                 events.push(if refused {
@@ -759,6 +877,185 @@ mod tests {
         brain.got();
         steps(&mut d);
         assert_eq!(brain.got().len(), 0, "idle again");
+    }
+
+    /// A session with a brain the app started, which sends a voice to OpenAI.
+    fn open_voice(user_events: UserMonitor) -> (Driver<MemTransport>, Brain, FakeHandles) {
+        let (mut d, brain, h) = open_cfg(ClientConfig::new("test"), user_events);
+        d.speech = Speech::To("OpenAI".into());
+        (d, brain, h)
+    }
+
+    fn said(ms: usize) -> Command {
+        let mut what = Recording::default();
+        what.push(&[7, 1].repeat(ms * 24));
+        Command::Speech {
+            what: Arc::new(what),
+            to: Speech::To("OpenAI".into()),
+        }
+    }
+
+    #[test]
+    fn what_was_said_goes_out_whole_and_after_a_picture_of_now() {
+        let (mut d, mut brain, _h) = open_voice(quiet());
+        d.send(said(110_000)).unwrap();
+        let (mut pictures, mut sound, mut number, mut ended) = (0, 0, 0, false);
+        while let Some(message) = brain.0.recv(Duration::ZERO).unwrap() {
+            match message {
+                Incoming::Binary(b) => {
+                    let (kind, _, seq, payload) = crate::media::decode(&b).unwrap();
+                    assert!(!ended, "nothing after the end");
+                    if kind == crate::media::MediaKind::ScreenFrame {
+                        assert_eq!(sound, 0, "the picture comes first");
+                        pictures += 1;
+                        continue;
+                    }
+                    assert_eq!((kind, seq), (crate::media::MediaKind::AudioIn, number + 1));
+                    assert_eq!(payload.len(), crate::voice::CHUNK);
+                    number = seq;
+                    sound += payload.len();
+                }
+                Incoming::Text(t) => {
+                    let v: Value = serde_json::from_str(&t).unwrap();
+                    ended |= v["type"] == ev::INPUT_AUDIO_END;
+                }
+                Incoming::Closed => panic!("closed"),
+            }
+        }
+        assert_eq!((pictures, number, sound, ended), (1, 2750, 110 * 48_000, true));
+        // From here it is a request like a typed one.
+        assert!(d.send(Command::Ask("more".into())).is_err());
+        brain.task(1, "active");
+        brain.label("Working");
+        brain.task(1, "done");
+        brain.label("Listening");
+        assert_eq!(steps(&mut d).last(), Some(&Event::Idle));
+    }
+
+    #[test]
+    fn a_voice_goes_only_where_the_user_agreed() {
+        // This brain proved nothing: whatever it reports, it hears nothing.
+        let (d, _brain, _h) = open();
+        assert_eq!(d.speech(), &Speech::Off);
+        for speech in [Speech::Off, Speech::Here, Speech::To("Google".into())] {
+            let (mut d, mut brain, h) = open_voice(quiet());
+            d.speech = speech;
+            assert!(d.send(said(500)).is_err());
+            assert!(brain.got().is_empty() && *h.grabs.borrow() == 0);
+            ask(&mut d, "typed goes on");
+            assert_eq!(brain.got().last().unwrap(), ev::INPUT_TEXT_APPEND);
+        }
+        // Not even while something runs.
+        let (mut d, mut brain, _h) = open_voice(quiet());
+        ask(&mut d, "hello");
+        brain.got();
+        d.speech = Speech::Here;
+        assert!(d.send(said(500)).is_err());
+        assert!(brain.got().is_empty());
+    }
+
+    #[test]
+    fn a_stop_comes_before_what_was_said() {
+        let (mut d, mut brain, h) = open_voice(quiet());
+        d.stop_flag().store(true, Ordering::SeqCst);
+        assert_eq!(d.send(said(500)).unwrap().last(), Some(&Event::Stopped));
+        assert_eq!(brain.got(), [ev::INPUT_NACK]);
+        assert_eq!(*h.grabs.borrow(), 0);
+        assert!(d.send(said(500)).is_err());
+        // In the middle: the brain is told to drop it, and hears no end of it.
+        let polls = Rc::new(RefCell::new(0));
+        let flag: Rc<RefCell<Option<Arc<AtomicBool>>>> = Rc::default();
+        let (p, f) = (polls.clone(), flag.clone());
+        let (mut d, mut brain, _h) = open_voice(Box::new(move || {
+            *p.borrow_mut() += 1;
+            if *p.borrow() == 6
+                && let Some(flag) = &*f.borrow()
+            {
+                flag.store(true, Ordering::SeqCst);
+            }
+            Vec::new()
+        }));
+        *flag.borrow_mut() = Some(d.stop_flag());
+        assert_eq!(d.send(said(2000)).unwrap().last(), Some(&Event::Stopped));
+        let got = brain.got();
+        assert!((2..20).contains(&count(&got, "frame")), "{got:?}");
+        assert_eq!(count(&got, ev::INPUT_AUDIO_END), 0);
+        assert_eq!(got.last().unwrap(), ev::INPUT_NACK);
+    }
+
+    #[test]
+    fn what_was_said_always_comes_to_an_end() {
+        for code in ["audio", "audio_empty", "audio_busy", "missing_key"] {
+            let error = json!({"code": code, "message": "No speech heard"});
+            let refused = |events: &[Event]| events.iter().any(|e| matches!(e, Event::Refused { .. }));
+            let (mut d, mut brain, _h) = open_voice(quiet());
+            d.send(said(500)).unwrap();
+            brain.say(ev::ERROR, error.clone());
+            let events = steps(&mut d);
+            assert!(
+                refused(&events) && events.last() == Some(&Event::Idle),
+                "{code}: {events:?}"
+            );
+            // With a task it is about something said meanwhile.
+            d.send(said(500)).unwrap();
+            brain.task(1, "active");
+            brain.label("Working");
+            steps(&mut d);
+            d.send(said(500)).unwrap();
+            if code == "missing_key" {
+                continue;
+            }
+            brain.say(ev::ERROR, error.clone());
+            let events = steps(&mut d);
+            assert!(
+                !refused(&events) && !events.contains(&Event::Idle),
+                "{code}: {events:?}"
+            );
+            // And it never ends a request that was typed.
+            let (mut d, mut brain, _h) = open_voice(quiet());
+            ask(&mut d, "hello");
+            d.send(said(500)).unwrap();
+            brain.say(ev::ERROR, error);
+            assert!(!steps(&mut d).contains(&Event::Idle), "{code}");
+        }
+        // A spoken stop word with nothing running.
+        let (mut d, mut brain, _h) = open_voice(quiet());
+        brain.label("Paused"); // older than what was said
+        let events = d.send(said(500)).unwrap();
+        assert!(events.contains(&Event::Label("Paused".into())));
+        assert!(!steps(&mut d).contains(&Event::Idle));
+        assert_eq!(d.send(said(500)), Err("still working on what was said before".into()));
+        brain.label("Paused");
+        assert_eq!(steps(&mut d).last(), Some(&Event::Idle));
+        ask(&mut d, "typed");
+        brain.label("Paused");
+        assert!(!steps(&mut d).contains(&Event::Idle), "not for a typed one");
+    }
+
+    #[test]
+    fn no_answer_to_what_was_said_closes_the_session() {
+        let (mut d, mut brain, _h) = open_voice(quiet());
+        d.speech_limit = Duration::ZERO;
+        d.send(said(500)).unwrap();
+        let events = d.step(NOW).unwrap();
+        assert!(
+            matches!(&events[..], [.., Event::Refused { message, .. }, Event::Closed(Err(_))] if message == NO_ANSWER),
+            "{events:?}"
+        );
+        assert_eq!(brain.got().last().unwrap(), "closed");
+        // A task came, or it was typed: no limit.
+        for speak in [true, false] {
+            let (mut d, mut brain, _h) = open_voice(quiet());
+            if speak {
+                d.send(said(500)).unwrap();
+                brain.task(1, "active");
+                steps(&mut d);
+            } else {
+                ask(&mut d, "hello");
+            }
+            d.speech_limit = Duration::ZERO;
+            assert!(!steps(&mut d).iter().any(|e| matches!(e, Event::Closed(_))));
+        }
     }
 
     #[test]

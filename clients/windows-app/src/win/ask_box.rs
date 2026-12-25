@@ -57,6 +57,7 @@ pub const COPY: i32 = 210;
 const PROBLEM: i32 = 211;
 pub const RETRY: i32 = 212;
 const SHORTCUT: i32 = 213;
+pub const TALK: i32 = 214;
 
 /// A control was used: its id, and whether the agent did it. Posted, because
 /// the answer may destroy the very control that sent it.
@@ -365,6 +366,8 @@ impl Open {
         }
         let r = at(right - look.px(84), y, right, look.px(32));
         add(SETTINGS, Kind::Button(Button::Plain), "Settings", r);
+        let r = at(right - look.px(84 + 8 + 64), y, right - look.px(84 + 8), look.px(32));
+        add(TALK, Kind::Button(Button::Plain), view.talk, r);
         y += look.px(32 + 6);
         for (id, text) in [(MEANING, view.meaning), (WHO, &view.who)] {
             let height = high(Style::Muted, text, right - left);
@@ -508,6 +511,7 @@ impl Open {
                 }
             }
             SETTINGS => tell(Event::Menu(Command::Settings)),
+            TALK => tell(Event::TalkClicked),
             COPY => {
                 self.controls.copy_all(ANSWER);
                 self.copied.replace(Some((self.host.view)().answer));

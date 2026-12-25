@@ -1,6 +1,7 @@
-//! The settings window: the model and the safety check, the saved keys, and
-//! what may be seen, when it asks, and how it starts. What it offers and accepts is decided in
-//! [`crate::models`]; this shows it and hands the result to the app.
+//! The settings window: the model and the safety check, the saved keys, what
+//! may be seen, when it asks, how it starts, and the user's voice. What it
+//! offers and accepts is decided in [`crate::models`] and [`crate::voice`];
+//! this shows it and hands the result to the app.
 //!
 //! A key is only ever in the field it is pasted into, in a [`Secret`], and in
 //! the store. The field shows dots, and is overwritten before it goes.
@@ -9,6 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
+use freefall_client_core::disclosure::{Speech, speech_to};
 use freefall_client_core::protocol::Mode;
 use freefall_windows::secret::wipe;
 use freefall_windows::win::capture;
@@ -37,6 +39,7 @@ use crate::secrets::{Secret, SecretStore};
 use crate::session::DRIVE_READY;
 use crate::settings::{CONFIRM_WAIT_S, Capture, Display, Settings};
 use crate::theme::Style;
+use crate::voice::{self, ENGINES, Voice};
 
 pub const SETTINGS_CLASS: PCWSTR = w!("ParachuteSettings");
 
@@ -77,8 +80,13 @@ pub const DRIVE_NO: i32 = 415;
 pub const OPEN_KEY: i32 = 420;
 pub const STOP_KEY: i32 = 421;
 pub const SHORTCUTS: i32 = 422;
+pub const TALK_KEY: i32 = 425;
 const OWN_BRAIN: i32 = 423;
 const SIGN_IN: i32 = 424;
+pub const VOICE: i32 = 430;
+pub const ENGINE: i32 = 431;
+pub const VOICE_YES: i32 = 432;
+pub const VOICE_NO: i32 = 433;
 
 /// A button was pressed: its id, and which drawing it was in. It is posted,
 /// because the answer destroys the very button that sent it.
@@ -93,14 +101,16 @@ enum Page {
     Sharing,
     Safety,
     General,
+    Voice,
 }
 
-const PAGES: [(Page, &str); 5] = [
+const PAGES: [(Page, &str); 6] = [
     (Page::Model, "Model"),
     (Page::Keys, "Keys"),
     (Page::Sharing, "Sharing"),
     (Page::Safety, "Safety"),
     (Page::General, "General"),
+    (Page::Voice, "Voice"),
 ];
 
 /// What the window needs of the app.
@@ -130,11 +140,13 @@ struct Open {
     sure: Cell<bool>,
     /// Since when the question before Drive is there.
     asks_drive: Cell<Option<Instant>>,
+    /// The same before the microphone, and which speech-to-text it is about.
+    asks_voice: RefCell<Option<(Instant, String)>>,
     apps: RefCell<Vec<String>>,
     /// What the list of screens shows.
     screens: RefCell<Vec<(Display, String)>>,
     /// Shortcuts that were not taken, as they were typed.
-    retyped: RefCell<Option<[String; 2]>>,
+    retyped: RefCell<Option<[String; 3]>>,
     /// What the last press led to; false: it went wrong.
     note: RefCell<Option<(bool, String)>>,
     drawn: Cell<u16>,
@@ -176,6 +188,7 @@ pub fn open(host: Host) -> Result<(), String> {
         entering: Cell::new(None),
         sure: Cell::new(false),
         asks_drive: Cell::new(None),
+        asks_voice: RefCell::default(),
         apps: RefCell::default(),
         screens: RefCell::default(),
         retyped: RefCell::default(),
@@ -198,6 +211,18 @@ pub fn open(host: Host) -> Result<(), String> {
     open.front();
     open.controls.focus(PROVIDER);
     Ok(())
+}
+
+/// Turn to where the user's voice is.
+pub fn show_voice() {
+    if let Some(open) = current() {
+        open.post(
+            PAGE + PAGES
+                .iter()
+                .position(|(page, _)| *page == Page::Voice)
+                .unwrap_or_default() as i32,
+        );
+    }
 }
 
 pub fn close() {
@@ -270,7 +295,7 @@ impl Open {
             y: look.px(16),
         };
         for (n, (page, name)) in PAGES.into_iter().enumerate() {
-            let r = rows.rect(n as i32 * 96, 88, 32);
+            let r = rows.rect(n as i32 * 86, 80, 32);
             let kind = Button::Page(page == self.page.get());
             self.controls.button(&look, kind, name, PAGE + n as i32, r);
         }
@@ -282,6 +307,8 @@ impl Open {
             Page::Safety if self.asks_drive.get().is_some() => self.drive_page(&mut rows),
             Page::Safety => self.safety_page(&mut rows),
             Page::General => self.general_page(&mut rows),
+            Page::Voice if self.asks_voice.borrow().is_some() => self.microphone_page(&mut rows),
+            Page::Voice => self.voice_page(&mut rows),
         }
         if let Some((fine, note)) = &*self.note.borrow() {
             rows.space(12);
@@ -322,20 +349,14 @@ impl Open {
         let names: Vec<String> = CHECKS.iter().map(|(name, _)| name.to_string()).collect();
         self.controls.list(look, &names, form.check, CHECK, r);
         rows.space(38);
-        let mut below = rows.rect(132, WIDTH, 0);
+        let below = rows.rect(132, WIDTH, 0);
         rows.y += self.controls.text(
             look,
             Style::Muted,
             "It looks at each step before the step happens. The rules on this computer always apply too.",
             below,
         );
-        rows.space(14);
-        rows.label("Speech");
-        below = rows.rect(132, WIDTH, 32);
-        below.top += look.px(7);
-        self.controls
-            .text(look, Style::Muted, "Off. Talking to Parachute comes later.", below);
-        rows.space(44);
+        rows.space(24);
         // Changes while the user types, so it has room for the longest answer.
         let r = rows.rect(0, WIDTH, 56);
         self.controls.text_with_id(look, Style::Body, &self.who(&form), r, WHO);
@@ -599,12 +620,17 @@ impl Open {
         rows.text(Style::Heading, "Shortcuts");
         rows.space(8);
         let stop = s.hotkey_stop.map(|k| k.to_string()).unwrap_or_default();
-        let [open, stop] = self.retyped.take().unwrap_or([s.hotkey_open.to_string(), stop]);
-        for (name, key, id) in [("Open Parachute", open, OPEN_KEY), ("Stop a task", stop, STOP_KEY)] {
+        let kept = [s.hotkey_open.to_string(), stop, s.hotkey_talk.to_string()];
+        let [open, stop, talk] = self.retyped.take().unwrap_or(kept);
+        for (name, key, id) in [
+            ("Open Parachute", open, OPEN_KEY),
+            ("Stop a task", stop, STOP_KEY),
+            ("Hold to talk", talk, TALK_KEY),
+        ] {
             rows.label(name);
             let r = rows.rect(148, 220, 32);
             self.controls.field(look, &key, id, r, false);
-            if id == STOP_KEY {
+            if id == TALK_KEY {
                 let mut r = rows.rect(0, 104, 32);
                 let width = r.right - r.left;
                 (r.left, r.right) = (rows.right - width, rows.right);
@@ -614,7 +640,7 @@ impl Open {
         }
         rows.text(
             Style::Muted,
-            "Write them like Ctrl+Alt+Space. The second one may stay empty: pressing Esc twice always stops.",
+            "Write them like Ctrl+Alt+Space. \"Stop a task\" may stay empty: pressing Esc twice always stops.",
         );
         rows.space(22);
         rows.text(Style::Heading, "Starting");
@@ -638,11 +664,125 @@ impl Open {
         rows.space(4);
     }
 
+    fn voice_page(&self, rows: &mut Rows) {
+        let look = rows.look;
+        let s = (self.host.settings)();
+        let speech = s.speech();
+        let usable: Vec<bool> = ENGINES
+            .iter()
+            .map(|e| self.host.keys.has(e.key).unwrap_or(false))
+            .collect();
+        rows.text(Style::Heading, "Talk to Parachute");
+        rows.space(8);
+        self.choice(
+            rows,
+            "Let me ask by voice",
+            speech.is_some(),
+            VOICE,
+            &format!(
+                "Hold {}, speak, and let go. Or press Talk in the box. A mark on the screen shows whenever the \
+                 microphone is open.",
+                s.hotkey_talk
+            ),
+        );
+        rows.space(18);
+        rows.label("Speech to text");
+        let names: Vec<String> = ENGINES.iter().map(|e| e.label.to_string()).collect();
+        let chosen = ENGINES.iter().position(|e| e.stt == s.voice.stt);
+        let r = rows.rect(148, 220, 32);
+        self.controls.list(look, &names, chosen, ENGINE, r);
+        rows.space(42);
+        let needs = chosen.filter(|n| !usable[*n]).map(|n| ENGINES[n].label);
+        if let Some(label) = needs {
+            let text = format!("This needs your {label} key. Add it under Keys first.");
+            rows.text(Style::Problem, &text);
+        } else if let Some(Speech::To(name)) = &speech {
+            rows.text(
+                Style::Body,
+                &format!("Your recordings go to {name}, which turns them into text."),
+            );
+        } else {
+            rows.text(Style::Muted, "Off. The microphone stays closed.");
+        }
+        rows.space(10);
+        if !s.auto_start_brain {
+            rows.text(
+                Style::Problem,
+                "Talking works only with the brain that Parachute starts itself: see General.",
+            );
+            rows.space(10);
+        }
+        // Off can always be chosen.
+        if speech.is_none() && needs.is_some() {
+            self.controls.disable(VOICE);
+        }
+    }
+
+    /// The question before the microphone. Only its yes gives the consent.
+    fn microphone_page(&self, rows: &mut Rows) {
+        let Some(to) = self.asked_voice() else { return };
+        let (title, texts) = voice::question(&to);
+        rows.text(Style::Heading, title);
+        rows.space(12);
+        for text in &texts {
+            rows.text(Style::Body, text);
+            rows.space(12);
+        }
+        rows.text(
+            Style::Muted,
+            "It is off until you say yes, and you can switch it off here at any time.",
+        );
+        rows.space(20);
+        let r = rows.rect(0, 120, 34);
+        self.controls.button(rows.look, Button::Plain, "Not now", VOICE_NO, r);
+        let r = rows.rect(132, 220, 34);
+        self.controls
+            .button(rows.look, Button::Main, "Yes, use my microphone", VOICE_YES, r);
+        rows.space(34);
+    }
+
+    /// Where the voice would go that the question is about.
+    fn asked_voice(&self) -> Option<Speech> {
+        let s = (self.host.settings)();
+        let asked = self.asks_voice.borrow();
+        let (_, stt) = asked.as_ref()?;
+        Some(speech_to(stt, &|vendor| s.base_urls.get(vendor).cloned()))
+    }
+
+    /// The microphone stays closed until the user is asked again.
+    fn voice_off(s: &mut Settings) {
+        s.voice = Voice {
+            on: false,
+            agreed: None,
+            ..s.voice.clone()
+        };
+    }
+
+    fn pick_engine(&self) {
+        let Some(engine) = self.controls.chosen(ENGINE).and_then(|n| ENGINES.get(n)) else {
+            return;
+        };
+        let s = (self.host.settings)();
+        if engine.stt == s.voice.stt {
+            return;
+        }
+        // The yes was for another company. This one is asked about first, when
+        // it could be used at all.
+        if s.speech().is_some() && self.host.keys.has(engine.key).unwrap_or(false) {
+            self.asks_voice.replace(Some((Instant::now(), engine.stt.into())));
+            return;
+        }
+        self.change(|s| {
+            Self::voice_off(s);
+            s.voice.stt = engine.stt.into();
+        });
+    }
+
     fn save_shortcuts(&self) {
-        let typed = [OPEN_KEY, STOP_KEY].map(|id| self.controls.typed(id));
+        let typed = [OPEN_KEY, STOP_KEY, TALK_KEY].map(|id| self.controls.typed(id));
         let mut s = (self.host.settings)();
-        let result = hotkey::both(&typed[0], &typed[1]).and_then(|(open, stop)| {
-            (s.hotkey_open, s.hotkey_stop) = (open, stop);
+        let result = hotkey::all(&typed[0], &typed[1], &typed[2]).and_then(|(open, stop, talk)| {
+            (s.hotkey_open, s.hotkey_stop, s.hotkey_talk) = (open, stop, talk);
             (self.host.save)(s)
         });
         self.say(result.map(|()| "Saved.".into()));
@@ -767,6 +907,7 @@ impl Open {
                 self.leave_key();
                 self.sure.set(false);
                 self.asks_drive.set(None);
+                self.asks_voice.take();
                 if let Some((page, _)) = PAGES.get((id - PAGE) as usize) {
                     self.page.set(*page);
                 }
@@ -790,6 +931,9 @@ impl Open {
             DELETE_NOT => self.sure.set(false),
             DELETE_SURE => {
                 self.sure.set(false);
+                // The seal of the voice settings goes too, and no key is left
+                // to talk with.
+                self.change(Self::voice_off);
                 let result = self.host.keys.delete_all();
                 (self.host.keys_changed)();
                 self.say(result.map(|()| "All saved keys are deleted.".into()));
@@ -809,8 +953,29 @@ impl Open {
                 self.asks_drive.set(None);
                 self.change(|s| s.drive_consent = true);
             }
+            ENGINE => self.pick_engine(),
+            VOICE_NO => drop(self.asks_voice.take()),
+            VOICE_YES => {
+                // The second click of a double click is no yes.
+                let settled = |(since, _): &(Instant, String)| since.elapsed() >= SETTLE;
+                if !self.asks_voice.borrow().as_ref().is_some_and(settled) {
+                    return;
+                }
+                let to = self.asked_voice();
+                if let Some((_, stt)) = self.asks_voice.take() {
+                    self.change(|s| {
+                        s.voice = Voice {
+                            on: true,
+                            stt,
+                            agreed: to,
+                        }
+                    });
+                }
+            }
             FORGET => {
-                let result = (self.host.forget)();
+                let mut s = (self.host.settings)();
+                Self::voice_off(&mut s);
+                let result = (self.host.save)(s).and_then(|()| (self.host.forget)());
                 self.say(result.map(|()| "Forgotten. Parachute asks again before anything is sent.".into()));
             }
             _ => {}
@@ -818,6 +983,9 @@ impl Open {
         self.layout();
         if id == DRIVE && self.asks_drive.get().is_some() {
             self.controls.focus(DRIVE_NO);
+        }
+        if [VOICE, ENGINE].contains(&id) && self.asks_voice.borrow().is_some() {
+            self.controls.focus(VOICE_NO);
         }
     }
 
@@ -835,8 +1003,8 @@ impl Open {
             // Enter in a field.
             (MODEL | ADDRESS, 0) => self.post(SAVE),
             (ENTRY, 0) => self.post(ENTRY_SAVE),
-            (OPEN_KEY | STOP_KEY, 0) => self.post(SHORTCUTS),
-            (MODEL | ADDRESS | ENTRY | OPEN_KEY | STOP_KEY, EN_SETFOCUS | EN_KILLFOCUS) => {
+            (OPEN_KEY | STOP_KEY | TALK_KEY, 0) => self.post(SHORTCUTS),
+            (MODEL | ADDRESS | ENTRY | OPEN_KEY | STOP_KEY | TALK_KEY, EN_SETFOCUS | EN_KILLFOCUS) => {
                 // The frame around it changes.
                 // SAFETY: our own window.
                 unsafe {
@@ -856,8 +1024,8 @@ impl Open {
                 self.controls.set(WHO, &self.who(&form));
             }
             // Not while the user walks through an open list: when they chose.
-            (PROVIDER | CHECK | APP | WHICH_SCREEN | WAIT, CBN_SELENDOK) => self.post(id),
-            (PROVIDER | CHECK | APP | WHICH_SCREEN | WAIT, CBN_SELENDCANCEL) => self.post(NOTHING),
+            (PROVIDER | CHECK | APP | WHICH_SCREEN | WAIT | ENGINE, CBN_SELENDOK) => self.post(id),
+            (PROVIDER | CHECK | APP | WHICH_SCREEN | WAIT | ENGINE, CBN_SELENDCANCEL) => self.post(NOTHING),
             (SCREEN, BN_CLICKED) => {
                 self.change(|s| s.capture = Capture::Screen);
                 self.post(NOTHING);
@@ -876,6 +1044,16 @@ impl Open {
                     });
                 }
                 self.post(DRIVE);
+            }
+            (VOICE, BN_CLICKED) => {
+                if self.controls.checked(VOICE) {
+                    // Nothing is kept yet: the question comes first.
+                    let stt = (self.host.settings)().voice.stt;
+                    self.asks_voice.replace(Some((Instant::now(), stt)));
+                } else {
+                    self.change(Self::voice_off);
+                }
+                self.post(VOICE);
             }
             (HIDE | CONFIRM | DRAW | OWN_BRAIN | SIGN_IN, BN_CLICKED) => {
                 let on = self.controls.checked(id);
@@ -923,6 +1101,7 @@ extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
             Told::Pressed(id) => open.post(id),
             Told::Escape if open.entering.get().is_some() => open.post(ENTRY_LEAVE),
             Told::Escape if open.asks_drive.get().is_some() => open.post(DRIVE_NO),
+            Told::Escape if open.asks_voice.borrow().is_some() => open.post(VOICE_NO),
             Told::Escape => close(),
             Told::Other(id, code) => open.other(id, code),
         },

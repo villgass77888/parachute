@@ -27,6 +27,7 @@ use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent, UserEventKind};
 use crate::transport::{Incoming, Transport};
 use crate::typed::without_typed_text;
+use crate::voice::Recording;
 
 mod show;
 
@@ -203,6 +204,8 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     seq: u32,
+    /// Counts the audio frames; the pictures have a number of their own.
+    audio_seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
@@ -270,6 +273,7 @@ impl<T: Transport> Client<T> {
             ids: 0,
             session: None,
             seq: 0,
+            audio_seq: 0,
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
@@ -422,6 +426,22 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// Send what the user said, then say that it is all. False: the user
+    /// stopped meanwhile, so the end was not sent and the brain drops it.
+    pub fn send_speech(&mut self, recording: &Recording) -> Result<bool, String> {
+        for chunk in recording.chunks() {
+            self.poll_user()?;
+            if self.stopped {
+                return Ok(false);
+            }
+            self.audio_seq += 1;
+            self.t
+                .send_binary(media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, chunk))?;
+        }
+        self.send(ev::INPUT_AUDIO_END, &json!({}))?;
+        Ok(true)
     }
 
     /// Capture and send one frame if the scope allows it, then the target's

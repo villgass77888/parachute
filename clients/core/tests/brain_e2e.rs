@@ -8,16 +8,19 @@
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use freefall_client_core::confirm;
 use freefall_client_core::consent::{self, Gate};
+use freefall_client_core::disclosure::Speech;
 use freefall_client_core::driver::{self, Driver, Event, Hooks};
 use freefall_client_core::fakes;
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
 use freefall_client_core::protocol::{BrainEvent, Mode};
 use freefall_client_core::safety::ConfirmPolicy;
 use freefall_client_core::transport::WsTransport;
+use freefall_client_core::voice::{self, Recording};
 use freefall_client_core::{Client, ClientConfig};
 
 const APP: TargetBinding = TargetBinding {
@@ -440,7 +443,11 @@ fn one_request(d: &mut Driver<WsTransport>) {
 }
 
 fn request(d: &mut Driver<WsTransport>, text: &str) -> Vec<Event> {
-    let mut events = d.send(driver::Command::Ask(text.into())).unwrap();
+    send(d, driver::Command::Ask(text.into()), text)
+}
+
+fn send(d: &mut Driver<WsTransport>, command: driver::Command, text: &str) -> Vec<Event> {
+    let mut events = d.send(command).unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     while events.last() != Some(&Event::Idle) {
         assert!(Instant::now() < deadline, "{text} did not end: {events:?}");
@@ -468,6 +475,37 @@ fn an_instant_request_ends_too() {
     for text in ["scroll down", "scroll down", "show me a dry run", "scroll up"] {
         request(&mut d, text);
     }
+}
+
+/// Two seconds of a tone. The scripted speech-to-text makes the word "search"
+/// of whatever it hears.
+#[test]
+fn what_is_said_becomes_a_task_in_the_real_brain() {
+    let token = freefall_client_core::owner::random_hex().unwrap();
+    let Some(b) = brain_with_token(Some(&token)) else {
+        return;
+    };
+    let cfg = ClientConfig {
+        owner_token: Some(token),
+        ..ClientConfig::new("freefall-test/0.1")
+    };
+    let (mut d, h) = open_driver_with(&b.url, "said", cfg);
+    assert_eq!(d.speech(), &Speech::Here, "a scripted one sends nothing anywhere");
+    for _ in 0..2 {
+        let mut said = Recording::default();
+        for n in 0..2 * voice::RATE {
+            let at = n as f32 * 440.0 * std::f32::consts::TAU / voice::RATE as f32;
+            said.push(&((at.sin() * 9000.0) as i16).to_le_bytes());
+        }
+        let command = driver::Command::Speech {
+            what: Arc::new(said),
+            to: Speech::Here,
+        };
+        let events = send(&mut d, command, "what was said");
+        let titled = |e: &Event| matches!(e, Event::Task { title, .. } if title == "search");
+        assert!(events.iter().any(titled), "{events:?}");
+    }
+    assert!(h.posted.borrow().is_empty(), "dry-run");
 }
 
 #[test]
