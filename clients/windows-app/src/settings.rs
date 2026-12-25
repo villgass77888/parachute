@@ -28,10 +28,13 @@ pub enum Capture {
     App,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which screen is shared when a full screen is.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Display {
+    /// The one the user works on.
     Auto,
-    Number(u32),
+    /// The one with this device path, while it is connected.
+    Path(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -109,8 +112,8 @@ impl Settings {
                 .as_array()
                 .map(|apps| apps.iter().filter_map(text).take(RECENT_APPS).collect())
                 .unwrap_or_default(),
-            display: match v["display"].as_u64() {
-                Some(n @ 1..=64) => Display::Number(n as u32),
+            display: match text(&v["display"]) {
+                Some(path) if path != "auto" => Display::Path(path),
                 _ => Display::Auto,
             },
             provider: text(&v["provider"]),
@@ -154,7 +157,7 @@ impl Settings {
             "capture": match self.capture { Capture::Screen => "screen", Capture::App => "app" },
             "private_app": self.private_app,
             "recent_private_apps": self.recent_private_apps,
-            "display": match self.display { Display::Auto => json!("auto"), Display::Number(n) => json!(n) },
+            "display": match &self.display { Display::Auto => "auto", Display::Path(path) => path },
             "provider": self.provider,
             "decider": self.decider,
             "stt": self.stt,
@@ -270,7 +273,7 @@ mod tests {
             capture: Capture::App,
             private_app: Some("notepad".into()),
             recent_private_apps: vec!["notepad".into(), "calc".into()],
-            display: Display::Number(2),
+            display: Display::Path(r"\\?\DISPLAY#ABC1234#5&1&0&UID256#{0}".into()),
             provider: Some("ollama:a-model".into()),
             decider: "openai:a-model".into(),
             stt: "local".into(),

@@ -22,6 +22,7 @@ use crate::session::{self, Connect, Job, Msg, Scope, Sessions, Told};
 use crate::supervisor::{self, ASKED, Event, Ready, RealHost, Supervisor};
 use crate::win::overlay::ScreenOverlay;
 
+const NO_SCREEN: &str = "That screen is not connected any more. Ask again.";
 const CONNECT_WAIT: Duration = Duration::from_secs(5);
 /// The window side never waits longer for the session thread.
 const SESSION_WAIT: Duration = Duration::from_millis(500);
@@ -67,8 +68,9 @@ impl Connect for Real {
 
     fn connect(&mut self, job: &Job, ready: &Ready) -> Result<(Driver<WsTransport>, Vec<driver::Event>), OpenError> {
         let plan = &job.plan;
-        let (scope, target) = match &plan.scope {
-            Scope::Screen(display) => (CaptureScope::FullScreen { display: *display }, None),
+        let (mut scope, target) = match &plan.scope {
+            // Which number it has is known once the capture is there.
+            Scope::Screen(_) => (CaptureScope::FullScreen { display: 1 }, None),
             Scope::App(name) => {
                 let binding = find_target(name).map_err(|_| {
                     OpenError::Failed(format!("{name} has no window on the screen. Open it, then ask again."))
@@ -83,6 +85,12 @@ impl Connect for Real {
         };
         let background = plan.mode == Mode::Background;
         let (backends, user_events) = self.runtime.session(target, background).map_err(OpenError::Failed)?;
+        if let (Scope::Screen(screen), CaptureScope::FullScreen { display }) = (&plan.scope, &mut scope) {
+            *display = backends
+                .capture
+                .display_at(&screen.path)
+                .ok_or_else(|| OpenError::Failed(NO_SCREEN.into()))?;
+        }
         let transport = WsTransport::connect(&ready.url, CONNECT_WAIT).map_err(OpenError::Failed)?;
         let names = job.names.clone();
         let hooks = Hooks {

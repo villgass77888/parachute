@@ -170,6 +170,15 @@ pub fn takes(msg: &MSG) -> bool {
     current().is_some_and(|open| open.controls.takes(msg))
 }
 
+/// Where the window is that the user was in: left, top, right, bottom.
+pub fn came_from() -> Option<[i32; 4]> {
+    let before = current()?.before.get()?;
+    let mut r = RECT::default();
+    // SAFETY: a valid out pointer; it fails for a window that is gone.
+    unsafe { GetWindowRect(HWND(before as *mut _), &mut r) }.ok()?;
+    Some([r.left, r.top, r.right, r.bottom])
+}
+
 /// For the user to type in. `capturing`: a task runs.
 pub fn open(capturing: bool) {
     let Some(open) = current() else { return };

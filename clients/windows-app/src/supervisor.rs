@@ -98,7 +98,7 @@ pub fn change(old: &Setup, new: &Setup, accepted: bool) -> Change {
         Change::Ask
     } else if !old.launch.same_brain(&new.launch) {
         Change::Restart
-    } else if (old.mode, old.capture, old.display, old.confirm) != (new.mode, new.capture, new.display, new.confirm)
+    } else if (old.mode, old.capture, &old.display, old.confirm) != (new.mode, new.capture, &new.display, new.confirm)
         || (old.hide_password_managers, old.draw) != (new.hide_password_managers, new.draw)
         || app(old) != app(new)
     {
@@ -541,7 +541,7 @@ mod tests {
         );
         assert_eq!(after(&|s| s.mode = Mode::Guide), Change::Reconnect);
         assert_eq!(after(&|s| s.capture = Capture::App), Change::Reconnect);
-        assert_eq!(after(&|s| s.display = Display::Number(2)), Change::Reconnect);
+        assert_eq!(after(&|s| s.display = Display::Path("other".into())), Change::Reconnect);
         assert_eq!(after(&|s| s.confirm = (false, 3)), Change::Reconnect);
         assert_eq!(after(&|s| s.confirm = (true, 4)), Change::Reconnect);
         assert_eq!(after(&|s| s.draw = false), Change::Reconnect);

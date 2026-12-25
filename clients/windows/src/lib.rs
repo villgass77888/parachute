@@ -26,6 +26,7 @@
 pub mod background;
 pub mod brain;
 pub mod capability;
+pub mod displays;
 pub mod frame;
 pub mod hooks;
 pub mod keys;

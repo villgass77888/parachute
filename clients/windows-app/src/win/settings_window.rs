@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use freefall_windows::secret::wipe;
+use freefall_windows::win::capture;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::Controls::EM_EMPTYUNDOBUFFER;
@@ -28,8 +29,9 @@ use super::window::{self, Spec, Window};
 use crate::consent;
 use crate::hotkey;
 use crate::models::{CHECKS, Form, PROVIDERS, keys};
+use crate::screens;
 use crate::secrets::{Secret, SecretStore};
-use crate::settings::{CONFIRM_WAIT_S, Capture, Settings};
+use crate::settings::{CONFIRM_WAIT_S, Capture, Display, Settings};
 use crate::theme::Style;
 
 pub const SETTINGS_CLASS: PCWSTR = w!("ParachuteSettings");
@@ -61,6 +63,7 @@ pub const ONE_APP: i32 = 401;
 const APP: i32 = 402;
 const HIDE: i32 = 403;
 const FORGET: i32 = 404;
+pub const WHICH_SCREEN: i32 = 405;
 pub const CONFIRM: i32 = 410;
 pub const WAIT: i32 = 411;
 pub const DRIVE: i32 = 412;
@@ -120,6 +123,8 @@ struct Open {
     /// "Delete all" was pressed once.
     sure: Cell<bool>,
     apps: RefCell<Vec<String>>,
+    /// What the list of screens shows.
+    screens: RefCell<Vec<(Display, String)>>,
     /// Shortcuts that were not taken, as they were typed.
     retyped: RefCell<Option<[String; 2]>>,
     /// What the last press led to; false: it went wrong.
@@ -163,6 +168,7 @@ pub fn open(host: Host) -> Result<(), String> {
         entering: Cell::new(None),
         sure: Cell::new(false),
         apps: RefCell::default(),
+        screens: RefCell::default(),
         retyped: RefCell::default(),
         note: RefCell::new(None),
         drawn: Cell::new(0),
@@ -422,9 +428,14 @@ impl Open {
         let one = s.capture == Capture::App;
         rows.text(Style::Heading, "What Parachute may see while it works");
         rows.space(10);
-        let r = rows.rect(0, WIDTH, 26);
-        self.controls.check(look, "The full screen", !one, SCREEN, r, true);
-        rows.space(30);
+        let r = rows.rect(0, 160, 26);
+        self.controls.check(look, "A full screen:", !one, SCREEN, r, true);
+        let (screens, chosen) = screens::choices(&capture::displays(), &s.display);
+        let labels: Vec<String> = screens.iter().map(|(_, label)| label.clone()).collect();
+        let r = rows.rect(166, 240, 32);
+        self.controls.list(look, &labels, Some(chosen), WHICH_SCREEN, r);
+        self.screens.replace(screens);
+        rows.space(40);
         let r = rows.rect(0, 160, 26);
         self.controls.check(look, "Only this app:", one, ONE_APP, r, true);
         let mut apps = freefall_windows::win::shareable_apps();
@@ -695,6 +706,16 @@ impl Open {
             }
             CHECK => self.form.borrow_mut().check = self.controls.chosen(CHECK),
             APP => self.one_app(),
+            WHICH_SCREEN => {
+                let chosen = self.controls.chosen(WHICH_SCREEN);
+                let screen = chosen.and_then(|n| self.screens.borrow().get(n).cloned());
+                if let Some((screen, _)) = screen {
+                    self.change(|s| {
+                        s.capture = Capture::Screen;
+                        s.display = screen;
+                    });
+                }
+            }
             PAGE..PROVIDER => {
                 self.leave_key();
                 self.sure.set(false);
@@ -775,8 +796,8 @@ impl Open {
                 self.controls.set(WHO, &self.who(&form));
             }
             // Not while the user walks through an open list: when they chose.
-            (PROVIDER | CHECK | APP | WAIT, CBN_SELENDOK) => self.post(id),
-            (PROVIDER | CHECK | APP | WAIT, CBN_SELENDCANCEL) => self.post(NOTHING),
+            (PROVIDER | CHECK | APP | WHICH_SCREEN | WAIT, CBN_SELENDOK) => self.post(id),
+            (PROVIDER | CHECK | APP | WHICH_SCREEN | WAIT, CBN_SELENDCANCEL) => self.post(NOTHING),
             (SCREEN, BN_CLICKED) => {
                 self.change(|s| s.capture = Capture::Screen);
                 self.post(NOTHING);

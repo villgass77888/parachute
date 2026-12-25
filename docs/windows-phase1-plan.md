@@ -317,7 +317,7 @@ silently drops the Windows branches in core and the `platform` field.
    .venv\Scripts\python.exe scripts\ci\gate.py leaks
    .venv\Scripts\python.exe scripts\ci\gate.py conflicts
    ```
-   Baseline to hold: 638 Rust tests pass (since PR 22), clippy clean.
+   Baseline to hold: 649 Rust tests pass (since PR 23), clippy clean.
    - **Linux view** (needs yes C once: `rustup target add
      x86_64-unknown-linux-gnu --toolchain 1.98.1`). For every PR that
      touches `clients/core`, `clients/protocol`, `clients/linux` or the new
@@ -1234,6 +1234,8 @@ acknowledgements, that no input was posted, and that Esc clears and reports.
 **Real-desktop check.** Guide mode on Notepad with the scripted model.
 
 ### PR 23: Displays A: choice, disclosure, a display that vanishes
+
+**Built**, in review. Results in the progress log.
 
 **Do.**
 - Full screen, `display` "auto": the monitor of **the window that was in
