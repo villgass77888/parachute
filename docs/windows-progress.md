@@ -549,3 +549,36 @@ shortcut and mode from the file, and a made-up key saved, replaced, read and
 deleted in the real Credential Manager under another prefix.
 
 No key can be entered yet: that is PR 11.
+
+---
+
+## Phase 1, PR 9: the app starts and supervises the brain (25 December 2026)
+
+Branch `windows/p1-09-brain-supervisor`, on top of PR 8.
+
+- `brain.rs` gains `Launch` and `command_with`; `command()` and its test are
+  unchanged. The child loses every `FREEFALL_*` and `*_API_KEY` variable of the
+  shell in any case, and gets its token, the addresses and only the keys in use.
+  Always loopback, `--only-named-hosted` and the app's own `--config`.
+- `owner::place_own` never uses a brain that is already there.
+- `supervisor.rs` in the app: a pure machine for start, restart, one repair
+  after a crash, Retry and stop, and a thin thread around it.
+- `brain_log.rs`: `brain.log` and three older ones of 1 MB, without key values
+  or the token.
+- Who receives data is read from the same `Launch` the command is built from.
+
+**Decided here, stricter than the brief:** an address is passed on only for
+servers the user runs (Ollama, LM Studio and the like). For a hosted company it
+would move the data behind the name the consent window shows. And a safety
+check called "none" or "fake" in a settings file is read as the one on this
+computer.
+
+**Checks with the real brain:** for a demo, a hosted and an own-server model the
+brain's `session.created` names exactly the companies `Launch::recipients` does;
+a second app with the port taken by another brain uses the next free port and
+leaves that brain running; the log holds no key and no token. On the real
+desktop no console window shows when it starts, while a plain start does show
+one.
+
+Not wired to a window yet: nothing may start a brain before the consent step of
+PR 10. PR 12 connects it, and its notes and Retry are shown from there.

@@ -317,7 +317,7 @@ silently drops the Windows branches in core and the `platform` field.
    .venv\Scripts\python.exe scripts\ci\gate.py leaks
    .venv\Scripts\python.exe scripts\ci\gate.py conflicts
    ```
-   Baseline to hold: 477 Rust tests pass (since PR 8), clippy clean.
+   Baseline to hold: 495 Rust tests pass (since PR 9), clippy clean.
    - **Linux view** (needs yes C once: `rustup target add
      x86_64-unknown-linux-gnu --toolchain 1.98.1`). For every PR that
      touches `clients/core`, `clients/protocol`, `clients/linux` or the new
@@ -787,6 +787,8 @@ credential under a prefix that does not match `ai.parachute.app/*`.
 settings file.
 
 ### PR 9: the app starts and supervises the brain
+
+**Built**, in review. Results in the progress log.
 
 **Goal.** The app owns the brain's lifetime, hands it the user's settings,
 and makes sure the brain can send nothing the consent screen did not name.

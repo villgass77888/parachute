@@ -29,6 +29,23 @@ Keys never go in that file. They go in Windows Credential Manager, as
 `ai.parachute.app/<NAME>`, on this computer only. Nothing saves one yet: the
 settings window comes later.
 
+## The brain
+
+The app will start its own brain and stop it (`supervisor.rs`; nothing asks for
+one yet, because the consent window comes first). That brain gets
+
+- a fresh owner token for every start, which it has to prove;
+- only the saved keys that the chosen models use;
+- nothing from your shell: `FREEFALL_*` and `*_API_KEY` variables are taken
+  away, and it reads no other config file than the app's own.
+
+So everything it can send to is what the consent window names. A brain that is
+already running on port 8765 is never used; the app's own takes the next free
+port. Its folder is `%LOCALAPPDATA%\Parachute\brain` and its output is in
+`%LOCALAPPDATA%\Parachute\logs`, without key values.
+
+In a development build `FREEFALL_DEV_PYTHON` names the Python to run it with.
+
 ## How it is built
 
 What the app decides is in `src/*.rs`, needs no Windows and is tested on any
@@ -40,6 +57,7 @@ OS. `src/win/` only calls Windows.
 | `hotkey.rs` | shortcuts as text; Esc and the usual ones are refused |
 | `settings.rs` | the settings, their defaults and their file |
 | `secrets.rs` | what a key store does, and one in memory for tests |
+| `supervisor.rs`, `brain_log.rs` | when the brain starts, restarts and stops; its log |
 | `filter.rs` | which messages never reach a window: the agent's own input |
 | `theme.rs` | colours, sizes and fonts from `assets/parachute/tokens.json` |
 | `tooltip.rs`, `ico.rs`, `args.rs` | the tray text, icon files, the command line |
@@ -67,4 +85,5 @@ powershell -ExecutionPolicy Bypass -File clients\windows\scripts\dev.ps1 e2e -On
 shows a magenta block for about two seconds and checks that it is in no frame,
 that clicks pass through it and that it never takes the focus.
 
-Quit a running Parachute first.
+`-Test brain` starts the real brain (`FREEFALL_PYTHON`) and checks that no
+console window shows. Quit a running Parachute first.

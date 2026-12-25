@@ -117,21 +117,34 @@ pub const MORE_PORTS: u16 = 10;
 /// Pick the place for `asked` with `probe` (`listener` outside tests).
 pub fn place(asked: SocketAddr, probe: &dyn Fn(SocketAddr) -> Listener) -> Result<Place, String> {
     match probe(asked) {
+        Listener::Freefall => Ok(Place::Use(asked)),
+        found => free_place(asked, found, probe),
+    }
+}
+
+/// As [`place`] for an app that uses only the brain it starts itself: a
+/// Freefall brain already there is one more program holding the port.
+pub fn place_own(asked: SocketAddr, probe: &dyn Fn(SocketAddr) -> Listener) -> Result<Place, String> {
+    free_place(asked, probe(asked), probe)
+}
+
+fn free_place(asked: SocketAddr, found: Listener, probe: &dyn Fn(SocketAddr) -> Listener) -> Result<Place, String> {
+    let holder = match found {
         Listener::Nothing => {
             return Ok(Place::Start {
                 addr: asked,
                 moved: None,
             });
         }
-        Listener::Freefall => return Ok(Place::Use(asked)),
-        Listener::Other => {}
-    }
+        Listener::Freefall => "a Parachute brain this app did not start",
+        Listener::Other => "another program (not a Parachute brain)",
+    };
     let last = asked.port().saturating_add(MORE_PORTS);
     for port in asked.port().saturating_add(1)..=last {
         let addr = SocketAddr::new(asked.ip(), port);
         if probe(addr) == Listener::Nothing {
             let moved = format!(
-                "Port {} is used by another program (not a Parachute brain), so Parachute's brain listens on {port} this time.",
+                "Port {} is used by {holder}, so Parachute's brain listens on {port} this time.",
                 asked.port()
             );
             return Ok(Place::Start {
@@ -147,7 +160,7 @@ pub fn place(asked: SocketAddr, probe: &dyn Fn(SocketAddr) -> Listener) -> Resul
         format!("ss -ltnp | grep :{p}")
     };
     Err(format!(
-        "Port {p} is used by another program (not a Parachute brain), and so are ports {} to {last}. \
+        "Port {p} is used by {holder}, and ports {} to {last} are taken too. \
          Close the program using port {p} (see which one with: {which}), then start Parachute again.",
         p.saturating_add(1)
     ))
@@ -339,6 +352,21 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+        // An app that takes only its own brain moves on from a Freefall brain too.
+        match place_own(addr(8765), &|a| match a.port() {
+            8765 => Listener::Freefall,
+            _ => Listener::Nothing,
+        }) {
+            Ok(Place::Start {
+                addr: a,
+                moved: Some(note),
+            }) => {
+                assert_eq!(a, addr(8766));
+                assert!(note.contains("a Parachute brain this app did not start"), "{note}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(place_own(addr(8765), &freefall).is_err(), "never someone else's brain");
         let full = |_: SocketAddr| Listener::Other;
         let err = place(addr(8765), &full).unwrap_err();
         assert!(err.contains("8766 to 8775"), "{err}");
