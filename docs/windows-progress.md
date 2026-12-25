@@ -1331,3 +1331,8 @@ Phase 2, branch `windows/ui-06-ask-box`: the ask box has the glass look.
 - **Found by the tests of the whole app:** Quit ended with an error code (2170, from the
   graphics driver) instead of 0. The shared connection to the graphics card was let go
   only while Windows took the program apart. The app lets go of it before it leaves now.
+- **Two tests mended, both stricter or the same:** the tests that click could be kept out
+  by another program's window, because Windows sometimes says yes to "above everything" and
+  does nothing. They now bring the window to the front as a person would, and still refuse
+  to click where another window lies. `test_acting_lock.py` failed in this venv, because
+  `python.exe` there only starts the real one and the test killed the wrong of the two.

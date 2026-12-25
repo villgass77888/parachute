@@ -39,8 +39,11 @@ def test_a_second_holder_is_refused_and_the_lock_is_let_go():
 
 
 def test_another_process_holds_it_until_it_dies():
+    # In a Windows venv python.exe only starts the real one, which lives on for
+    # a moment when it is killed. The real one has to die here.
+    python = getattr(sys, "_base_executable", None) or sys.executable
     holder = subprocess.Popen(
-        [sys.executable, "-c", HOLDER, str(acting.lock_path())],
+        [python, "-c", HOLDER, str(acting.lock_path())],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
