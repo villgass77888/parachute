@@ -14,9 +14,11 @@
 //! password field.
 
 use freefall_client_core::backend::{Accessibility, AxAction};
-use freefall_client_core::privacy::{AxNode, TargetBinding};
+use freefall_client_core::privacy::{self, AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
@@ -76,6 +78,8 @@ pub struct WinAx {
     /// Live elements of the last read, indexed by `UiaElement::handle`.
     store: Vec<IUIAutomationElement>,
     last: Vec<UiaElement>,
+    /// The last read left something out: a big app, or a node that failed.
+    cut: bool,
 }
 
 impl WinAx {
@@ -102,6 +106,7 @@ impl WinAx {
                 cache,
                 store: Vec::new(),
                 last: Vec::new(),
+                cut: false,
             })
         }
     }
@@ -143,23 +148,70 @@ impl WinAx {
             {
                 out.value = Some(uia::clip_value(&v.to_string()));
             }
-            if depth < MAX_DEPTH
-                && self.store.len() < MAX_NODES
-                && let Ok(children) = e.GetCachedChildren()
-            {
-                let n = children.Length().unwrap_or(0);
+            let children = e.GetCachedChildren();
+            if let Err(e) = &children {
+                // No children is an error without a code here, not an empty list.
+                self.cut |= e.code().is_err();
+            }
+            if depth >= MAX_DEPTH || self.store.len() >= MAX_NODES {
+                self.cut |= children.is_ok();
+            } else if let Ok(children) = children {
+                let n = children.Length().unwrap_or_else(|_| {
+                    self.cut = true;
+                    0
+                });
                 for i in 0..n {
                     if self.store.len() >= MAX_NODES {
+                        self.cut = true;
                         break;
                     }
-                    if let Ok(c) = children.GetElement(i) {
-                        let child = self.read(&c, under_password || is_password, depth + 1)?;
-                        out.children.push(child);
+                    match children.GetElement(i) {
+                        Ok(c) => {
+                            let child = self.read(&c, under_password || is_password, depth + 1)?;
+                            out.children.push(child);
+                        }
+                        Err(_) => self.cut = true,
                     }
                 }
             }
             Ok(out)
         }
+    }
+
+    /// The last read left something out of the tree.
+    pub fn was_cut(&self) -> bool {
+        self.cut
+    }
+
+    /// Where every password field of the target is, in physical pixels: asked
+    /// for by name, so that no app is too big for it. Nothing else is read.
+    pub fn find_passwords(&self, target: TargetBinding) -> Result<Vec<[f64; 4]>, String> {
+        let mut out = Vec::new();
+        // SAFETY: queries on windows of the target; the condition and the
+        // elements are this thread's.
+        unsafe {
+            let password = self
+                .uia
+                .CreatePropertyCondition(UIA_IsPasswordPropertyId, &VARIANT::from(true))
+                .map_err(err("password condition"))?;
+            for hwnd in roots(target) {
+                let root = self.uia.ElementFromHandle(hwnd).map_err(err("window"))?;
+                let found = root
+                    .FindAll(TreeScope_Subtree, &password)
+                    .map_err(err("password fields"))?;
+                for i in 0..found.Length().map_err(err("password fields"))? {
+                    let field = found.GetElement(i).map_err(err("password field"))?;
+                    let r = field.CurrentBoundingRectangle().map_err(err("password field"))?;
+                    out.push([
+                        f64::from(r.left),
+                        f64::from(r.top),
+                        f64::from(r.right - r.left),
+                        f64::from(r.bottom - r.top),
+                    ]);
+                }
+            }
+        }
+        Ok(out)
     }
 
     fn patterns(e: &IUIAutomationElement) -> Patterns {
@@ -190,6 +242,28 @@ impl WinAx {
     }
 }
 
+/// The windows of the target to read, topmost first: only its own top-level
+/// windows, no other process's. File Explorer's desktop and taskbars are left
+/// out (winlist::ax_windows).
+fn roots(target: TargetBinding) -> Vec<HWND> {
+    let windows = probe::windows();
+    let classes: Vec<(isize, String)> = winlist::paint_order(&windows, target)
+        .into_iter()
+        .rev()
+        .map(|(hwnd, _)| (hwnd, probe::class_name(probe::hwnd(hwnd))))
+        .collect();
+    let classes: Vec<(isize, &str)> = classes.iter().map(|(h, c)| (*h, c.as_str())).collect();
+    winlist::ax_windows(&classes)
+        .into_iter()
+        // A Store app is read from its CoreWindow: the frame around it
+        // belongs to the frame host, and to_ax drops other processes' nodes.
+        .map(|hwnd| probe::owner_of(probe::hwnd(hwnd)))
+        // It may have changed owner between the list and the read.
+        .filter(|(pid, _)| *pid == target.pid)
+        .map(|(_, root)| probe::hwnd(root))
+        .collect()
+}
+
 fn map_rects(e: &mut UiaElement, region: [f64; 4], frame: [u32; 2]) {
     let r = e.rect;
     e.rect = uia::frame_rect([r[0] as f64, r[1] as f64, r[2] as f64, r[3] as f64], region, frame);
@@ -202,29 +276,18 @@ impl Accessibility for WinAx {
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.store.clear();
         self.last.clear();
+        self.cut = false;
         if probe::start_time(target.pid) != Some(target.start_time) {
             return Err("uia: the target app exited".into());
         }
-        // Only the target's own top-level windows: no other process is read.
-        // File Explorer's desktop and taskbars are left out (winlist::ax_windows).
-        let windows = probe::windows();
-        let classes: Vec<(isize, String)> = winlist::paint_order(&windows, target)
-            .into_iter()
-            .rev()
-            .map(|(hwnd, _)| (hwnd, probe::class_name(probe::hwnd(hwnd))))
-            .collect();
-        let classes: Vec<(isize, &str)> = classes.iter().map(|(h, c)| (*h, c.as_str())).collect();
-        for hwnd in winlist::ax_windows(&classes) {
-            // A Store app is read from its CoreWindow: the frame around it
-            // belongs to the frame host, and to_ax drops other processes' nodes.
-            let (pid, root) = probe::owner_of(probe::hwnd(hwnd));
-            if pid != target.pid {
-                continue; // changed owner between the list and the read
-            }
-            // SAFETY: a window of the target, checked just above.
-            let root = match unsafe { self.uia.ElementFromHandleBuildCache(probe::hwnd(root), &self.cache) } {
+        for hwnd in roots(target) {
+            // SAFETY: a window of the target.
+            let root = match unsafe { self.uia.ElementFromHandleBuildCache(hwnd, &self.cache) } {
                 Ok(r) => r,
-                Err(_) => continue, // closed between the list and the read
+                Err(_) => {
+                    self.cut = true; // most likely closed between the list and the read
+                    continue;
+                }
             };
             let mut e = self.read(&root, false, 0)?;
             map_rects(&mut e, region, frame);
@@ -239,6 +302,20 @@ impl Accessibility for WinAx {
         }
         let start = probe::memo_start_time();
         Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
+    }
+
+    fn secure_fields(
+        &mut self,
+        target: TargetBinding,
+        region: [f64; 4],
+        frame: [u32; 2],
+        tree: &[AxNode],
+    ) -> Result<Vec<[i64; 4]>, String> {
+        if !self.cut {
+            return Ok(privacy::secure_fields(tree));
+        }
+        let rects = self.find_passwords(target)?;
+        Ok(rects.into_iter().map(|r| uia::frame_rect(r, region, frame)).collect())
     }
 
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {

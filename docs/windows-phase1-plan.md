@@ -317,7 +317,7 @@ silently drops the Windows branches in core and the `platform` field.
    .venv\Scripts\python.exe scripts\ci\gate.py leaks
    .venv\Scripts\python.exe scripts\ci\gate.py conflicts
    ```
-   Baseline to hold: 615 Rust tests pass (since PR 19), clippy clean.
+   Baseline to hold: 623 Rust tests pass (since PR 20), clippy clean.
    - **Linux view** (needs yes C once: `rustup target add
      x86_64-unknown-linux-gnu --toolchain 1.98.1`). For every PR that
      touches `clients/core`, `clients/protocol`, `clients/linux` or the new
@@ -1137,6 +1137,8 @@ records no shape for circle, arrow and highlight. `point` while paused is
 acknowledged and shows nothing.
 
 ### PR 20: `draw` capability, `draw.event`, schema
+
+**Built**, in review. Results in the progress log.
 
 **Do.**
 - Capabilities: keep `CAPABILITIES` as the array of every capability these

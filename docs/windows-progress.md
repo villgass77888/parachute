@@ -927,3 +927,33 @@ yet, so still nothing is on screen.
 
 **Left for PR 20:** no drawing is checked against password fields or other windows
 yet. That must land before PR 21 gives the app a real overlay.
+
+---
+
+## Phase 1, PR 20: the `draw` capability and its safety checks (25 December 2026)
+
+Branch `windows/p1-20-draw-capability`, on top of PR 19. The app gives no overlay
+yet, so it does not send `draw` until PR 21.
+
+- `draw` is sent only with an overlay, an app the session is bound to, and a brain
+  this launch started. All lines of `x-draw` then go to `session/show.rs`.
+- Before anything is drawn: the target's tree is read again and every part of the
+  drawing (line, head, label, card) is held against every password field. A failed
+  read refuses it. Then the four corners and the middle must lie on visible parts of
+  the app's windows.
+- After every frame the same is checked for what is on the screen. What no longer
+  holds goes, with `draw.event`.
+- One Esc clears the screen and says `cleared`; the second still stops everything.
+
+**Beyond the brief, all stricter:**
+- The Windows tree read stops at 3000 nodes and 40 levels, without saying so. A
+  password field past that would have been missed. `Accessibility::secure_fields` now
+  asks UI Automation for password fields by name when a read was cut short.
+- A drawing also goes when another window covers its place, and drawings are checked
+  every 1.5 s while no task runs. That reads the app's window position and password
+  fields on this PC only: no capture, nothing sent about them.
+- Labels and cards are kept inside the app's window, not only on the screen.
+- A `point` at a covered place shows no pointer. Its label goes to the ask box.
+
+**For later:** a drawing on an element does not follow when the page scrolls. The
+schema says so for windows; Phase 1 has no answer for scrolling yet.

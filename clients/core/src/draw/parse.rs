@@ -102,6 +102,12 @@ fn words(rest: &str) -> Result<Vec<&str>, String> {
     Ok(out)
 }
 
+/// `line` starts with a verb of `x-draw`. `point` is not one of them.
+pub fn is_draw(line: &str) -> bool {
+    let verb = line.split_whitespace().next().unwrap_or("");
+    matches!(verb, "clear" | "erase") || Shape::named(verb).is_some()
+}
+
 /// `line` for a frame of `size` pixels. An error says why it is not drawn.
 pub fn parse(line: &str, size: (i64, i64)) -> Result<DrawLine, String> {
     let line = line.trim();

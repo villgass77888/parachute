@@ -247,6 +247,7 @@ impl TextMeasure for Fixed {
 pub enum Shown {
     Item(Box<Item>),
     Point((f64, f64)),
+    Unpoint,
     Remove(Vec<u64>),
     Clear,
 }
@@ -275,6 +276,9 @@ impl Overlay for FakeOverlay {
     }
     fn point(&mut self, pointed: Pointed) {
         self.0.shown.borrow_mut().push(Shown::Point(pointed.at));
+    }
+    fn unpoint(&mut self) {
+        self.0.shown.borrow_mut().push(Shown::Unpoint);
     }
     fn remove(&mut self, keys: &[u64]) {
         if !keys.is_empty() {

@@ -320,6 +320,28 @@ fn private_background_session_types_and_presses_through_ui_automation() {
 }
 
 #[test]
+fn password_fields_are_found_in_the_tree_and_by_asking_for_them() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let fx = fixture();
+    let target = fixture_target(&fx);
+    let mut ax = win::ax::WinAx::new(true).unwrap();
+    // A frame at the size of the screen: its pixels are the screen's.
+    let (region, frame) = ([0.0, 0.0, 1920.0, 1080.0], [1920, 1080]);
+    let tree = ax.tree(target, region, frame).unwrap();
+    assert!(!ax.was_cut(), "a small window is read whole");
+    let read = ax.secure_fields(target, region, frame, &tree).unwrap();
+    assert_eq!(read.len(), 1, "{read:?}");
+    let asked = ax.find_passwords(target).unwrap();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    for (a, b) in read[0].iter().zip(asked[0]) {
+        assert!((*a as f64 - b).abs() <= 1.0, "{read:?} {asked:?}");
+    }
+}
+
+#[test]
 fn full_screen_capture_sends_the_primary_display() {
     if !enabled() {
         return;

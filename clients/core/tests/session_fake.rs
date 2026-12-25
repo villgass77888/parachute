@@ -1,14 +1,16 @@
 //! A whole client session against a scripted brain in memory, with the fake
 //! OS backends. Nothing on this machine is captured or touched.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{AxAction, Input};
+use freefall_client_core::backend::{AxAction, Backends, Capture, Frame, Input};
 use freefall_client_core::confirm::{self, End};
 use freefall_client_core::fakes::{self, FakeHandles, OverlayHandles, Shown};
 use freefall_client_core::media;
 use freefall_client_core::plan::PlannedEvent;
-use freefall_client_core::privacy::{self, AxNode, CaptureScope, TargetBinding};
+use freefall_client_core::privacy::{self, AxNode, CapturePlan, CaptureScope, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::*;
 use freefall_client_core::safety::{self, ConfirmPolicy, Decision, UserEvent, UserEventKind};
 use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
@@ -441,9 +443,6 @@ fn guide_mode_refuses_every_acting_command_and_posts_nothing() {
 
 #[test]
 fn windows_private_session_announces_the_selected_display_before_the_first_frame() {
-    use freefall_client_core::backend::{Capture, Frame};
-    use freefall_client_core::privacy::{CapturePlan, WindowInfo};
-
     struct Screens(fakes::FakeCapture);
 
     impl Capture for Screens {
@@ -514,11 +513,6 @@ fn each_capture_cycle_reads_the_live_display_layout() {
     // layout before it reads bounds, so the frame's region follows the
     // monitor instead of the startup coordinates (Private mode found no
     // target window there before).
-    use freefall_client_core::backend::{Capture, Frame};
-    use freefall_client_core::privacy::{CapturePlan, WindowInfo};
-    use std::cell::Cell;
-    use std::rc::Rc;
-
     struct Moving {
         inner: fakes::FakeCapture,
         /// Where the OS has the monitor now; `live` catches up on refresh.
@@ -1418,8 +1412,17 @@ fn malformed_show_lines_are_refused() {
 /// A session with an overlay and one frame sent. The owner proof has tests of
 /// its own; here the token only allows the overlay.
 fn drawing(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandles, OverlayHandles) {
+    drawing_with(mode, private, |_, _| {})
+}
+
+fn drawing_with(
+    mode: Mode,
+    private: bool,
+    tweak: impl FnOnce(&mut Backends, &FakeHandles),
+) -> (Client<MemTransport>, Brain, FakeHandles, OverlayHandles) {
     let (client_end, brain_end) = mem_pair();
-    let (backends, handles) = fakes::backends(private.then_some(APP));
+    let (mut backends, handles) = fakes::backends(private.then_some(APP));
+    tweak(&mut backends, &handles);
     let mut cfg = ClientConfig::new("freefall-test/0.1");
     cfg.mode = mode;
     cfg.drive_consent = mode == Mode::Drive;
@@ -1546,11 +1549,13 @@ fn a_point_fails_only_without_a_place() {
 fn while_drawing_is_paused_a_point_is_acknowledged_and_shows_nothing() {
     let (mut c, mut brain, _, o) = drawing(Mode::Guide, true);
     lines(&mut brain, &mut c, &["circle 100 80 24"]);
-    c.pause_drawing(true);
+    c.pause_drawing(true).unwrap();
+    assert_eq!(news(&mut brain).0, "paused");
     assert_eq!(o.shown.take().last(), Some(&Shown::Clear));
     assert_eq!(lines(&mut brain, &mut c, &["point 5 5: 'Here'"])[0]["ok"], json!(true));
     assert!(o.shown.borrow().is_empty());
-    c.pause_drawing(false);
+    c.pause_drawing(false).unwrap();
+    assert_eq!(news(&mut brain).0, "resumed");
     lines(&mut brain, &mut c, &["point 5 5"]);
     assert!(matches!(o.shown.take()[..], [Shown::Point(_)]));
 }
@@ -1588,6 +1593,320 @@ fn a_brain_nobody_vouches_for_draws_nothing() {
     let r = lines(&mut brain, &mut c, &["point 100 80"]);
     assert_eq!(r[0]["observed"], json!({"via": "noop"}));
     assert!(shown.shown.borrow().is_empty());
+}
+
+/// The kind, ids and `by` of the next `draw.event`.
+fn news(brain: &mut Brain) -> (String, Vec<String>, String) {
+    let d = brain.expect("draw.event");
+    let word = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let ids = d["ids"].as_array().into_iter().flatten().map(word).collect();
+    (word(&d["kind"]), ids, word(&d["by"]))
+}
+
+fn one(brain: &mut Brain, c: &mut Client<MemTransport>, line: &str) -> Value {
+    lines(brain, c, &[line]).remove(0)
+}
+
+fn password(rect: [i64; 4]) -> AxNode {
+    AxNode {
+        role: "field".into(),
+        secure: true,
+        enabled: true,
+        owner: Some(APP),
+        rect,
+        ..Default::default()
+    }
+}
+
+/// Send a frame, and drop what goes out with it but a `draw.event`.
+fn frame(brain: &mut Brain, c: &mut Client<MemTransport>) -> Vec<Value> {
+    c.capture_once().unwrap();
+    let mut events = Vec::new();
+    while let Some(message) = brain.0.recv(Duration::from_millis(20)).unwrap() {
+        let Incoming::Text(t) = message else { continue };
+        let v: Value = serde_json::from_str(&t).unwrap();
+        if v["type"] == "draw.event" {
+            events.push(v["data"].clone());
+        }
+    }
+    events
+}
+
+#[test]
+fn the_draw_capability_needs_an_overlay_an_app_and_a_proven_brain() {
+    for (overlay, private, token) in (0..8).map(|n| (n & 1 != 0, n & 2 != 0, n & 4 != 0)) {
+        let (client_end, brain_end) = mem_pair();
+        let mut cfg = ClientConfig::new("freefall-test/0.1");
+        cfg.owner_token = token.then(|| "k".repeat(64));
+        if private {
+            cfg.scope = CaptureScope::Private {
+                display: 1,
+                binding: APP,
+                name: "FixtureApp".into(),
+            };
+        }
+        let mut c = Client::new(cfg, client_end, fakes::backends(private.then_some(APP)).0);
+        if overlay {
+            c.set_overlay(fakes::overlay().0);
+        }
+        let mut brain = Brain(brain_end);
+        brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+        let _ = c.start(T); // with a token it fails without the proof, after session.create
+        let mut want = vec!["ax.query"];
+        want.extend(private.then_some("ax.elements"));
+        want.extend((overlay && private && token).then_some("draw"));
+        assert_eq!(brain.expect("session.create")["capabilities"], json!(want));
+    }
+}
+
+#[test]
+fn draw_lines_say_why_they_are_refused() {
+    let (mut c, mut brain, h, o) = drawing(Mode::Guide, true);
+    for line in [
+        "box #1 \"Press this\" @save keep",
+        "card 300 200 \"Two\\nlines\" keep",
+        "answer \"# Done\"",
+    ] {
+        assert_eq!(
+            one(&mut brain, &mut c, line)["observed"],
+            json!({"via": "overlay"}),
+            "{line}"
+        );
+    }
+    assert_eq!(o.shown.take().len(), 3);
+    let refused = |brain: &mut Brain, c: &mut _, line: &str| {
+        let r = one(brain, c, line);
+        r["error"].as_str().unwrap_or_else(|| panic!("{line}: {r}")).to_string()
+    };
+    assert!(refused(&mut brain, &mut c, "box 1 2 3").starts_with("bad_command: "));
+    // With the answer that is 8, all there may be.
+    for n in 0..5 {
+        let line = format!("box 300 {} 40 40 keep", 100 + n * 50);
+        assert_eq!(one(&mut brain, &mut c, &line)["ok"], json!(true));
+    }
+    assert!(refused(&mut brain, &mut c, "box 600 300 40 40 keep").starts_with("draw_limit"));
+    one(&mut brain, &mut c, "erase @save");
+    assert!(matches!(o.shown.borrow().last(), Some(Shown::Remove(_))));
+    h.tree.borrow_mut().clear();
+    assert_eq!(refused(&mut brain, &mut c, "box #1"), "stale_target");
+    o.shown.take();
+    c.pause_drawing(true).unwrap();
+    assert_eq!(news(&mut brain), ("paused".into(), vec![], "user".into()));
+    assert!(refused(&mut brain, &mut c, "box 600 300 40 40").starts_with("draw_paused"));
+    c.pause_drawing(false).unwrap();
+    assert_eq!(news(&mut brain), ("resumed".into(), vec![], "user".into()));
+    assert_eq!(o.shown.take(), [Shown::Clear]);
+    assert!(h.posted.borrow().is_empty() && h.acted.borrow().is_empty());
+}
+
+#[test]
+fn nothing_is_drawn_over_a_password_field() {
+    let (mut c, mut brain, h, o) = drawing(Mode::Guide, true);
+    // Past the end of the element table, and deep in the tree.
+    let mut deep = password([600, 400, 200, 40]);
+    for _ in 0..5 {
+        deep = AxNode {
+            children: vec![deep],
+            ..button("group", [0, 0, 1280, 800], true)
+        };
+    }
+    let mut tree: Vec<AxNode> = (0..200)
+        .map(|n| button(&n.to_string(), [5, n * 3, 9, 3], true))
+        .collect();
+    tree.push(deep);
+    *h.tree.borrow_mut() = tree;
+    for line in [
+        "box 590 390 220 60",
+        "arrow 100 100 700 420",
+        "stroke 500 420 900 420",
+        "label 610 370 \"Type here\"",
+        "card 560 330 \"A long card that reaches down over the field below it\"",
+        "step 1 700 420",
+    ] {
+        let r = one(&mut brain, &mut c, line);
+        let error = r["error"].as_str().unwrap_or_default();
+        assert!(error.starts_with("draw_secure_field"), "{line}: {r}");
+    }
+    // A point is never refused: no pointer on the field, no label over it.
+    assert_eq!(one(&mut brain, &mut c, "point 700 420: 'Here'")["ok"], json!(true));
+    assert!(o.shown.borrow().is_empty());
+    assert_eq!(
+        one(&mut brain, &mut c, "point 700 350: 'Just above'")["ok"],
+        json!(true)
+    );
+    assert!(matches!(o.shown.take()[..], [Shown::Point(_)]));
+    assert_eq!(one(&mut brain, &mut c, "box 100 600 50 50")["ok"], json!(true));
+
+    // A read that fails counts as a password field everywhere.
+    *h.ax_fail.borrow_mut() = Some("timed out".into());
+    o.shown.take();
+    let r = one(&mut brain, &mut c, "box 100 100 50 50");
+    assert!(r["error"].as_str().unwrap().starts_with("draw_secure_field"), "{r}");
+    assert_eq!(one(&mut brain, &mut c, "point 5 5")["ok"], json!(true));
+    assert!(o.shown.borrow().is_empty());
+}
+
+#[test]
+fn nothing_is_drawn_over_another_window() {
+    let (mut c, mut brain, _, o) = drawing(Mode::Guide, true);
+    // Another app covers the right half of the window.
+    *o.visible.borrow_mut() = Some(vec![[100.0, 100.0, 400.0, 500.0]]);
+    let r = one(&mut brain, &mut c, "box 800 100 100 100");
+    assert!(r["error"].as_str().unwrap().starts_with("off_target_window"), "{r}");
+    let r = one(&mut brain, &mut c, "arrow 100 100 900 300");
+    assert!(r["error"].as_str().unwrap().starts_with("off_target_window"), "{r}");
+    let r = one(
+        &mut brain,
+        &mut c,
+        "label 600 100 \"This label is long enough to reach it\"",
+    );
+    assert!(r["error"].as_str().unwrap().starts_with("off_target_window"), "{r}");
+    assert_eq!(one(&mut brain, &mut c, "point 900 300: 'There'")["ok"], json!(true));
+    assert!(o.shown.borrow().is_empty());
+    assert_eq!(c.pointed, ["There"], "read in the ask box instead");
+    assert_eq!(
+        one(&mut brain, &mut c, "box 100 100 100 100 @a keep")["ok"],
+        json!(true)
+    );
+    // Then it covers all of it.
+    *o.visible.borrow_mut() = Some(vec![]);
+    assert_eq!(
+        frame(&mut brain, &mut c),
+        [json!({"kind": "cleared", "ids": ["a"], "by": "client"})]
+    );
+}
+
+#[test]
+fn drawings_stay_inside_the_window_at_its_edges() {
+    let (mut c, mut brain, _, o) = drawing(Mode::Guide, true);
+    *o.visible.borrow_mut() = Some(vec![[100.0, 100.0, 800.0, 500.0]]);
+    // Round the whole window, and words that start at its right edge.
+    for line in [
+        "box 13 13 1254 774 \"All of it\"",
+        "label 1240 700 \"At the edge\"",
+        "step 3 20 20 \"First\"",
+    ] {
+        let r = one(&mut brain, &mut c, line);
+        assert_eq!(r["ok"], json!(true), "{line}: {r}");
+    }
+}
+
+#[test]
+fn a_drawing_goes_when_its_place_is_no_longer_sure() {
+    let (os, (mut c, mut brain, h, o)) = moving();
+    let draw = |c: &mut _, brain: &mut Brain| {
+        for line in ["box 100 300 50 50 @a keep", "box 900 300 50 50 @b keep"] {
+            let r = one(brain, c, line);
+            assert_eq!(r["ok"], json!(true), "{r}");
+        }
+    };
+    draw(&mut c, &mut brain);
+    assert!(frame(&mut brain, &mut c).is_empty(), "nothing changed");
+    // A password field appears under one of them.
+    h.tree.borrow_mut().push(password([90, 290, 100, 60]));
+    assert_eq!(
+        frame(&mut brain, &mut c),
+        [json!({"kind": "dismissed", "ids": ["a"], "by": "client"})]
+    );
+    h.tree.borrow_mut().clear();
+    // The window moves: what is left goes.
+    os.set(Some([140.0, 100.0]));
+    assert_eq!(
+        frame(&mut brain, &mut c),
+        [json!({"kind": "cleared", "ids": ["b"], "by": "client"})]
+    );
+    os.set(Some([100.0, 100.0]));
+    let all = json!({"kind": "cleared", "ids": ["a", "b"], "by": "client"});
+    // It is minimised or closed: no frame.
+    frame(&mut brain, &mut c);
+    draw(&mut c, &mut brain);
+    os.set(None);
+    assert_eq!(frame(&mut brain, &mut c), std::slice::from_ref(&all));
+    os.set(Some([100.0, 100.0]));
+    // The monitors change.
+    frame(&mut brain, &mut c);
+    draw(&mut c, &mut brain);
+    o.screens.borrow_mut()[0].scale = 1.5;
+    assert_eq!(frame(&mut brain, &mut c), std::slice::from_ref(&all));
+    // Between tasks no frame goes out, and it is still checked.
+    draw(&mut c, &mut brain);
+    os.set(Some([140.0, 100.0]));
+    let grabs = *h.grabs.borrow();
+    std::thread::sleep(Duration::from_millis(1600));
+    c.pump(Duration::from_millis(1)).unwrap();
+    assert_eq!(
+        news(&mut brain),
+        ("cleared".into(), vec!["a".into(), "b".into()], "client".into())
+    );
+    assert!(brain.idle());
+    assert_eq!(*h.grabs.borrow(), grabs, "without a capture");
+}
+
+/// A drawing session whose window the test moves; None: it is not on screen.
+#[allow(clippy::type_complexity)]
+fn moving() -> (
+    Rc<Cell<Option<[f64; 2]>>>,
+    (Client<MemTransport>, Brain, FakeHandles, OverlayHandles),
+) {
+    struct Window(fakes::FakeCapture, Rc<Cell<Option<[f64; 2]>>>);
+    impl Capture for Window {
+        fn displays(&self) -> Vec<DisplayInfo> {
+            self.0.displays()
+        }
+        fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
+            self.0.display_bounds(display)
+        }
+        fn windows(&self) -> Vec<WindowInfo> {
+            let at = self.1.get();
+            at.map(|[x, y]| WindowInfo {
+                owner: APP,
+                rect: [x, y, 800.0, 500.0],
+                on_screen: true,
+            })
+            .into_iter()
+            .collect()
+        }
+        fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+            self.0.grab(display, plan)
+        }
+    }
+    let os = Rc::new(Cell::new(Some([100.0, 100.0])));
+    let session = drawing_with(Mode::Guide, true, |b, h| {
+        let inner = fakes::FakeCapture {
+            owner: Some(APP),
+            grabs: h.grabs.clone(),
+            ..Default::default()
+        };
+        b.capture = Box::new(Window(inner, os.clone()));
+    });
+    (os, session)
+}
+
+#[test]
+fn one_escape_clears_the_drawings_and_the_second_stops() {
+    let (mut c, mut brain, _, o) = drawing(Mode::Guide, true);
+    one(&mut brain, &mut c, "box 100 300 50 50 @a keep");
+    // The agent's own key is no wish of the user.
+    let own = UserEvent {
+        tag: safety::EVENT_TAG,
+        ..esc(0.5)
+    };
+    c.on_user_event(own).unwrap();
+    assert!(brain.idle());
+    assert_eq!(c.on_user_event(esc(1.0)).unwrap(), Decision::Ignore);
+    assert_eq!(news(&mut brain), ("cleared".into(), vec!["a".into()], "user".into()));
+    assert_eq!(o.shown.take().last(), Some(&Shown::Clear));
+    assert_eq!(c.on_user_event(esc(1.2)).unwrap(), Decision::KillAll);
+    brain.expect("computer.input.nack");
+    assert!(brain.idle(), "nothing about drawings after a stop");
+    c.clear_by_user().unwrap();
+    c.pause_drawing(true).unwrap();
+    assert!(brain.idle());
+
+    // An Esc with nothing on the screen tells the brain nothing.
+    let (mut c, mut brain, _, _) = drawing(Mode::Guide, true);
+    c.on_user_event(esc(1.0)).unwrap();
+    assert!(brain.idle());
 }
 
 // ---- confirmations (ConfirmPolicy::Ask) ----

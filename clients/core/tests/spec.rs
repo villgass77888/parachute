@@ -145,6 +145,17 @@ fn client_payloads_fit_the_spec() {
             released: vec![],
         },
     );
+    for by in [brain::DrawBy::User, brain::DrawBy::Client] {
+        keys_fit(
+            &s,
+            "DrawEvent",
+            &brain::DrawEvent {
+                kind: brain::DrawKind::Dismissed,
+                ids: Some(vec!["save".into()]),
+                by: Some(by),
+            },
+        );
+    }
     keys_fit(
         &s,
         "ConfirmReply",

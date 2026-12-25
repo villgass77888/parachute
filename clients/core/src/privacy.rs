@@ -543,6 +543,20 @@ pub fn types_into_secure(roots: &[AxNode], binding: TargetBinding, clicked: Opti
     roots.iter().any(|r| walk(r, binding, clicked))
 }
 
+/// The frame of every password field in the tree, however deep and however many
+/// rows the element table has. Nothing else of it is read.
+pub fn secure_fields(roots: &[AxNode]) -> Vec<[i64; 4]> {
+    fn walk(n: &AxNode, out: &mut Vec<[i64; 4]>) {
+        if n.secure {
+            out.push(n.rect);
+        }
+        n.children.iter().for_each(|c| walk(c, out));
+    }
+    let mut out = Vec::new();
+    roots.iter().for_each(|r| walk(r, &mut out));
+    out
+}
+
 /// `client.state.frontmost_app`: the target's name when it is frontmost, else
 /// None. Another app's name never leaves the client.
 pub fn frontmost_for_wire(frontmost: Option<TargetBinding>, scope: &CaptureScope) -> Option<String> {

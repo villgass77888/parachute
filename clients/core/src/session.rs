@@ -15,12 +15,14 @@ use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends, Overlay};
 use crate::confirm::{self, End};
+use crate::draw;
 use crate::draw::board::Board;
+use crate::draw::place::Screen;
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::owner;
 use crate::plan::{self, Mapping};
-use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
+use crate::privacy::{self, AxNode, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent, UserEventKind};
 use crate::transport::{Incoming, Transport};
@@ -223,6 +225,12 @@ pub struct Client<T: Transport> {
     /// What draws on the screen ([`Client::set_overlay`]), and what is drawn.
     overlay: Option<Box<dyn Overlay>>,
     board: Board,
+    /// The pointer on the screen: what it covers and the region of its frame.
+    pointer: Option<show::Pointer>,
+    /// The monitors when something was last drawn.
+    screens: Vec<Screen>,
+    /// When the drawings were last checked against the target.
+    checked: Instant,
     /// Labels of `point` lines that are read in the ask box, not on the screen.
     pub pointed: Vec<String>,
     /// Local-only notes (never sent to the brain or a model).
@@ -266,6 +274,9 @@ impl<T: Transport> Client<T> {
             secure_focus: false,
             overlay: None,
             board: Board::default(),
+            pointer: None,
+            screens: Vec::new(),
+            checked: Instant::now(),
             pointed: Vec::new(),
             log: Vec::new(),
             said: Vec::new(),
@@ -317,9 +328,12 @@ impl<T: Transport> Client<T> {
             CaptureScope::Private { name, .. } => Some(name.clone()),
             CaptureScope::FullScreen { .. } => None,
         };
-        let mut capabilities = vec![CAPABILITIES[0].to_string()];
+        let mut capabilities = vec!["ax.query".to_string()];
         if target_app.is_some() {
-            capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+            capabilities.push("ax.elements".into()); // element tables need a bound target
+        }
+        if self.draws() {
+            capabilities.push("draw".into());
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -412,6 +426,7 @@ impl<T: Transport> Client<T> {
             Ok(p) => p,
             Err(why) => {
                 self.log.push(format!("no frame: {why:?}"));
+                self.check_drawings(None, None)?;
                 return Ok(false);
             }
         };
@@ -458,14 +473,15 @@ impl<T: Transport> Client<T> {
             self.frames.pop_front();
         }
         if let Some(target) = self.binding() {
-            self.send_table(target, seq, plan.region, size)?;
+            let tree = self.b.ax.tree(target, plan.region, size)?;
+            self.send_table(&tree, target, seq, size)?;
+            self.check_drawings(Some(plan.region), Some(&tree))?;
         }
         Ok(true)
     }
 
-    fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
-        let tree = self.b.ax.tree(target, region, size)?;
-        let (elements, truncated) = privacy::element_table(&tree, target, size);
+    fn send_table(&mut self, tree: &[AxNode], target: TargetBinding, seq: u32, size: [u32; 2]) -> Result<(), String> {
+        let (elements, truncated) = privacy::element_table(tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
             && let Some((table, _)) = self.tables.back()
         {
@@ -508,7 +524,7 @@ impl<T: Transport> Client<T> {
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
         let event = self.pump_one(timeout)?;
         self.expire_confirm()?;
-        self.expire_drawings();
+        self.look_after_drawings()?;
         Ok(event)
     }
 
@@ -711,6 +727,11 @@ impl<T: Transport> Client<T> {
     fn run(&mut self, c: &WireCommand) -> Result<Value, String> {
         if self.stopped {
             return Err("bad_command: stopped by the user".into());
+        }
+        // With the capability, all of `x-draw` comes here, not only the lines
+        // every client reads.
+        if self.draws() && draw::is_draw(&c.line) {
+            return self.draw(c);
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
         // Said, waited or shown, never input: before the mode gate, so guide
@@ -1027,8 +1048,8 @@ impl<T: Transport> Client<T> {
     /// guide mode (the user keeps working elsewhere there). Esc twice applies
     /// in every mode. Both let go of whatever the agent holds.
     ///
-    /// One Esc also answers an open question with no; it still counts toward
-    /// Esc twice.
+    /// One Esc also answers an open question with no and clears every drawing;
+    /// it still counts toward Esc twice.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
@@ -1038,6 +1059,7 @@ impl<T: Transport> Client<T> {
             Decision::Ignore => {
                 if escape {
                     self.close_confirm(false, End::Escape)?;
+                    self.clear_by_user()?;
                 }
                 return Ok(d);
             }
@@ -1050,6 +1072,7 @@ impl<T: Transport> Client<T> {
         self.interrupt(scope)?;
         if escape {
             self.close_confirm(false, End::Escape)?;
+            self.clear_by_user()?;
         }
         Ok(d)
     }
@@ -1076,7 +1099,7 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_NACK, &nack)?;
         self.send_results()?;
         if self.stopped {
-            self.clear_drawings();
+            self.wipe();
             self.close_confirm(false, End::Stopped)?;
         }
         Ok(())
@@ -1117,6 +1140,7 @@ impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
         let _ = self.release_input();
         self.end_confirm();
+        self.wipe();
     }
 }
 
