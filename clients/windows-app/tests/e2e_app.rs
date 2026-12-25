@@ -714,13 +714,19 @@ fn the_safety_and_general_settings_count_at_once() {
     }
     type_in(OPEN_KEY, second);
     type_in(STOP_KEY, first);
+    // Not after a fixed time: a busy PC takes longer.
+    let is = |yes: bool| yes.then_some(());
     save();
-    assert!(file().contains(&format!(r#""hotkey_open": "{second}""#)), "{}", file());
-    assert!(taken(first) && taken(second), "both count at once");
+    until("the new shortcut in the file", || {
+        is(file().contains(&format!(r#""hotkey_open": "{second}""#)))
+    });
+    until("both shortcuts count", || is(taken(first) && taken(second)));
     type_in(STOP_KEY, "");
     save();
-    assert!(file().contains(r#""hotkey_stop": null"#));
-    assert!(!taken(first), "given back");
+    until("no shortcut to stop in the file", || {
+        is(file().contains(r#""hotkey_stop": null"#))
+    });
+    until("the old one given back", || is(!taken(first)));
     // SAFETY: taken above.
     let _ = unsafe { UnregisterHotKey(None, 2) };
     assert!(file().contains(r#""launch_at_login": false"#));

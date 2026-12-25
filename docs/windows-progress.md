@@ -1442,3 +1442,19 @@ nothing more than before.
   but not used until the user approves it.
 
 Four places where the code differs from the plan are in the plan, under PR M1.
+
+---
+
+Branch `windows/tests-01-waits`, 25 December 2026: what GitHub shows in red on the open pull
+requests, looked at one by one. None of it is a fault in the app.
+
+- #15 to #18: the test machine's pointer lies in the picture of the screen. Mended in #19.
+- #20, #27: the switch for Drive was made and greyed out a moment later, and the test looked
+  in between. The core refused Drive then as well. Since #30 the switch works differently.
+- #30: a tool could not be downloaded (too many requests). #34: a test with 10 ms to spare on
+  a busy machine.
+- #35: a test looked at the settings after a fixed 0.4 s. It waits for the result now, for at
+  most 5 s, as the others do.
+- CodeQL on #12, #15, #17, #19 and #20: false alarms. An empty text for a field is taken for
+  a key in code, a test that prints its made-up lines for a leak, and a pointer from Windows
+  for a wild one.
