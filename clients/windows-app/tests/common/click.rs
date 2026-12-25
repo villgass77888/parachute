@@ -6,7 +6,9 @@ use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetCursorPos, SetCursorPos, WindowFromPoint};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClassNameW, GetCursorPos, GetWindowThreadProcessId, SetCursorPos, WindowFromPoint,
+};
 
 /// Click `on` at `at` as the user (`extra` 0) or as the agent, then put the
 /// pointer back. Never clicks when something else is there. `pump` runs after
@@ -35,7 +37,15 @@ pub fn click(on: HWND, at: POINT, extra: usize, pump: &mut dyn FnMut()) {
         let mut class = [0; 64];
         let length = GetClassNameW(there, &mut class) as usize;
         let class = String::from_utf16_lossy(&class[..length]);
-        assert_eq!(there, on, "another window is in the way: {class}");
+        let (mut whose, mut own) = (0, 0);
+        GetWindowThreadProcessId(there, Some(&mut whose));
+        GetWindowThreadProcessId(on, Some(&mut own));
+        let whose = if whose == own {
+            "its own program"
+        } else {
+            "another program"
+        };
+        assert_eq!(there, on, "another window is in the way: {class} of {whose}");
         for flags in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
             assert_eq!(SendInput(&[button(flags)], size_of::<INPUT>() as i32), 1);
             std::thread::sleep(Duration::from_millis(50));

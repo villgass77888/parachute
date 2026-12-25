@@ -7,57 +7,36 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use freefall_client_core::protocol::Mode;
 use freefall_windows::win::{input, probe};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CBN_SELENDOK, DefWindowProcW, EN_KILLFOCUS, EN_SETFOCUS, GetForegroundWindow, GetMessageExtraInfo, GetWindowRect,
-    GetWindowThreadProcessId, IsWindowVisible, MSG, PostMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow,
-    SetWindowPos, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
-    WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_PAINT, WM_SETFOCUS, WM_SETTINGCHANGE,
-    WM_SYSCOLORCHANGE, WS_CAPTION, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
+    DefWindowProcW, GetForegroundWindow, GetMessageExtraInfo, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
+    MSG, PostMessageW, SetForegroundWindow, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DPICHANGED, WM_EXITSIZEMOVE,
+    WM_SETFOCUS, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 use windows::core::{PCWSTR, w};
 
 use super::app::window_icons;
-use super::controls::{Controls, Told, told};
-use super::paint::{self, Button, Canvas, Look};
+use super::controls::{Told, told};
+use super::sheet::{Form, STYLE, Sheet};
 use super::tray::Icon;
-use super::window::{self, Monitor, Spec, Window};
-use crate::ask_box::{self, View};
+use super::window::{self, Monitor, Spec};
+use crate::ask_box::{self, HEADER, View};
+pub use crate::ask_box::{ANSWER, CLOSE, COPY, FIELD, MODE_FIRST, PICK, RETRY, SEND, SETTINGS, STATE, STOP, TALK, WHO};
 use crate::filter;
-use crate::shell::{Command, Event, MODES, mode_name};
-use crate::theme::Style;
+use crate::shell::{Command, Event, MODES};
+use crate::theme::scale;
 
 pub const WINDOW_CLASS: PCWSTR = w!("ParachuteWindow");
 
-const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_CLIPCHILDREN.0);
-/// The inside at 96 DPI, and the space around what is in it.
-const WIDTH: i32 = 400;
-const MARGIN: i32 = 16;
-/// From the edges of the screen.
+const FORM: Form = Form {
+    radius: 28,
+    header: HEADER,
+    half: false,
+};
+/// From the edges of the screen, at 96 DPI.
 const GAP: i32 = 12;
-/// The answer scrolls when it is higher.
-const ANSWER_HEIGHT: i32 = 220;
-const DOT: i32 = 8;
-
-const TITLE: i32 = 200;
-pub const FIELD: i32 = 201;
-pub const SEND: i32 = 202;
-pub const MODE: i32 = 203;
-const SETTINGS: i32 = 204;
-const MEANING: i32 = 205;
-pub const WHO: i32 = 206;
-pub const STATE: i32 = 207;
-pub const STOP: i32 = 208;
-pub const ANSWER: i32 = 209;
-pub const COPY: i32 = 210;
-const PROBLEM: i32 = 211;
-pub const RETRY: i32 = 212;
-const SHORTCUT: i32 = 213;
-pub const TALK: i32 = 214;
 
 /// A control was used: its id, and whether the agent did it. Posted, because
 /// the answer may destroy the very control that sent it.
@@ -71,48 +50,12 @@ pub struct Host {
     pub tell: Box<dyn Fn(Event)>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum Kind {
-    Text(Style),
-    Button(Button),
-    Field,
-    /// Modes, and which one is chosen.
-    Modes(Option<usize>),
-    /// True: it scrolls.
-    Area(bool),
-}
-
-/// One control and its place.
-#[derive(Debug, Clone, PartialEq)]
-struct Part {
-    id: i32,
-    kind: Kind,
-    text: String,
-    rect: RECT,
-}
-
-impl Part {
-    /// The same control, whatever it says.
-    fn fits(&self, other: &Part) -> bool {
-        let same = match (&self.kind, &other.kind) {
-            (Kind::Modes(_), Kind::Modes(_)) => true,
-            (a, b) => a == b,
-        };
-        same && self.id == other.id && self.rect == other.rect
-    }
-}
-
 struct Open {
-    window: Window,
-    controls: Controls,
-    look: RefCell<Look>,
+    sheet: Sheet,
     icons: RefCell<Option<[Icon; 2]>>,
     host: Host,
-    parts: RefCell<Vec<Part>>,
-    /// Before the state, while a task runs.
-    dot: Cell<Option<RECT>>,
-    /// The inside, in pixels.
-    height: Cell<i32>,
+    /// The answer it shows.
+    answer: RefCell<String>,
     /// The user put it somewhere else.
     moved: Cell<bool>,
     /// The window to give the front back to.
@@ -139,27 +82,23 @@ pub fn create(host: Host) -> Result<(), String> {
         class: WINDOW_CLASS,
         title: w!("Parachute"),
         style: STYLE,
-        ex_style: WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+        ex_style: WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
         rect: [0; 4],
         owner: None,
     })?;
     // SAFETY: our own window.
     let dpi = unsafe { GetDpiForWindow(window.hwnd) };
     let open = Rc::new(Open {
-        controls: Controls::new(window.hwnd),
-        look: RefCell::new(Look::new(dpi)),
         icons: RefCell::new(window_icons(window.hwnd)),
+        sheet: Sheet::new(window, dpi, FORM)?,
         host,
-        parts: RefCell::default(),
-        dot: Cell::new(None),
-        height: Cell::new(0),
+        answer: RefCell::default(),
         moved: Cell::new(false),
         before: Cell::new(None),
         copied: RefCell::new(None),
-        window,
     });
     OPEN.set(Some(open.clone()));
-    open.refresh();
+    open.refresh(false);
     Ok(())
 }
 
@@ -169,7 +108,7 @@ pub fn close() {
 
 /// Tab, Enter and Esc in the box. True when `msg` is done with.
 pub fn takes(msg: &MSG) -> bool {
-    current().is_some_and(|open| open.controls.takes(msg))
+    current().is_some_and(|open| open.sheet.controls.takes(msg))
 }
 
 /// Where the window is that the user was in: left, top, right, bottom.
@@ -190,9 +129,9 @@ pub fn open(capturing: bool) {
     if open.appear(capturing, false) {
         // SAFETY: our own window.
         unsafe {
-            let _ = SetForegroundWindow(open.window.hwnd);
+            let _ = SetForegroundWindow(open.sheet.hwnd());
         }
-        open.controls.focus(FIELD);
+        open.sheet.controls.focus(FIELD);
     }
 }
 
@@ -206,25 +145,25 @@ pub fn show_quietly(capturing: bool) {
 /// Request `sent` is on its way: the front goes back to the window that had it.
 pub fn leave(sent: &str, hide: bool) {
     let Some(open) = current() else { return };
-    if open.controls.typed(FIELD).trim() == sent {
-        open.controls.set(FIELD, "");
+    if open.sheet.controls.typed(FIELD).trim() == sent {
+        open.sheet.controls.set(FIELD, "");
     }
     open.give_back();
     if hide {
-        open.window.hide();
+        open.sheet.window.hide();
     }
 }
 
 pub fn hide() {
     if let Some(open) = current() {
-        open.window.hide();
+        open.sheet.window.hide();
     }
 }
 
 /// Say what is true now.
 pub fn refresh() {
     if let Some(open) = current() {
-        open.refresh();
+        open.refresh(false);
     }
 }
 
@@ -242,12 +181,12 @@ fn front() -> HWND {
 
 impl Open {
     fn in_front(&self) -> bool {
-        front() == self.window.hwnd
+        front() == self.sheet.hwnd()
     }
 
     fn visible(&self) -> bool {
         // SAFETY: our own window.
-        unsafe { IsWindowVisible(self.window.hwnd) }.as_bool()
+        unsafe { IsWindowVisible(self.sheet.hwnd()) }.as_bool()
     }
 
     /// Remember the window the user was in.
@@ -274,249 +213,107 @@ impl Open {
     }
 
     fn appear(&self, capturing: bool, quietly: bool) -> bool {
-        if !self.visible() {
+        let was_there = self.visible();
+        if !was_there {
             self.moved.set(false);
-            self.refresh();
+            self.refresh(false);
             self.place();
         }
-        self.window.show_as(capturing, quietly)
+        let there = self.sheet.window.show_as(capturing, quietly);
+        if there && !was_there {
+            self.sheet.appear();
+        }
+        there
     }
 
     /// The user is done with it.
     fn dismiss(&self) {
         self.give_back();
-        self.window.hide();
+        self.sheet.window.hide();
+    }
+
+    /// The screen it is on, or will be on.
+    fn monitor(&self) -> Monitor {
+        match self.moved.get() {
+            true => Monitor::of(self.sheet.hwnd()),
+            false => Monitor::main(),
+        }
     }
 
     /// Next to the tray, or where the user put it.
     fn place(&self) {
-        let look = self.look.borrow();
-        let size = window::outer(STYLE, look.px(WIDTH), self.height.get(), look.dpi);
+        let size = self.sheet.size();
         let mut r = RECT::default();
         // SAFETY: our own window and a valid out pointer.
         unsafe {
-            let _ = GetWindowRect(self.window.hwnd, &mut r);
+            let _ = GetWindowRect(self.sheet.hwnd(), &mut r);
         }
-        let at = if self.moved.get() {
-            Monitor::of(self.window.hwnd)
-                .sides()
-                .map_or((r.left, r.top), |(_, work)| {
-                    ask_box::keep_inside((r.left, r.top), work, size)
-                })
-        } else {
-            Monitor::main().sides().map_or((r.left, r.top), |(screen, work)| {
-                ask_box::corner(screen, work, size, look.px(GAP))
-            })
-        };
-        if (at.0, at.1, size.0, size.1) == (r.left, r.top, r.right - r.left, r.bottom - r.top) {
-            return;
-        }
-        // SAFETY: our own window.
-        unsafe {
-            let flags = SWP_NOZORDER | SWP_NOACTIVATE;
-            let _ = SetWindowPos(self.window.hwnd, None, at.0, at.1, size.0, size.1, flags);
-        }
-    }
-
-    /// Everything in the box, from the top. Also sets the dot and the height.
-    fn plan(&self, view: &View) -> Vec<Part> {
-        let look = self.look.borrow();
-        let (left, right) = (look.px(MARGIN), look.px(WIDTH - MARGIN));
-        let mut y = look.px(12);
-        let mut parts = Vec::new();
-        let mut add = |id: i32, kind: Kind, text: &str, rect: RECT| {
-            parts.push(Part {
-                id,
-                kind,
-                text: text.into(),
-                rect,
-            });
-        };
-        let at = |left: i32, top: i32, right: i32, height: i32| RECT {
-            left,
-            top,
-            right,
-            bottom: top + height,
-        };
-        let high =
-            |style: Style, text: &str, width: i32| paint::text_height(self.window.hwnd, text, look.font(style), width);
-
-        let title = "What should Parachute do?";
-        let height = high(Style::Heading, title, right - left);
-        add(TITLE, Kind::Text(Style::Heading), title, at(left, y, right, height));
-        y += height + look.px(8);
-        let field_end = if view.busy { right } else { right - look.px(76 + 8) };
-        add(FIELD, Kind::Field, "", at(left, y, field_end, look.px(34)));
-        if !view.busy {
-            let r = at(right - look.px(76), y, right, look.px(34));
-            add(SEND, Kind::Button(Button::Main), "Send", r);
-        }
-        y += look.px(34 + 10);
-
-        if view.busy {
-            let r = at(left, y + look.px(7), left + look.px(160), look.px(20));
-            add(MODE, Kind::Text(Style::Body), mode_name(view.mode), r);
-        } else {
-            let chosen = MODES.iter().position(|m| *m == view.mode);
-            add(
-                MODE,
-                Kind::Modes(chosen),
-                "",
-                at(left, y, left + look.px(160), look.px(32)),
-            );
-        }
-        let r = at(right - look.px(84), y, right, look.px(32));
-        add(SETTINGS, Kind::Button(Button::Plain), "Settings", r);
-        let r = at(right - look.px(84 + 8 + 64), y, right - look.px(84 + 8), look.px(32));
-        add(TALK, Kind::Button(Button::Plain), view.talk, r);
-        y += look.px(32 + 6);
-        for (id, text) in [(MEANING, view.meaning), (WHO, &view.who)] {
-            let height = high(Style::Muted, text, right - left);
-            add(id, Kind::Text(Style::Muted), text, at(left, y, right, height));
-            y += height + look.px(6);
-        }
-        y += look.px(6);
-
-        let mut state_left = left;
-        let mut state_top = y;
-        self.dot.set(None);
-        if view.busy {
-            let (size, line) = (look.px(DOT), look.px(30));
-            self.dot.set(Some(at(left, y + (line - size) / 2, left + size, size)));
-            state_left += size + look.px(8);
-            state_top += look.px(6);
-            let r = at(right - look.px(76), y, right, line);
-            add(STOP, Kind::Button(Button::Plain), "Stop", r);
-        }
-        let width = if view.busy { right - look.px(84) } else { right } - state_left;
-        let height = high(Style::Body, &view.state, width);
-        let r = at(state_left, state_top, state_left + width, height);
-        add(STATE, Kind::Text(Style::Body), &view.state, r);
-        y += if view.busy { look.px(30).max(height) } else { height };
-
-        if !view.answer.is_empty() {
-            y += look.px(10);
-            // Inside its frame, and beside its scroll bar.
-            let width = right - left - look.px(14 + 18);
-            let full = high(Style::Body, &view.answer, width) + look.px(16);
-            let height = full.min(look.px(ANSWER_HEIGHT));
-            // Windows breaks lines in a field as it does in `\r\n` text.
-            let text = view.answer.replace("\r\n", "\n").replace('\n', "\r\n");
-            add(ANSWER, Kind::Area(full > height), &text, at(left, y, right, height));
-            y += height + look.px(8);
-            let copied = self.copied.borrow().as_ref() == Some(&view.answer);
-            let label = if copied { "Copied" } else { "Copy" };
-            let r = at(right - look.px(76), y, right, look.px(30));
-            add(COPY, Kind::Button(Button::Plain), label, r);
-            y += look.px(30);
-        }
-        if let Some(problem) = &view.problem {
-            y += look.px(10);
-            let width = right - left - if view.retry { look.px(84) } else { 0 };
-            let height = high(Style::Problem, problem, width);
-            let r = at(left, y, left + width, height);
-            add(PROBLEM, Kind::Text(Style::Problem), problem, r);
-            if view.retry {
-                let r = at(right - look.px(76), y, right, look.px(30));
-                add(RETRY, Kind::Button(Button::Plain), "Retry", r);
-                y += look.px(30).max(height);
+        let there = (r.left, r.top);
+        let at = self.monitor().sides().map_or(there, |(screen, work)| {
+            if self.moved.get() {
+                ask_box::keep_inside(there, work, size)
             } else {
-                y += height;
+                ask_box::corner(screen, work, size, scale(GAP, self.sheet.dpi()))
             }
-        }
-        y += look.px(10);
-        let height = high(Style::Muted, &view.shortcut, right - left);
-        let r = at(left, y, right, height);
-        add(SHORTCUT, Kind::Text(Style::Muted), &view.shortcut, r);
-        self.height.set(y + height + look.px(14));
-        parts
-    }
-
-    fn refresh(&self) {
-        let new = self.plan(&(self.host.view)());
-        let old = self.parts.replace(new.clone());
-        if old == new {
-            return;
-        }
-        if old.len() == new.len() && old.iter().zip(&new).all(|(a, b)| a.fits(b)) {
-            for (_, part) in old.iter().zip(&new).filter(|(a, b)| a != b) {
-                match part.kind {
-                    Kind::Modes(chosen) => self.controls.choose(MODE, chosen),
-                    _ => self.controls.set(part.id, &part.text),
-                }
-                if part.id == ANSWER {
-                    self.controls.to_the_end(ANSWER);
-                }
-            }
-            return;
-        }
-        self.make(&new);
-        self.place();
-        // SAFETY: our own window.
-        unsafe {
-            let _ = InvalidateRect(Some(self.window.hwnd), None, true);
+        });
+        if (at, size) != (there, (r.right - r.left, r.bottom - r.top)) {
+            self.sheet.place(at);
         }
     }
 
-    /// Make the controls. The field stays: the user may be typing in it.
-    fn make(&self, parts: &[Part]) {
-        let look = self.look.borrow();
-        let focused = self.controls.focused();
-        self.controls.clear_but(&[TITLE, FIELD]);
-        for part in parts {
-            let (id, r) = (part.id, part.rect);
-            match part.kind {
-                Kind::Text(style) if id == TITLE => {
-                    if self.controls.get(TITLE).is_none() {
-                        self.controls.text_with_id(&look, style, &part.text, r, id);
-                    }
-                }
-                Kind::Text(style) => {
-                    self.controls.text_with_id(&look, style, &part.text, r, id);
-                }
-                Kind::Button(kind) => self.controls.button(&look, kind, &part.text, id, r),
-                Kind::Field if self.controls.get(id).is_some() => self.controls.move_field(&look, id, r),
-                Kind::Field => self.controls.field(&look, "", id, r, false),
-                Kind::Modes(chosen) => {
-                    // Drive cannot be chosen yet (`Shell::allows`).
-                    let names = MODES.iter().filter(|m| **m != Mode::Drive);
-                    let names: Vec<String> = names.map(|m| mode_name(*m).into()).collect();
-                    self.controls.list(&look, &names, chosen, id, r);
-                }
-                Kind::Area(scrolls) => {
-                    self.controls.area(&look, &part.text, id, r, scrolls);
-                    self.controls.to_the_end(id);
-                }
-            }
+    /// `again`: also when it shows all that already, because a control may
+    /// show something else by now.
+    fn refresh(&self, again: bool) {
+        let view = (self.host.view)();
+        let copied = self.copied.borrow().as_ref() == Some(&view.answer);
+        let work = self.monitor().sides().map_or(i32::MAX, |(_, work)| {
+            let high = i64::from(work[3] - work[1]) * 96 / i64::from(self.sheet.dpi().max(1));
+            high as i32
+        });
+        let page = ask_box::page(&view, copied, &self.sheet.sizes(), work);
+        if !again && self.sheet.shows(&page, view.busy) {
+            return;
+        }
+        let controls = &self.sheet.controls;
+        let focused = controls.focused();
+        self.sheet.set(page, view.busy);
+        if *self.answer.borrow() != view.answer {
+            controls.to_the_end(ANSWER);
+            self.answer.replace(view.answer);
         }
         // What had the keyboard may be gone.
-        if self.in_front() && focused != FIELD {
-            let there = self.controls.get(focused).is_some();
-            self.controls.focus(if there { focused } else { FIELD });
+        if self.in_front() && controls.focused() != focused {
+            let there = controls.get(focused).is_some();
+            controls.focus(if there { focused } else { FIELD });
         }
+        self.place();
     }
 
     fn pressed(&self, id: i32, by_agent: bool) {
         let tell = &self.host.tell;
         match id {
             SEND => tell(Event::Ask {
-                text: self.controls.typed(FIELD),
+                text: self.sheet.controls.typed(FIELD),
                 by_agent,
             }),
             STOP => tell(Event::StopPressed),
             // The rest is for the user alone.
-            _ if by_agent => {}
-            MODE => {
-                if let Some(mode) = self.controls.chosen(MODE).and_then(|n| MODES.get(n)) {
-                    tell(Event::Menu(Command::Mode(*mode)));
+            _ if by_agent => self.refresh(true),
+            CLOSE => self.dismiss(),
+            _ if (MODE_FIRST..MODE_FIRST + MODES.len() as i32).contains(&id) => {
+                let mode = MODES[(id - MODE_FIRST) as usize];
+                if self.sheet.controls.checked(id) && (self.host.view)().mode != mode {
+                    tell(Event::Menu(Command::Mode(mode)));
                 }
+                // It may still be the old one.
+                self.refresh(true);
             }
-            SETTINGS => tell(Event::Menu(Command::Settings)),
+            SETTINGS | PICK => tell(Event::Menu(Command::Settings)),
             TALK => tell(Event::TalkClicked),
             COPY => {
-                self.controls.copy_all(ANSWER);
+                self.sheet.controls.copy_all(ANSWER);
                 self.copied.replace(Some((self.host.view)().answer));
-                self.refresh();
+                self.refresh(false);
             }
             RETRY => tell(Event::Retry),
             _ => {}
@@ -527,7 +324,7 @@ impl Open {
         // SAFETY: our own window; no pointers.
         unsafe {
             let (id, agent) = (WPARAM(id as usize), LPARAM(by_agent().into()));
-            let _ = PostMessageW(Some(self.window.hwnd), msg, id, agent);
+            let _ = PostMessageW(Some(self.sheet.hwnd()), msg, id, agent);
         }
     }
 
@@ -535,50 +332,28 @@ impl Open {
         match (id, code) {
             // Enter in the field.
             (FIELD, 0) => self.post(PRESSED, SEND),
-            (MODE, CBN_SELENDOK) => self.post(PRESSED, MODE),
-            // The frame around it changes.
-            (FIELD | ANSWER, EN_SETFOCUS | EN_KILLFOCUS) => {
-                // SAFETY: our own window.
-                unsafe {
-                    let _ = InvalidateRect(Some(self.window.hwnd), None, false);
-                }
-            }
+            // A choice, with a click or an arrow key.
+            (_, 0) if (MODE_FIRST..MODE_FIRST + MODES.len() as i32).contains(&id) => self.post(PRESSED, id),
             _ => {}
         }
     }
 
-    /// New fonts or colours: everything again, with what was typed.
+    /// Other sizes or colours. What was typed stays.
     fn restyle(&self, dpi: u32) {
-        let typed = self.controls.typed(FIELD);
-        let old = self.look.replace(Look::new(dpi));
-        self.controls.clear();
-        self.parts.take();
-        self.refresh();
-        self.controls.set(FIELD, &typed);
-        drop(old);
-    }
-
-    fn draw(&self, c: &Canvas) {
-        self.controls.frames(c);
-        if let Some(dot) = self.dot.get() {
-            let live = c.look.palette.live;
-            c.rounded(dot, DOT, live, live, 1);
+        if let Err(e) = self.sheet.restyle(dpi) {
+            eprintln!("ask box: {e}");
         }
+        self.refresh(true);
     }
 }
 
 extern "system" fn ask_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    let Some(open) = current().filter(|o| o.window.hwnd == hwnd) else {
+    let Some(open) = current().filter(|o| o.sheet.hwnd() == hwnd) else {
         // SAFETY: default handling.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     };
     match msg {
-        WM_PAINT => paint::paint(hwnd, &open.look.borrow(), |c| open.draw(c)),
-        // WM_PAINT covers all of it.
-        WM_ERASEBKGND => return LRESULT(1),
-        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => return open.controls.colors(&open.look.borrow(), wparam, lparam),
-        WM_DRAWITEM => open.controls.draw(&open.look.borrow(), lparam),
-        WM_COMMAND => match told(wparam, &open.controls) {
+        WM_COMMAND => match told(wparam, &open.sheet.controls) {
             Told::Pressed(id) => open.post(PRESSED, id),
             Told::Escape => open.dismiss(),
             Told::Other(id, code) => open.other(id, code),
@@ -599,24 +374,23 @@ extern "system" fn ask_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
         // They may be back already.
         AWAY if !open.in_front() => (open.host.tell)(Event::TurnedAway),
         AWAY => {}
-        WM_SETFOCUS => open.controls.focus(FIELD),
+        WM_SETFOCUS => open.sheet.controls.focus(FIELD),
         WM_EXITSIZEMOVE => open.moved.set(true),
         WM_DPICHANGED => {
-            // SAFETY: Windows passes the rectangle it suggests; our own window.
-            unsafe {
-                let r = *(lparam.0 as *const RECT);
-                let flags = SWP_NOZORDER | SWP_NOACTIVATE;
-                let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, flags);
-            }
+            // SAFETY: Windows passes the rectangle it suggests.
+            let r = unsafe { *(lparam.0 as *const RECT) };
             open.icons.replace(window_icons(hwnd));
             open.restyle((wparam.0 & 0xFFFF) as u32);
+            open.sheet.place((r.left, r.top));
         }
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
-            let dpi = open.look.borrow().dpi;
-            open.restyle(dpi);
+            open.restyle(open.sheet.dpi());
         }
-        // SAFETY: default handling for everything else.
-        _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        _ => {
+            let answer = open.sheet.message(msg, wparam, lparam);
+            // SAFETY: default handling for everything else.
+            return answer.unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) });
+        }
     }
     LRESULT(0)
 }

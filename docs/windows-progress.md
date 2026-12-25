@@ -1307,3 +1307,32 @@ look, the first window of the app that does. The rules of a yes are untouched (`
   and Space are still no yes; it takes no keyboard; it is in no frame.
 
 Not tried: a graphics card that really goes away while it asks, and Narrator.
+
+---
+
+Phase 2, branch `windows/ui-06-ask-box`: the ask box has the glass look.
+
+- It has no title bar any more. Its top moves it, and Close is a button in it.
+- The four modes are side by side instead of in a list. Drive is there with a lock and
+  cannot be chosen, as before.
+- While a task runs the box shows what was asked, and a light goes along its top edge.
+  Nothing in it moves while it is hidden, on battery saver, over a remote desktop, without
+  a graphics card, or when Windows shows no moving things.
+- What each button does, for the user and for the agent, is as it was. A choice of mode is
+  shown only after the app took it.
+- All windows share one connection to the graphics card.
+- **On the real desktop** (`tests/e2e_ask_box.rs`): typed words stay while a task starts
+  and ends; the agent changes no mode and closes nothing, and a request it sends is marked
+  as its own; the box stays where it was moved to, and opens in its corner again.
+- **Found by looking at a photo of the box, not by a test:** the hint in the field was
+  missing until something was typed. Windows never asked a field to paint that was made
+  while the box was hidden, and the box's own painting ticked it off as done. Both are
+  mended, and the desktop test looks at the field now.
+- **Found by the tests of the whole app:** Quit ended with an error code (2170, from the
+  graphics driver) instead of 0. The shared connection to the graphics card was let go
+  only while Windows took the program apart. The app lets go of it before it leaves now.
+- **Two tests mended, both stricter or the same:** the tests that click could be kept out
+  by another program's window, because Windows sometimes says yes to "above everything" and
+  does nothing. They now bring the window to the front as a person would, and still refuse
+  to click where another window lies. `test_acting_lock.py` failed in this venv, because
+  `python.exe` there only starts the real one and the test killed the wrong of the two.

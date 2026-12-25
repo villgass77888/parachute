@@ -4,6 +4,7 @@
 //!
 //! All measures here are at 96 DPI; Direct2D turns them into pixels.
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use windows::Win32::Foundation::{COLORREF, E_POINTER, HMODULE, HWND};
@@ -68,7 +69,37 @@ pub struct Devices {
     pub kind: Device,
 }
 
+thread_local! {
+    /// One for all windows: each takes a good part of the memory.
+    static SHARED: RefCell<Option<Devices>> = const { RefCell::new(None) };
+}
+
 impl Devices {
+    /// Those of all windows of this thread.
+    pub fn shared() -> windows::core::Result<Devices> {
+        if let Some(there) = SHARED.with_borrow(Clone::clone) {
+            return Ok(there);
+        }
+        let new = Devices::new()?;
+        SHARED.set(Some(new.clone()));
+        Ok(new)
+    }
+
+    /// The app is leaving. Left to the end of the thread, they would go while
+    /// Windows takes the program apart, and the exit would be an error.
+    pub fn leave() {
+        SHARED.take();
+    }
+
+    /// These do not work any more. Another window may have found out before.
+    pub fn after(&self) -> windows::core::Result<Devices> {
+        let same = |there: &Option<Devices>| there.as_ref().is_some_and(|d| d.dxgi == self.dxgi);
+        if SHARED.with_borrow(same) {
+            SHARED.take();
+        }
+        Devices::shared()
+    }
+
     /// With the graphics card, or with the processor where there is none.
     pub fn new() -> windows::core::Result<Devices> {
         Devices::of(Device::Hardware).or_else(|_| Devices::of(Device::Software))

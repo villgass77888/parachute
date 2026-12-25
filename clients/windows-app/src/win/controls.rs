@@ -611,6 +611,17 @@ impl Controls {
         repaint(self.parent);
     }
 
+    /// By itself Windows asks no field in a window like ours to paint: one
+    /// that was made while the window was hidden never did.
+    pub fn came_on_screen(&self) {
+        for c in self.all.borrow().iter() {
+            let kind = c.part.as_ref().map(|p| &p.kind);
+            if matches!(kind, Some(layout::Kind::Field(_) | layout::Kind::Area(_))) {
+                repaint(c.hwnd);
+            }
+        }
+    }
+
     fn make_part(&self, part: &Part, group: bool) -> Option<Control> {
         use layout::Kind as P;
         // Windows cuts a hole into the picture where a control is that does

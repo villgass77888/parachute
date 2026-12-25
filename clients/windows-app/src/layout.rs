@@ -95,6 +95,8 @@ pub enum Kind {
     Tile(Icon, Tone),
     /// How many steps are reached, of how many.
     Dashes(u8, u8),
+    /// The light along the top of the card while a task runs.
+    Working,
     /// The time that is left, of 1000, along the bottom of the card.
     Time(u16),
 
@@ -153,7 +155,14 @@ impl Kind {
     pub fn is_control(&self) -> bool {
         !matches!(
             self,
-            Kind::Panel(_) | Kind::Bar | Kind::Line | Kind::Mark | Kind::Tile(..) | Kind::Dashes(..)
+            Kind::Panel(_)
+                | Kind::Bar
+                | Kind::Line
+                | Kind::Mark
+                | Kind::Tile(..)
+                | Kind::Dashes(..)
+                | Kind::Working
+                | Kind::Time(_)
         )
     }
 

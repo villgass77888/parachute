@@ -256,6 +256,7 @@ fn one_of_each() -> Vec<Part> {
         (Kind::Tile(Icon::Key, Tone::Off), "", [32, 32]),
         (Kind::Dashes(1, 4), "", [160, 4]),
         (Kind::Time(400), "", [160, 4]),
+        (Kind::Working, "", [160, 3]),
         (
             Kind::Text(Font::Body, Ink::Text),
             "Some words that wrap in it",
@@ -304,6 +305,7 @@ fn part(d: &Devices, letters: &Letters, skin: &Skin, part: &Part, state: State) 
             letters,
             skin,
             card,
+            clock: Some(0.8),
         };
         painter.paint(&page.parts, &[state])
     })

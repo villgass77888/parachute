@@ -13,7 +13,7 @@ use freefall_windows_app::consent;
 use freefall_windows_app::hotkey::{DEFAULT_OPEN, Hotkey};
 use freefall_windows_app::secrets::{Secret, SecretStore};
 use freefall_windows_app::settings;
-use freefall_windows_app::win::ask_box::{ANSWER, FIELD, SEND, STATE, WHO};
+use freefall_windows_app::win::ask_box::{ANSWER, CLOSE, FIELD, SEND, STATE, WHO};
 use freefall_windows_app::win::cred_manager::{self, CredManager};
 use freefall_windows_app::win::settings_window::{
     CONFIRM, DRAW, DRIVE, DRIVE_NO, DRIVE_YES, MODEL, ONE_APP, OPEN_KEY, PAGE, PROVIDER, SAVE, SHORTCUTS, STOP_KEY,
@@ -33,14 +33,14 @@ use windows::Win32::UI::Shell::{
     NIM_DELETE, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BM_CLICK, CB_SETCURSEL, CBN_SELENDOK, CreateWindowExW, DispatchMessageW, FindWindowExW,
-    FindWindowW, GetDlgItem, GetForegroundWindow, GetTitleBarInfo, GetWindowDisplayAffinity, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, MSG, PBT_APMSUSPEND, PM_REMOVE,
-    PeekMessageW, PostMessageW, RegisterWindowMessageW, SMTO_BLOCK, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SendMessageTimeoutW, SendMessageW, SetWindowPos, TITLEBARINFO, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CHAR, WM_CLOSE,
-    WM_COMMAND, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_GETTEXT, WM_KEYDOWN, WM_KEYUP, WM_POWERBROADCAST,
-    WM_QUERYENDSESSION, WM_SETTEXT, WM_WTSSESSION_CHANGE, WS_BORDER, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
-    WTS_SESSION_LOCK,
+    AllowSetForegroundWindow, BM_CLICK, CB_SETCURSEL, CBN_SELENDOK, CreateWindowExW, DestroyWindow, DispatchMessageW,
+    FindWindowExW, FindWindowW, GWL_EXSTYLE, GetDlgItem, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongW,
+    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, MSG, PBT_APMSUSPEND,
+    PM_REMOVE, PeekMessageW, PostMessageW, RegisterWindowMessageW, SMTO_BLOCK, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SendMessageTimeoutW, SendMessageW, SetForegroundWindow, SetWindowPos, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CHAR,
+    WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_GETTEXT, WM_KEYDOWN, WM_KEYUP,
+    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETTEXT, WM_WTSSESSION_CHANGE, WS_BORDER, WS_EX_TOPMOST, WS_POPUP,
+    WS_VISIBLE, WTS_SESSION_LOCK,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
@@ -219,9 +219,27 @@ fn enter(on: HWND, extra: usize) {
 
 /// Other apps' windows must not be where a test clicks.
 fn topmost(hwnd: HWND) {
-    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
     // SAFETY: a window of the program under test.
-    unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }.unwrap();
+    let raised = || unsafe {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags).unwrap();
+        GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0
+    };
+    // SAFETY: no arguments.
+    let front = || unsafe { GetForegroundWindow() } == hwnd;
+    if front() || raised() {
+        return;
+    }
+    // While the user is in another program Windows may say yes and do
+    // nothing. After a click on our own window we may switch to this one.
+    let ours = click_target();
+    in_front(ours);
+    // SAFETY: as above, and our own window.
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+        DestroyWindow(ours).unwrap();
+    }
+    until("the window in front", || front().then_some(()));
 }
 
 /// A window of this test, to click on. It goes with this thread.
@@ -261,14 +279,18 @@ fn pump() {
 /// real click on the tray gives that to the app; here a click on our own
 /// window gives it to us, and we pass it on.
 fn allow_front(target: HWND, app: &App) {
+    in_front(target);
+    // SAFETY: a process id.
+    unsafe { AllowSetForegroundWindow(app.0.id()) }.unwrap();
+}
+
+fn in_front(target: HWND) {
     click(target, POINT { x: 140, y: 120 }, 0, &mut || ());
     until("our window in front", || {
         pump();
         // SAFETY: no arguments.
         (unsafe { GetForegroundWindow() } == target).then_some(())
     });
-    // SAFETY: a process id.
-    unsafe { AllowSetForegroundWindow(app.0.id()) }.unwrap();
 }
 
 #[test]
@@ -823,37 +845,23 @@ fn the_agents_own_click_does_nothing_here() {
     let app = App::start(&[]);
     let main = app.window(WINDOW_CLASS);
     until("the window", || visible(main).then_some(()));
-    let mut bar = TITLEBARINFO {
-        cbSize: size_of::<TITLEBARINFO>() as u32,
-        ..Default::default()
-    };
+    // Above everything, so the clicks land on it.
+    topmost(main);
     let mut r = RECT::default();
-    // SAFETY: valid out structures. Above everything, so the clicks land on it.
-    unsafe {
-        SetWindowPos(
-            main,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        )
-        .unwrap();
-        GetTitleBarInfo(main, &mut bar).unwrap();
-        GetWindowRect(main, &mut r).unwrap();
-    }
-    // In the middle of the close button.
-    let half = (bar.rcTitleBar.bottom - bar.rcTitleBar.top) / 2;
-    let close = POINT {
-        x: bar.rcTitleBar.right - half,
-        y: bar.rcTitleBar.top + half,
+    // SAFETY: a control of the program under test and a valid out pointer.
+    let button = unsafe {
+        let button = GetDlgItem(Some(main), CLOSE).unwrap();
+        GetWindowRect(button, &mut r).unwrap();
+        button
     };
-    assert!(close.x < r.right && close.y > r.top);
-    click(main, close, EXTRA_INFO, &mut || ());
+    let close = POINT {
+        x: (r.left + r.right) / 2,
+        y: (r.top + r.bottom) / 2,
+    };
+    click(button, close, EXTRA_INFO, &mut || ());
     std::thread::sleep(Duration::from_millis(500));
     assert!(visible(main), "a tagged click never reaches the window");
-    click(main, close, 0, &mut || ());
+    click(button, close, 0, &mut || ());
     until("the user's click to close it", || (!visible(main)).then_some(()));
 }
 

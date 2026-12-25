@@ -63,10 +63,12 @@ there; "Delete all saved keys" removes them.
 
 ## The ask box
 
-It opens above the tray and is in no capture.
+It opens above the tray and is in no capture. Hold it by its top to move it;
+the word there says whether Parachute is ready, listening, working or waiting.
 
 - Pick a mode under the field. The lines below say what that mode does, who
-  receives data, and what runs. While a task runs, Stop takes the place of Send.
+  receives data, and what runs. While a task runs, the box shows what you asked
+  and Stop takes the place of Send. Drive cannot be picked yet.
 - Sending gives the keyboard back to the window you came from. When the task
   ends, the box comes back with the answer and takes no keyboard.
 - In a mode that works in windows, the box hides until the task ends: a click
@@ -225,6 +227,9 @@ shows a magenta block for about two seconds and checks that it is in no frame,
 that clicks pass through it and that it never takes the focus. The ask box, the
 question and the settings window, with a made-up key being typed, are checked
 the same way.
+
+`-Test e2e_ask_box` uses the ask box as the user and as the agent, and moves it
+once.
 
 `-Test brain` starts the real brain (`FREEFALL_PYTHON`) and checks that no
 console window shows. Quit a running Parachute first.
