@@ -617,13 +617,14 @@ fn open_settings(told: &Rc<Told>, keys: &Rc<secrets::Fake>) -> HWND {
         forget: Box::new(|| Ok(())),
         memory: Box::new(|| Memories {
             there: true,
-            count: 1,
+            entries: Vec::new(),
             ..Memories::default()
         }),
         erase: Box::new(move || {
             e.erased.set(e.erased.get() + 1);
             Ok(())
         }),
+        act: Box::new(|_| Ok(())),
         open_file: Box::new(|| Ok(())),
     })
     .unwrap();

@@ -6,11 +6,12 @@
 //! its rows: no line of it is ever half hidden, and a yes is only on the last.
 
 use freefall_client_core::disclosure::{Goes, Speech};
+use freefall_client_core::memory::{Entry, Source};
 
 use crate::consent;
 use crate::glass::{self, Icon};
 use crate::layout::{self, Flow, Font, Ink, Kind, Measure, PLAIN, Page, Part, Tone};
-use crate::memory::Memories;
+use crate::memory::{self, Memories};
 use crate::models::{CHECKS, Form, PROVIDERS, Provider, keys};
 use crate::remember;
 use crate::session::DRIVE_READY;
@@ -44,6 +45,16 @@ pub const OPEN_FILE: i32 = 267;
 pub const ERASE: i32 = 268;
 pub const ERASE_SURE: i32 = 269;
 pub const ERASE_NOT: i32 = 270;
+pub const ENTRIES: i32 = 271;
+pub const ADD: i32 = 272;
+/// The field for what is remembered, and its buttons.
+pub const WORDS: i32 = 273;
+pub const WORDS_SAVE: i32 = 274;
+pub const WORDS_LEAVE: i32 = 275;
+pub const FORGET_ONE: i32 = 276;
+pub const KEEP_ONE: i32 = 277;
+/// All, then each group.
+pub const GROUP: i32 = 280;
 /// Plus the row.
 pub const KEY_SET: i32 = 300;
 pub const KEY_DELETE: i32 = 320;
@@ -81,6 +92,13 @@ pub const VOICE_NO: i32 = 433;
 pub const ENGINE: i32 = 434;
 pub const LOOK: i32 = 440;
 pub const LIGHT: i32 = 443;
+/// The buttons of the entries, by where the entry is among
+/// [`Memories::entries`].
+pub const PIN: i32 = 1000;
+pub const EDIT: i32 = 2000;
+pub const DELETE: i32 = 3000;
+pub const USE: i32 = 4000;
+pub const USE_LAST: i32 = 4999;
 pub const SCREEN_ROW: i32 = 450;
 pub const APP_ROW: i32 = 500;
 /// So many apps are listed at most.
@@ -178,6 +196,26 @@ impl Tab {
     }
 }
 
+/// What the memory is shown in, in the order of [`memory::group`].
+pub const GROUPS: [(&str, Icon); 5] = [
+    ("About you", Icon::Person),
+    ("Apps", Icon::Window),
+    ("Shortcuts and tricks", Icon::Lightning),
+    ("Tasks", Icon::List),
+    ("Preferences", Icon::Tick),
+];
+
+/// The row of the list that is not like the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Row {
+    /// The field for a new one is open.
+    New,
+    /// This entry is being written anew.
+    Edit(u64),
+    /// It asks whether this entry is to be deleted.
+    Delete(u64),
+}
+
 /// What is there in place of a page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Over {
@@ -194,6 +232,8 @@ pub enum Over {
     Learning,
     /// What of the memory went with the last request.
     Sent,
+    /// All that is remembered.
+    Entries,
 }
 
 /// All that the window shows, but not where.
@@ -217,6 +257,9 @@ pub struct View<'a> {
     /// Where it would go that is asked about.
     pub asked: Option<Speech>,
     pub memory: &'a Memories,
+    pub row: Option<Row>,
+    /// Which of [`GROUPS`] is shown. None: all.
+    pub group: Option<usize>,
     /// What the last press led to; false: it went wrong.
     pub note: Option<(bool, &'a str)>,
     /// Which part of the page is shown, unless `find` is in another one.
@@ -282,6 +325,7 @@ impl View<'_> {
             Some(Over::Memory(to)) => remember::question(to).0,
             Some(Over::Learning) => remember::LEARNING.0,
             Some(Over::Sent) => "Sent last time",
+            Some(Over::Entries) => "What it remembers",
         }
     }
 
@@ -296,6 +340,7 @@ impl View<'_> {
                  other programs."
             }
             Some(Over::Sent) => "The part of your memory that went along most recently, word for word.",
+            Some(Over::Entries) => "Change or delete anything here. It counts from your next request.",
             Some(Over::Drive | Over::Microphone(_) | Over::Memory(_) | Over::Learning) => "",
         }
     }
@@ -435,6 +480,16 @@ fn foot(view: &View) -> Foot {
             text: "It is off until you say yes, and you can switch it off here at any time.".into(),
             buttons: vec![(yes, Kind::Main(None), label), (no, Kind::Quiet(None), "Not now")],
             yes: true,
+            ..Foot::default()
+        };
+    }
+    if view.over == Some(&Over::Entries) {
+        return Foot {
+            text: "What you pin stays. Most of the rest is forgotten after months without use.".into(),
+            buttons: match view.row {
+                Some(Row::New) => Vec::new(),
+                _ => vec![(ADD, Kind::QuietSmall(None), "Add something")],
+            },
             ..Foot::default()
         };
     }
@@ -707,6 +762,22 @@ impl Body<'_> {
         self.f.segments(&choices);
     }
 
+    /// A row to type in: what for, a field, and its buttons.
+    fn typed(&mut self, [id, save, leave]: [i32; 3], text: &str, field: layout::Field, name: &str) {
+        let (left, right, y) = (self.f.left + 16, self.f.right - 16, self.f.y);
+        let caption = Kind::Text(Font::Caption, Ink::Muted);
+        self.f.put(PLAIN, caption, text, [left, y + 8, right - left, 16]);
+        let line = (y + 30, 40);
+        let end = self.f.button(leave, Kind::Quiet(None), "Cancel", right, line);
+        let end = self.f.button(save, Kind::Main(None), "Save", end - 8, line);
+        let at = [left, line.0, end - 8 - left, 40];
+        self.f.put(id, Kind::Field(field), name, at);
+        // The field first, then its buttons.
+        let first = self.f.parts.len() - 3;
+        self.f.parts[first..].reverse();
+        self.f.y += 80;
+    }
+
     /// A name at the left, and a field.
     fn field(&mut self, id: i32, name: &str, hint: &str) {
         const NAME: i32 = 128;
@@ -756,6 +827,7 @@ fn fill(b: &mut Body, view: &View) {
             texts(b, &said.iter().map(String::as_str).collect::<Vec<_>>());
         }
         Some(Over::Learning) => texts(b, &remember::LEARNING.1),
+        Some(Over::Entries) => entries(b, view),
         Some(Over::Sent) => {
             let sent = view.memory.sent.as_ref().map_or("", |memo| &memo.text);
             for line in sent.lines() {
@@ -892,23 +964,18 @@ fn key_rows(b: &mut Body, view: &View) {
         let (left, right, y) = (b.f.left + 16, b.f.right - 16, b.f.y);
         if view.entering == Some(n) {
             let text = format!("Type the {label} key, then save. Nobody sees it again.");
-            let caption = Kind::Text(Font::Caption, Ink::Muted);
-            b.f.put(PLAIN, caption, &text, [left, y + 8, right - left, 16]);
-            let line = (y + 30, 40);
-            let end = b.f.button(ENTRY_LEAVE, Kind::Quiet(None), "Cancel", right, line);
-            let end = b.f.button(ENTRY_SAVE, Kind::Main(None), "Save", end - 8, line);
             let field = layout::Field {
                 large: false,
                 secret: true,
                 hint: "Paste it here".into(),
                 room: 0,
             };
-            let at = [left, line.0, end - 8 - left, 40];
-            b.f.put(ENTRY, Kind::Field(field), &format!("The {label} key"), at);
-            // The field first, then its buttons.
-            let first = b.f.parts.len() - 3;
-            b.f.parts[first..].reverse();
-            b.f.y += 80;
+            b.typed(
+                [ENTRY, ENTRY_SAVE, ENTRY_LEAVE],
+                &text,
+                field,
+                &format!("The {label} key"),
+            );
             continue;
         }
         let (tone, ink, state) = match view.saved.get(n).copied().flatten() {
@@ -1197,21 +1264,27 @@ fn remembering(b: &mut Body, view: &View) {
     }
     b.group();
     let panel = b.panel();
-    let count = match memory.count {
+    let count = match memory.entries.len() {
         0 => "Nothing learned yet".to_string(),
         1 => "It remembers 1 thing".into(),
         n => format!("It remembers {n} things"),
     };
-    let means = match (&memory.problem, memory.outside) {
+    let means = match (&memory.problem, memory.outside()) {
         (Some(problem), _) => problem.clone(),
         (None, 0) => "With learning on, say \"remember that ...\", or just use Parachute.".into(),
         (None, 1) => "Another program changed one of them. That one is not used.".into(),
         (None, n) => format!("Another program changed {n} of them. Those are not used."),
     };
-    b.words(&count, &means, 0);
-    b.between();
     let (label, kind) = ("Show", Kind::QuietSmall(Some(Icon::Opens)));
     let wide = b.f.button_width(&kind, label);
+    let middle = b.words(&count, &means, wide);
+    let right = b.f.right - 16;
+    let show = b.f.button(ENTRIES, kind.clone(), label, right, (middle - 16, 32));
+    debug_assert!(show < right);
+    let shown = b.f.parts.last_mut().expect("just put");
+    shown.name = "Show what it remembers".into();
+    shown.off = memory.problem.is_some();
+    b.between();
     let means = match memory.sent {
         Some(_) => "The exact text that went with a request.",
         None => "Nothing since Parachute started.",
@@ -1224,11 +1297,191 @@ fn remembering(b: &mut Body, view: &View) {
     b.end(panel);
 }
 
+/// How long ago, in days.
+fn ago(then: u64, now: u64) -> String {
+    match now.saturating_sub(then) / (24 * 60 * 60) {
+        0 => "today".into(),
+        1 => "yesterday".into(),
+        n => format!("{n} days ago"),
+    }
+}
+
+/// Below an entry: where it is from, or why it is not used.
+fn about(e: &Entry, now: u64) -> (Ink, String) {
+    if e.outside {
+        let text = "Another program changed this, so it is not used.";
+        return (Ink::Stopped, text.into());
+    }
+    if let Some(why) = &e.paused {
+        return (Ink::Stopped, format!("Not used now. {why}"));
+    }
+    let app = e.app.as_ref().map(|app| format!("{app} \u{b7} "));
+    let how = match e.source {
+        Source::User => "from you",
+        Source::App => "learned",
+    };
+    let used = match e.uses {
+        0 => "not used yet".into(),
+        1 => "used once".into(),
+        n => format!("used {n} times"),
+    };
+    let pinned = if e.pinned { "pinned \u{b7} " } else { "" };
+    let app = app.unwrap_or_default();
+    let text = format!("{pinned}{app}{how} {} \u{b7} {used}", ago(e.created, now));
+    let mut letters = text.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    (Ink::Muted, first.chain(letters).collect())
+}
+
+fn words_field(hint: &str) -> layout::Field {
+    layout::Field {
+        large: false,
+        secret: false,
+        hint: hint.into(),
+        room: 0,
+    }
+}
+
+const WORDS_IDS: [i32; 3] = [WORDS, WORDS_SAVE, WORDS_LEAVE];
+
+fn entries(b: &mut Body, view: &View) {
+    let all = &view.memory.entries;
+    let of = |n: usize| all.iter().filter(move |e| memory::group(e.class) == n);
+    let chosen = view.group.filter(|n| of(*n).next().is_some());
+    if view.row == Some(Row::New) {
+        let panel = b.panel();
+        let text = "Write it as you would say it. Passwords and keys are not kept.";
+        b.typed(
+            WORDS_IDS,
+            text,
+            words_field("Like: I use Edge, not Chrome"),
+            "Something to remember",
+        );
+        b.end(panel);
+        b.group();
+    }
+    if all.is_empty() {
+        let text = "Nothing learned yet. With learning on, it notes what you ask, how you like things done, and what \
+                    you tell it to remember.";
+        b.f.text(PLAIN, Font::Body, Ink::Muted, text);
+        return;
+    }
+    let mut chips = vec![(GROUP, format!("All {}", all.len()), chosen.is_none())];
+    for (n, (name, _)) in GROUPS.iter().enumerate() {
+        if of(n).next().is_some() {
+            chips.push((GROUP + 1 + n as i32, name.to_string(), chosen == Some(n)));
+        }
+    }
+    let mut x = b.f.left;
+    for (id, name, on) in chips {
+        let wide = b.f.button_width(&Kind::Filter, &name);
+        if x > b.f.left && x + wide > b.f.right {
+            (x, b.f.y) = (b.f.left, b.f.y + 34);
+        }
+        b.f.put(id, Kind::Filter, &name, [x, b.f.y, wide, 28]).on = on;
+        x += wide + 6;
+    }
+    b.f.y += 28;
+    for (n, (name, icon)) in GROUPS.iter().enumerate() {
+        if chosen.is_some_and(|c| c != n) || of(n).next().is_none() {
+            continue;
+        }
+        b.f.gap(20);
+        b.cut();
+        b.label(name);
+        let panel = b.panel();
+        b.f.y += EDGE;
+        let rows = all.iter().enumerate().filter(|(_, e)| memory::group(e.class) == n);
+        for (i, (at, e)) in rows.enumerate() {
+            if i > 0 {
+                b.between();
+            }
+            entry(b, (at as i32, e, *icon), view);
+        }
+        b.f.y += EDGE;
+        b.end(panel);
+    }
+}
+
+/// `at`: where it is among all of them.
+fn entry(b: &mut Body, (at, e, icon): (i32, &Entry, Icon), view: &View) {
+    if view.row == Some(Row::Edit(e.id)) {
+        b.typed(
+            WORDS_IDS,
+            "Write it as you want it.",
+            words_field(""),
+            "What to remember",
+        );
+        return;
+    }
+    let (left, right, y) = (b.f.left + 16, b.f.right - 16, b.f.y);
+    let sure = view.row == Some(Row::Delete(e.id));
+    let again = (USE + at, Kind::QuietSmall(None), "Use it");
+    // From the right. What keeps it is where the pointer already is.
+    let ask = [
+        (KEEP_ONE, Kind::QuietSmall(None), "Keep"),
+        (FORGET_ONE, Kind::QuietSmall(None), "Delete"),
+    ];
+    let wide = |f: &Flow, (_, kind, label): &(i32, Kind, &str)| f.button_width(kind, label);
+    let room = match (sure, e.counts()) {
+        (true, _) => ask.iter().map(|b2| wide(&b.f, b2) + 4).sum(),
+        (false, true) => 3 * 36,
+        (false, false) => 2 * 36 + wide(&b.f, &again) + 4,
+    };
+    let words = right - room - 8 - (left + 44);
+    let (ink, below) = match sure {
+        true => (Ink::Stopped, "Delete this? It cannot be undone.".into()),
+        false => about(e, view.memory.now),
+    };
+    let text = b.f.height(Font::Body, &e.text, words);
+    let sub = b.f.height(Font::Caption, &below, words);
+    let high = (text + 2 + sub + 2 * ROW_PAD).max(ROW_LEAST);
+    let tone = if e.counts() { Tone::Good } else { Tone::Off };
+    b.f.put(PLAIN, Kind::Tile(icon, tone), "", [left, y + (high - 32) / 2, 32, 32]);
+    let top = y + (high - text - 2 - sub) / 2;
+    b.f.put(
+        PLAIN,
+        Kind::Text(Font::Body, Ink::Text),
+        &e.text,
+        [left + 44, top, words, text],
+    );
+    let under = [left + 44, top + text + 2, words, sub];
+    b.f.put(PLAIN, Kind::Text(Font::Caption, ink), &below, under);
+    let line = (y + (high - 32) / 2, 32);
+    let first = b.f.parts.len();
+    if sure {
+        let mut end = right;
+        for (id, kind, label) in ask {
+            end = b.f.button(id, kind, label, end, line) - 4;
+        }
+    } else {
+        let icon_button = |b: &mut Body, id: i32, icon: Icon, name: &str, n: i32| {
+            let place = [right - 32 - n * 36, line.0, 32, 32];
+            b.f.put(id, Kind::IconButton(icon), &format!("{name}: {}", e.text), place);
+        };
+        icon_button(b, DELETE + at, Icon::Delete, "Delete", 0);
+        icon_button(b, EDIT + at, Icon::Edit, "Change", 1);
+        match (e.counts(), e.pinned) {
+            (false, _) => {
+                let (id, kind, label) = again;
+                b.f.button(id, kind, label, right - 72, line);
+                b.f.parts.last_mut().expect("just put").name = format!("Use it: {}", e.text);
+            }
+            (true, true) => icon_button(b, PIN + at, Icon::Pinned, "Do not pin any longer", 2),
+            (true, false) => icon_button(b, PIN + at, Icon::Pin, "Pin", 2),
+        }
+    }
+    // In the order they are read.
+    b.f.parts[first..].reverse();
+    b.f.y += high;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::layout::fake::{Letters, check};
     use crate::session::Memo;
+    use freefall_client_core::memory::{Class, Memory, New};
 
     /// 1080p, 1366 x 768, 1080p at 200 %, 1024 x 768 at 150 % and at 200 %.
     const SCREENS: [(i32, i32); 5] = [(1920, 1040), (1366, 720), (960, 492), (682, 464), (640, 346)];
@@ -1266,8 +1519,8 @@ mod tests {
                 apps: (1..=14).map(|n| format!("Program {n}.exe")).collect(),
                 memory: Memories {
                     there: true,
-                    count: 12,
-                    outside: 2,
+                    entries: remembered(),
+                    now: NOW + 3 * 24 * 60 * 60,
                     sent: Some(Memo {
                         text: "Stated preferences:\nI use Edge".into(),
                         to: Goes::Here,
@@ -1292,6 +1545,8 @@ mod tests {
                 speech: None,
                 asked: Some(Speech::To("OpenAI".into())),
                 memory: &self.memory,
+                row: None,
+                group: None,
                 note: None,
                 part: 0,
                 find: None,
@@ -1303,7 +1558,34 @@ mod tests {
         page.parts.iter().map(|p| p.id).filter(|id| *id != PLAIN).collect()
     }
 
-    fn overs() -> [Over; 8] {
+    const NOW: u64 = 1_798_200_000;
+
+    /// Three of each class: a short one, a long one that is pinned, and one
+    /// that is not used.
+    fn remembered() -> Vec<Entry> {
+        let mut m = Memory::default();
+        for class in Class::ALL {
+            let app = matches!(class, Class::App | Class::Shortcut | Class::Lesson).then(|| "Excel".to_string());
+            let long = "Every Monday the numbers of the week go into the large table, one line for each shop, and the \
+                        sum at the end is checked against the letter from the bank";
+            for (n, text) in ["F2 changes a date", long, "Slides"].into_iter().enumerate() {
+                let new = New {
+                    class,
+                    app: app.clone(),
+                    text: format!("{class:?} {n}: {text}"),
+                    source: if n == 0 { Source::User } else { Source::App },
+                };
+                let id = m.add(new, NOW).unwrap();
+                m.pin(id, n == 1).unwrap();
+                m.pause(id, n == 2).unwrap();
+            }
+        }
+        let mut all = m.entries().to_vec();
+        all.sort_by_key(|e| memory::group(e.class));
+        all
+    }
+
+    fn overs() -> [Over; 9] {
         let microphone = Over::Microphone(ENGINES[0].stt.into());
         let memory = Over::Memory(Goes::To("Anthropic".into()));
         let (sent, learning) = (Over::Sent, Over::Learning);
@@ -1312,6 +1594,7 @@ mod tests {
             Over::Screens,
             Over::Apps,
             sent,
+            Over::Entries,
             Over::Drive,
             microphone,
             memory,
@@ -1340,8 +1623,17 @@ mod tests {
                     ..case.view(tab)
                 });
             }
+            let id = case.memory.entries.last().map_or(0, |e| e.id);
+            for row in [Row::New, Row::Edit(id), Row::Delete(id)] {
+                views.push(View {
+                    over: Some(&Over::Entries),
+                    row: Some(row),
+                    group: Some(3),
+                    ..case.view(Tab::Memory)
+                });
+            }
             for mut view in views {
-                let name = format!("{:?} {:?} on {work:?}", view.tab, view.over);
+                let name = format!("{:?} {:?} {:?} on {work:?}", view.tab, view.over, view.row);
                 let parts = page(&view, &Letters, work).parts;
                 let mut pages = Vec::new();
                 for part in 0..parts {
@@ -1389,6 +1681,7 @@ mod tests {
                     ERASE,
                     ERASE_NOT,
                     ERASE_SURE,
+                    ADD,
                 ]
                 .contains(id);
                 let times = seen.iter().filter(|(other, _)| other == id).count();
@@ -1603,6 +1896,70 @@ mod tests {
         assert!(stays(&case));
         case.settings.memory.agreed = Some(Goes::To("OpenAI".into()));
         assert!(!stays(&case));
+    }
+
+    #[test]
+    fn the_list_has_each_entry_once_with_its_own_buttons() {
+        let case = Case::new("openai");
+        let of = |group, row| {
+            let mut all = Vec::new();
+            let mut view = View {
+                over: Some(&Over::Entries),
+                group,
+                row,
+                ..case.view(Tab::Memory)
+            };
+            for part in 0..page(&view, &Letters, SCREENS[0]).parts {
+                view.part = part;
+                all.extend(page(&view, &Letters, SCREENS[0]).page.parts);
+            }
+            all
+        };
+        let parts = of(None, None);
+        for (n, e) in case.memory.entries.iter().enumerate() {
+            let n = n as i32;
+            let times = |id: i32| parts.iter().filter(|p| p.id == id).count();
+            assert_eq!(parts.iter().filter(|p| p.text == e.text).count(), 1, "{}", e.text);
+            assert_eq!((times(EDIT + n), times(DELETE + n)), (1, 1), "{}", e.text);
+            // What is not used can be used again; the rest can be pinned.
+            assert_eq!(
+                (times(PIN + n), times(USE + n)),
+                (e.counts().into(), (!e.counts()).into())
+            );
+            let button = |id: i32| parts.iter().find(|p| p.id == id).unwrap();
+            assert!(button(DELETE + n).text.ends_with(&e.text), "it says what it deletes");
+        }
+        // One group: only what is in it.
+        let some = of(Some(1), None);
+        for e in &case.memory.entries {
+            let shown = some.iter().any(|p| p.text == e.text);
+            assert_eq!(shown, e.class == Class::App, "{}", e.text);
+        }
+        // A question in the row: what keeps the entry is where Delete was.
+        let e = &case.memory.entries[0];
+        let asked = of(None, Some(Row::Delete(e.id)));
+        let at = |parts: &[Part], id: i32| parts.iter().find(|p| p.id == id).unwrap().at;
+        let ([x, _, w, _], [kx, _, kw, _]) = (at(&parts, DELETE), at(&asked, KEEP_ONE));
+        assert!(kx <= x && x + w <= kx + kw, "a double click keeps it");
+        assert!(!asked.iter().any(|p| p.id == DELETE));
+    }
+
+    #[test]
+    fn an_entry_says_where_it_is_from_or_why_it_is_not_used() {
+        let mut e = remembered().remove(0);
+        assert_eq!(about(&e, NOW).1, "From you today \u{b7} not used yet");
+        (e.source, e.uses, e.app) = (Source::App, 5, Some("excel".into()));
+        let later = NOW + 3 * 24 * 60 * 60;
+        assert_eq!(
+            about(&e, later).1,
+            "Excel \u{b7} learned 3 days ago \u{b7} used 5 times"
+        );
+        e.pinned = true;
+        assert!(about(&e, later).1.starts_with("Pinned \u{b7} excel \u{b7} learned"));
+        e.paused = Some("Paused by you.".into());
+        assert_eq!(about(&e, later), (Ink::Stopped, "Not used now. Paused by you.".into()));
+        e.outside = true;
+        assert!(about(&e, later).1.starts_with("Another program"));
     }
 
     #[test]

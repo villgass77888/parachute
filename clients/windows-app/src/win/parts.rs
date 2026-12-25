@@ -293,7 +293,15 @@ impl Painter<'_> {
                     self.fill(shape, if state.down { g.panel } else { g.quiet })?;
                 }
                 let lit = state.over || self.skin.gray.is_some();
-                let ink = solid(if lit { g.text } else { g.muted });
+                let pinned = *icon == Icon::Pinned;
+                let ink = solid(match pinned {
+                    true => g.tile_ink,
+                    false if lit => g.text,
+                    false => g.muted,
+                });
+                if pinned {
+                    self.fill(shape, g.tile)?;
+                }
                 // This one fills more of its square than the others.
                 let size = if *icon == Icon::Close { 11.0 } else { 14.0 };
                 self.icon(*icon, size, at, if part.off { self.dim(ink) } else { ink })?;

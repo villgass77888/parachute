@@ -234,13 +234,14 @@ pub enum Icon {
     Edit,
     Pin,
     Pinned,
+    Person,
     Tick,
     Less,
     More,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 29] = [
+    pub const ALL: [Icon; 30] = [
         Icon::Look,
         Icon::Window,
         Icon::Hand,
@@ -267,6 +268,7 @@ impl Icon {
         Icon::Edit,
         Icon::Pin,
         Icon::Pinned,
+        Icon::Person,
         Icon::Tick,
         Icon::Less,
         Icon::More,
@@ -301,6 +303,7 @@ impl Icon {
             Icon::Edit => 0xE70F,
             Icon::Pin => 0xE718,
             Icon::Pinned => 0xE840,
+            Icon::Person => 0xE77B,
             Icon::Tick => 0xE73E,
             Icon::Less => 0xE738,
             Icon::More => 0xE710,

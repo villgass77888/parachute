@@ -114,6 +114,9 @@ before it goes on: "Use memory" sends a small part with your requests, and
   company nothing is sent until you agree again.
 - "Sent last time" shows the exact text. "Open the file" shows all of it in
   Notepad.
+- "Show" next to what it remembers lists every entry by group. You can change,
+  pin and delete each one, and add your own. An entry that is not used says
+  why, and "Use it" brings it back.
 - "Forget everything" deletes the file. It asks first, and a double click does
   not count as the answer.
 - The file is `%LOCALAPPDATA%\Parachute\memory\memory.json`. It is not

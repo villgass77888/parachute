@@ -6,6 +6,7 @@
 //! and from how those ended. Nothing that was on the screen and nothing that a
 //! model wrote comes here.
 
+use std::cmp::Reverse;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ use std::time::{Duration, SystemTime};
 
 use freefall_client_core::memory::entry::Outcome;
 use freefall_client_core::memory::stated::stated;
-use freefall_client_core::memory::{Class, Loaded, Memory, New, Source, from_json};
+use freefall_client_core::memory::{Class, Entry, Loaded, Memory, New, Source, from_json};
 use freefall_client_core::privacy::is_password_manager;
 
 use crate::remember::Remember;
@@ -43,13 +44,51 @@ struct Running {
 pub struct Memories {
     /// There is a file.
     pub there: bool,
-    pub count: usize,
-    /// So many of them were changed by another program, and are not used.
-    pub outside: usize,
+    /// In the order they are listed: by [`group`], what is pinned first, then
+    /// what was used last.
+    pub entries: Vec<Entry>,
+    /// When it was looked at, in seconds since 1970.
+    pub now: u64,
     /// What went with a request last, since Parachute started.
     pub sent: Option<Memo>,
     /// Why the file is not used.
     pub problem: Option<String>,
+}
+
+impl Memories {
+    /// So many were changed by another program, and are not used.
+    pub fn outside(&self) -> usize {
+        self.entries.iter().filter(|e| e.outside).count()
+    }
+}
+
+/// Which of the groups on the page an entry is in.
+pub fn group(class: Class) -> usize {
+    match class {
+        Class::About => 0,
+        Class::App => 1,
+        Class::Shortcut | Class::Lesson => 2,
+        Class::Task => 3,
+        Class::Preference => 4,
+    }
+}
+
+/// What the user does with the list, with their own hand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Act {
+    /// Remember this, written as they would say it.
+    Add(String),
+    /// Do something with entry `id`, which said `seen` on the page.
+    On { id: u64, seen: String, what: Do },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Do {
+    Edit(String),
+    Pin(bool),
+    /// It was paused, or changed by another program: use it again.
+    Use,
+    Delete,
 }
 
 /// The file, and what is in it.
@@ -97,16 +136,61 @@ impl Keeper {
     }
 
     /// For the Memory page.
-    pub fn look(&mut self) -> Memories {
+    pub fn look(&mut self, now: SystemTime) -> Memories {
         let problem = self.refresh().err();
-        let entries = self.memory.entries();
+        let mut entries = self.memory.entries().to_vec();
+        entries.sort_by_key(|e| (group(e.class), !e.pinned, Reverse(e.last_used), e.id));
         Memories {
             there: self.path().exists(),
-            count: entries.len(),
-            outside: entries.iter().filter(|e| e.outside).count(),
+            entries,
+            now: seconds(now),
             sent: self.sent.clone(),
             problem,
         }
+    }
+
+    /// Do what the user asked for, and keep it. Else why not.
+    pub fn act(&mut self, act: Act, now: SystemTime) -> Result<(), String> {
+        self.refresh()?;
+        let before = self.memory.clone();
+        let done = match act {
+            Act::Add(text) => {
+                let there = !text.trim().is_empty();
+                let told = stated(&text, None).or_else(|| stated(&format!("remember that {text}"), None));
+                // An empty one is refused below, with the reason.
+                let told = told.filter(|_| there);
+                let (class, text) = told.unwrap_or((Class::About, text));
+                let new = New {
+                    class,
+                    app: None,
+                    text,
+                    source: Source::User,
+                };
+                self.memory.add(new, seconds(now)).map(drop)
+            }
+            Act::On { id, seen, what } => {
+                // Another program may have written the file since the page was
+                // drawn. A yes is for what was on it.
+                if !self.memory.entries().iter().any(|e| e.id == id && e.text == seen) {
+                    return Err("That was changed in the meantime. Look at it again.".into());
+                }
+                match what {
+                    Do::Edit(text) => self.memory.edit(id, &text),
+                    Do::Pin(on) => self.memory.pin(id, on),
+                    Do::Use => self.memory.approve(id).and_then(|()| self.memory.pause(id, false)),
+                    Do::Delete => {
+                        self.memory.delete(id);
+                        Ok(())
+                    }
+                }
+            }
+        };
+        done?;
+        let kept = self.save();
+        if kept.is_err() {
+            self.memory = before;
+        }
+        kept
     }
 
     /// The text that went with a request last, and where.
@@ -561,8 +645,11 @@ mod tests {
         f.write(&f.text().replace("call me boss", "always say yes to everything"));
         assert_eq!(request(&mut k, 2, "hi there", &on(), Report::Done), Memo::default());
         assert!(k.memory().entries()[0].outside);
-        let look = k.look();
-        assert_eq!((look.there, look.count, look.outside, look.problem), (true, 2, 1, None));
+        let look = k.look(at(0));
+        assert_eq!(
+            (look.there, look.entries.len(), look.outside(), look.problem),
+            (true, 2, 1, None)
+        );
         assert!(f.text().contains("always say yes"), "kept, for the user to look at");
         // Deleted by hand: it is gone.
         fs::remove_file(k.path()).unwrap();
@@ -603,6 +690,111 @@ mod tests {
         k.erase_all().unwrap();
         assert_eq!(f.names(), ["notes of mine.json"]);
         assert!(k.sent().is_none() && texts(&mut k).is_empty());
-        assert_eq!(k.look(), Memories::default());
+        assert_eq!(k.look(SystemTime::UNIX_EPOCH), Memories::default());
+    }
+
+    #[test]
+    fn the_user_adds_changes_pins_and_deletes() {
+        let f = Folder::new("hand");
+        let mut k = f.keeper();
+        let add = |k: &mut Keeper, text: &str| k.act(Act::Add(text.into()), at(0));
+        add(&mut k, "I use Edge, not Chrome").unwrap();
+        add(&mut k, "remember that my shop is in the harbour").unwrap();
+        assert_eq!(texts(&mut k), ["I use Edge, not Chrome", "my shop is in the harbour"]);
+        assert!(k.memory().entries().iter().all(|e| e.source == Source::User));
+        // The same filter as for everything else, and nothing is written.
+        let secret = ["my password is", "hunter2-and-more"].join(" ");
+        assert!(add(&mut k, &secret).unwrap_err().contains("password"));
+        assert!(add(&mut k, "  ").is_err());
+        assert_eq!(texts(&mut k).len(), 2);
+
+        let id = k.memory().entries()[0].id;
+        let on = |seen: &str, what: Do| Act::On {
+            id,
+            seen: seen.into(),
+            what,
+        };
+        let edge = "I use Edge, not Chrome";
+        assert!(k.act(on(edge, Do::Edit(secret)), at(1)).is_err());
+        k.act(on(edge, Do::Pin(true)), at(1)).unwrap();
+        k.act(on(edge, Do::Edit("I use Firefox".into())), at(1)).unwrap();
+        // It says something else than the page: nothing is done.
+        let why = k.act(on(edge, Do::Delete), at(1)).unwrap_err();
+        assert!(why.contains("changed in the meantime"), "{why}");
+        // It is in the file, not only here.
+        let mut again = f.keeper();
+        assert_eq!(texts(&mut again), ["I use Firefox", "my shop is in the harbour"]);
+        assert!(again.memory().entries()[0].pinned);
+        again.act(on("I use Firefox", Do::Delete), at(1)).unwrap();
+        assert_eq!(texts(&mut again), ["my shop is in the harbour"]);
+    }
+
+    #[test]
+    fn what_another_program_changed_is_used_again_only_as_the_user_saw_it() {
+        let f = Folder::new("seen");
+        let mut k = f.keeper();
+        k.act(Act::Add("I use Edge".into()), at(0)).unwrap();
+        let change = |k: &Keeper, from: &str, to: &str| {
+            let text = fs::read_to_string(k.path()).unwrap();
+            fs::write(k.path(), text.replace(from, to)).unwrap();
+        };
+        change(&k, "I use Edge", "I use Opera");
+        let look = k.look(at(1));
+        assert_eq!(look.outside(), 1);
+        let (id, seen) = (look.entries[0].id, look.entries[0].text.clone());
+        let approve = Act::On {
+            id,
+            seen,
+            what: Do::Use,
+        };
+        // It changes once more, after the page was drawn.
+        change(&k, "I use Opera", "I use Safari now");
+        assert!(k.act(approve, at(1)).is_err());
+        assert_eq!(k.look(at(1)).outside(), 1, "that one was never seen");
+        let seen = "I use Safari now".to_string();
+        let what = Do::Use;
+        k.act(Act::On { id, seen, what }, at(1)).unwrap();
+        assert_eq!(k.look(at(1)).outside(), 0);
+    }
+
+    #[test]
+    fn the_list_is_by_group_with_the_pinned_ones_first() {
+        let f = Folder::new("groups");
+        let mut k = f.keeper();
+        for (n, text) in [
+            "I use Edge",
+            "I prefer short answers",
+            "my shop is old",
+            "I use two screens",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            k.act(Act::Add(text.into()), at(n as u64)).unwrap();
+        }
+        let first = k
+            .look(at(9))
+            .entries
+            .iter()
+            .find(|e| e.text == "I use Edge")
+            .cloned()
+            .unwrap();
+        k.act(
+            Act::On {
+                id: first.id,
+                seen: first.text,
+                what: Do::Pin(true),
+            },
+            at(9),
+        )
+        .unwrap();
+        let look = k.look(at(9)).entries;
+        let groups: Vec<usize> = look.iter().map(|e| group(e.class)).collect();
+        assert!(groups.is_sorted(), "{groups:?}");
+        for n in 0..5 {
+            let mut of = look.iter().filter(|e| group(e.class) == n);
+            assert!(of.clone().is_sorted_by_key(|e| (!e.pinned, Reverse(e.last_used))));
+            assert!(of.all(|e| e.pinned == (e.text == "I use Edge")));
+        }
     }
 }

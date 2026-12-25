@@ -293,6 +293,7 @@ fn the_settings_send_it_when_they_are_saved() {
         forget: Box::new(|| Ok(())),
         memory: Box::new(Default::default),
         erase: Box::new(|| Ok(())),
+        act: Box::new(|_| Ok(())),
         open_file: Box::new(|| Ok(())),
     })
     .unwrap();

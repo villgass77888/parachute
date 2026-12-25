@@ -32,7 +32,7 @@ use super::window::{self, Monitor, Spec};
 use crate::ask_box::keep_inside;
 use crate::first_run::SETTLE;
 use crate::hotkey;
-use crate::memory::Memories;
+use crate::memory::{Act, Do, Memories};
 use crate::models::{CHECKS, Form, PROVIDERS, keys};
 use crate::screens;
 use crate::secrets::{Secret, SecretStore};
@@ -72,6 +72,8 @@ pub struct Host {
     pub memory: Box<dyn Fn() -> Memories>,
     /// Forget what was learned, in the file and in a brain that runs.
     pub erase: Box<dyn Fn() -> Result<(), String>>,
+    /// Do this with one thing that is remembered.
+    pub act: Box<dyn Fn(Act) -> Result<(), String>>,
     /// Show the user the memory file.
     pub open_file: Box<dyn Fn() -> Result<(), String>>,
 }
@@ -89,6 +91,10 @@ struct Open {
     /// "Delete all" or "Forget everything" was pressed once, and when.
     sure: Cell<Option<Instant>>,
     apps: RefCell<Vec<String>>,
+    /// What is remembered, as it is on the page.
+    memory: RefCell<Memories>,
+    row: Cell<Option<Row>>,
+    group: Cell<Option<usize>>,
     /// What the list of screens shows.
     screens: RefCell<Vec<(Display, String)>>,
     /// Which part of a long page is shown, of how many.
@@ -136,6 +142,9 @@ pub fn open(host: Host) -> Result<(), String> {
         form: RefCell::new(form),
         entering: Cell::new(None),
         sure: Cell::new(None),
+        memory: RefCell::default(),
+        row: Cell::new(None),
+        group: Cell::new(None),
         apps: RefCell::default(),
         screens: RefCell::default(),
         part: Cell::new((0, 1)),
@@ -224,14 +233,14 @@ impl Open {
             self.screens
                 .replace(screens::choices(&capture::displays(), &s.display).0);
         }
-        let memory = match self.tab.get() {
+        self.memory.replace(match self.tab.get() {
             Tab::Memory => (self.host.memory)(),
             _ => Memories::default(),
-        };
+        });
         let saved: Vec<Option<bool>> = keys().iter().map(|(_, name)| self.host.keys.has(name).ok()).collect();
         let made = {
             let (over, form, note) = (self.over.borrow(), self.form.borrow(), self.note.borrow());
-            let (screens, apps) = (self.screens.borrow(), self.apps.borrow());
+            let (screens, apps, memory) = (self.screens.borrow(), self.apps.borrow(), self.memory.borrow());
             let dpi = i64::from(self.sheet.dpi().max(1));
             let at_96 = |v: i32| (i64::from(v) * 96 / dpi) as i32;
             let work = on
@@ -251,6 +260,8 @@ impl Open {
                 speech: s.speech(),
                 asked: self.asked_voice(),
                 memory: &memory,
+                row: self.row.get(),
+                group: self.group.get(),
                 note: note.as_ref().map(|(fine, note)| (*fine, note.as_str())),
                 part: self.part.get().0,
                 find: how.find,
@@ -305,6 +316,14 @@ impl Open {
             ADDRESS => self.form.borrow().address.clone(),
             OPEN_KEY => s.hotkey_open.to_string(),
             STOP_KEY => s.hotkey_stop.map(|k| k.to_string()).unwrap_or_default(),
+            WORDS => match self.row.get() {
+                Some(Row::Edit(id)) => {
+                    let memory = self.memory.borrow();
+                    let one = memory.entries.iter().find(|e| e.id == id);
+                    one.map(|e| e.text.clone()).unwrap_or_default()
+                }
+                _ => String::new(),
+            },
             _ => s.hotkey_talk.to_string(),
         }
     }
@@ -499,6 +518,8 @@ impl Open {
         self.leave_key();
         self.sure.set(None);
         self.over.take();
+        self.row.take();
+        self.group.take();
         self.part.set((0, 1));
         self.tab.set(tab);
         self.form.replace(Form::new(&(self.host.settings)()));
@@ -527,13 +548,17 @@ impl Open {
                     Some((Over::Screens, _)) => Some(WHICH_SCREEN),
                     Some((Over::Apps, _)) => Some(APP),
                     Some((Over::Sent, _)) => Some(SENT),
+                    Some((Over::Entries, _)) => Some(ENTRIES),
                     _ => None,
                 };
+                self.row.take();
+                self.group.take();
                 self.part.set((0, 1));
             }
             MORE | EARLIER => {
                 // A key does not outlive its field.
                 self.leave_key();
+                self.row.take();
                 let (part, parts) = self.part.get();
                 let next = if id == MORE { part + 1 } else { part.saturating_sub(1) };
                 self.part.set((next.min(parts - 1), parts));
@@ -638,7 +663,7 @@ impl Open {
                 self.over.take();
                 focus = Some(WHICH_SCREEN);
             }
-            APP_ROW.. => {
+            APP_ROW..PIN => {
                 let app = self.apps.borrow().get(row(APP_ROW)).cloned();
                 self.over.take();
                 if app.is_some() {
@@ -775,6 +800,86 @@ impl Open {
                 self.show_over(Over::Sent);
                 focus = Some(BACK);
             }
+            ENTRIES => {
+                self.show_over(Over::Entries);
+                focus = Some(BACK);
+            }
+            GROUP..=GROUP_LAST => {
+                self.row.take();
+                self.group.set((row(GROUP)).checked_sub(1));
+                self.part.set((0, 1));
+                focus = Some(id);
+            }
+            ADD => {
+                self.row.set(Some(Row::New));
+                how.refill = true;
+                focus = Some(WORDS);
+            }
+            PIN..=USE_LAST => {
+                let at = row(PIN) % 1000;
+                let Some(e) = self.memory.borrow().entries.get(at).cloned() else {
+                    return;
+                };
+                let what = match id {
+                    PIN..EDIT => Do::Pin(!e.pinned),
+                    EDIT..DELETE => {
+                        self.row.set(Some(Row::Edit(e.id)));
+                        // Not what was typed for another one.
+                        how.refill = true;
+                        focus = Some(WORDS);
+                        return self.show(how, focus);
+                    }
+                    DELETE..USE => {
+                        self.row.set(Some(Row::Delete(e.id)));
+                        focus = Some(KEEP_ONE);
+                        return self.show(how, focus);
+                    }
+                    _ => Do::Use,
+                };
+                self.row.take();
+                self.act(e.id, &e.text, what);
+                focus = self.place_of(e.id, PIN);
+            }
+            WORDS_LEAVE | KEEP_ONE => {
+                focus = match self.row.take() {
+                    Some(Row::Edit(id)) => self.place_of(id, EDIT),
+                    Some(Row::Delete(id)) => self.place_of(id, DELETE),
+                    _ => Some(ADD),
+                };
+            }
+            WORDS_SAVE => {
+                let typed = self.sheet.controls.typed(WORDS);
+                let (done, then) = match self.row.get() {
+                    Some(Row::New) => {
+                        let result = (self.host.act)(Act::Add(typed));
+                        let done = result.is_ok();
+                        self.say(result.map(|()| "Parachute remembers that.".into()));
+                        (done, Some(ADD))
+                    }
+                    Some(Row::Edit(id)) => {
+                        let seen = self.kept(WORDS, &(self.host.settings)());
+                        (self.act(id, &seen, Do::Edit(typed)), self.place_of(id, EDIT))
+                    }
+                    _ => return,
+                };
+                // What was refused stays in the field.
+                focus = if done { then } else { Some(WORDS) };
+                if done {
+                    self.row.take();
+                }
+            }
+            FORGET_ONE => {
+                let Some(Row::Delete(id)) = self.row.take() else {
+                    return;
+                };
+                let one = self.memory.borrow().entries.iter().find(|e| e.id == id).cloned();
+                if let Some(e) = one
+                    && self.act(id, &e.text, Do::Delete)
+                {
+                    self.say(Ok("Deleted.".into()));
+                }
+                focus = Some(BACK);
+            }
             OPEN_FILE => {
                 if let Err(why) = (self.host.open_file)() {
                     self.say(Err(why));
@@ -797,6 +902,29 @@ impl Open {
             }
             _ => {}
         }
+        self.show(how, focus);
+    }
+
+    /// Do this with an entry; true when it is done.
+    fn act(&self, id: u64, seen: &str, what: Do) -> bool {
+        let seen = seen.to_string();
+        let result = (self.host.act)(Act::On { id, seen, what });
+        let done = result.is_ok();
+        if let Err(why) = result {
+            self.say(Err(why));
+        }
+        done
+    }
+
+    /// The button of entry `id` as it is listed now: the one that begins with
+    /// `first`.
+    fn place_of(&self, id: u64, first: i32) -> Option<i32> {
+        let at = (self.host.memory)().entries.iter().position(|e| e.id == id);
+        at.map(|at| first + at as i32)
+    }
+
+    /// Draw it, and give `focus` the keyboard.
+    fn show(&self, mut how: How, focus: Option<i32>) {
         how.find = focus;
         self.layout(how);
         if let Some(id) = focus.filter(|id| self.sheet.controls.get(*id).is_some()) {
@@ -813,6 +941,7 @@ impl Open {
         let over = self.over.borrow().as_ref().map(|(over, _)| over.clone());
         match over {
             _ if self.entering.get().is_some() => self.post(ENTRY_LEAVE),
+            Some(Over::Entries) if self.row.get().is_some() => self.post(WORDS_LEAVE),
             Some(Over::Drive) => self.post(DRIVE_NO),
             Some(Over::Microphone(_)) => self.post(VOICE_NO),
             Some(Over::Memory(_)) => self.post(MEMORY_NO),
@@ -836,8 +965,9 @@ impl Open {
             // Enter in a field.
             (MODEL | ADDRESS, 0) => self.post(SAVE),
             (ENTRY, 0) => self.post(ENTRY_SAVE),
+            (WORDS, 0) => self.post(WORDS_SAVE),
             (OPEN_KEY | STOP_KEY | TALK_KEY, 0) => self.post(SHORTCUTS),
-            (MODEL | ADDRESS | ENTRY | OPEN_KEY | STOP_KEY | TALK_KEY, EN_SETFOCUS | EN_KILLFOCUS) => {
+            (MODEL | ADDRESS | ENTRY | WORDS | OPEN_KEY | STOP_KEY | TALK_KEY, EN_SETFOCUS | EN_KILLFOCUS) => {
                 // The frame around it changes.
                 self.sheet.repaint();
             }
@@ -875,7 +1005,8 @@ impl Open {
 }
 
 /// These keep what the user types until it is saved.
-const FIELDS: [i32; 5] = [MODEL, ADDRESS, OPEN_KEY, STOP_KEY, TALK_KEY];
+const FIELDS: [i32; 6] = [MODEL, ADDRESS, OPEN_KEY, STOP_KEY, TALK_KEY, WORDS];
+const GROUP_LAST: i32 = GROUP + GROUPS.len() as i32;
 
 /// Overwrite what a field gave us.
 fn wipe_units(units: &mut [u16]) {
