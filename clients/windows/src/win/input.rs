@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use freefall_client_core::backend::Input;
 use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::protocol::Mode;
+use freefall_client_core::protocol::{Mode, Point};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -404,6 +404,16 @@ impl Input for WinInput {
 
     fn held(&self) -> Vec<String> {
         self.held.names()
+    }
+
+    fn pointer(&self) -> Option<Point> {
+        pointer().map(|(x, y)| Point { x, y })
+    }
+
+    fn frontmost(&self) -> Option<TargetBinding> {
+        let pid = probe::pid_of(front_window());
+        let start_time = probe::start_time(pid)?;
+        Some(TargetBinding { pid, start_time })
     }
 
     fn release_all(&mut self) -> Result<Vec<String>, String> {

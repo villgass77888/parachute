@@ -317,7 +317,7 @@ silently drops the Windows branches in core and the `platform` field.
    .venv\Scripts\python.exe scripts\ci\gate.py leaks
    .venv\Scripts\python.exe scripts\ci\gate.py conflicts
    ```
-   Baseline to hold: 660 Rust tests pass (since PR 25), clippy clean.
+   Baseline to hold: 666 Rust tests pass (since PR 26), clippy clean.
    - **Linux view** (needs yes C once: `rustup target add
      x86_64-unknown-linux-gnu --toolchain 1.98.1`). For every PR that
      touches `clients/core`, `clients/protocol`, `clients/linux` or the new
@@ -1330,6 +1330,8 @@ with hands off, the fixture in front, nothing unsaved open.
 pass or fail, the stop latencies and the Windows build.
 
 ### PR 26: drive consent
+
+**Built**, in review. Results in the progress log.
 
 **Goal.** The consent step the code's TODO asks for. Drive still cannot run
 after this PR: the mode stays greyed out until PR 27.

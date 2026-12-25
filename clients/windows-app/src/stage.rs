@@ -29,6 +29,7 @@ pub fn job(run: u64, mode: Mode) -> Job {
         plan: Plan {
             mode,
             scope: Scope::Screen(Shared::default()),
+            drive_consent: false,
             hide_password_managers: true,
             confirm_risky: true,
             confirm_wait: freefall_client_core::confirm::WAIT,
@@ -69,6 +70,8 @@ struct Played {
     open: Cell<u64>,
     done: Cell<u64>,
     when_opening: RefCell<Option<Box<dyn FnOnce()>>>,
+    /// What each session said it may do: the data of `session.create`.
+    created: RefCell<Vec<Value>>,
 }
 
 #[derive(Clone, Default)]
@@ -78,14 +81,16 @@ fn say(brain: &mut MemTransport, kind: &str, data: Value) {
     let _ = brain.send_text(encode(kind, Some("s_1"), 0.0, 1, &data));
 }
 
-fn prove(mut brain: MemTransport, token: &str, mut created: Value) -> MemTransport {
+fn prove(mut brain: MemTransport, token: &str, mut created: Value) -> (MemTransport, Value) {
+    let mut asked = Value::Null;
     if let Ok(Some(Incoming::Text(create))) = brain.recv(Duration::from_secs(5)) {
         let create: Value = serde_json::from_str(&create).unwrap_or_default();
         let nonce = create["data"]["owner_nonce"].as_str().unwrap_or_default();
         created["owner_proof"] = owner::proof(token, owner::Role::Brain, nonce).into();
         say(&mut brain, ev::SESSION_CREATED, created);
+        asked = create["data"].clone();
     }
-    brain
+    (brain, asked)
 }
 
 impl Stage {
@@ -96,6 +101,20 @@ impl Stage {
     pub fn closed(&self) -> usize {
         self.read();
         self.0.opened.borrow().iter().filter(|o| o.closed).count()
+    }
+
+    pub fn created(&self) -> Vec<Value> {
+        self.read();
+        self.0.created.borrow().clone()
+    }
+
+    /// The keys and buttons the newest session holds down.
+    pub fn held(&self) -> Vec<String> {
+        let opened = self.0.opened.borrow();
+        opened
+            .last()
+            .map(|o| o.screen.held.borrow().names())
+            .unwrap_or_default()
     }
 
     /// The texts the brain got.
@@ -199,6 +218,7 @@ impl Stage {
                 };
                 let v: Value = serde_json::from_str(&text).unwrap_or_default();
                 match v["type"].as_str() {
+                    Some(ev::SESSION_CREATE) => self.0.created.borrow_mut().push(v["data"].clone()),
                     Some(ev::INPUT_TEXT_APPEND) => {
                         let text = v["data"]["text"].as_str().unwrap_or_default();
                         self.0.requests.borrow_mut().push(text.into());
@@ -303,9 +323,13 @@ impl Connect for Stage {
         let opened = Driver::open(cfg, ours, backends, job.plan.draw.then_some(overlay), hooks);
         let _ = std::fs::remove_dir_all(folder);
         let brain = match proves {
-            Ok(thread) => thread
-                .join()
-                .map_err(|_| OpenError::Failed("the stage's brain fell over".into()))?,
+            Ok(thread) => {
+                let (brain, asked) = thread
+                    .join()
+                    .map_err(|_| OpenError::Failed("the stage's brain fell over".into()))?;
+                self.0.created.borrow_mut().push(asked);
+                brain
+            }
             Err(brain) => brain,
         };
         if opened.is_ok() {

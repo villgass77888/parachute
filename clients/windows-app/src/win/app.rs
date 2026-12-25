@@ -472,6 +472,7 @@ impl App {
             confirm: (s.confirm_risky, s.confirm_wait_s),
             hide_password_managers: s.hide_password_managers,
             draw: s.draw,
+            drive: s.mode == freefall_client_core::protocol::Mode::Drive && s.drive_consent,
         })
     }
 

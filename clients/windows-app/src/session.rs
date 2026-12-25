@@ -26,6 +26,7 @@ use freefall_windows::brain::Launch;
 use crate::pill::{How, Question};
 use crate::screens::Shared;
 use crate::settings::{Capture, Settings};
+use crate::shell::mode_name;
 use crate::supervisor::{Ready, Status};
 
 /// A session with no task closes after this long.
@@ -39,6 +40,13 @@ pub const DIED: &str = "Parachute had an internal error and cannot run requests 
      Everything was stopped. Quit Parachute and start it again.";
 /// Said when a request runs with the demo model in a mode that would act.
 pub const DEMO: &str = "The demo model only shows what it would do. Pick a real model in Settings to let it act.";
+/// Drive can be chosen. Its consent step is here; the mode itself comes with
+/// a change of its own.
+pub const DRIVE_READY: bool = false;
+const NO_DRIVE_YET: &str = "Drive is not part of this version yet.";
+const NO_DRIVE_CONSENT: &str = "Drive needs your consent first. Choose Settings, then Safety.";
+const NO_DRIVE_BRAIN: &str =
+    "Drive works only with the brain that Parachute starts itself. Choose Settings, then General.";
 const BRAIN_ENDED: &str = "Parachute's brain stopped while it worked on this. Ask again.";
 
 /// What a session may see.
@@ -55,6 +63,8 @@ pub enum Scope {
 pub struct Plan {
     pub mode: Mode,
     pub scope: Scope,
+    /// The user lets Parachute use the mouse and keyboard ([`Mode::Drive`]).
+    pub drive_consent: bool,
     pub hide_password_managers: bool,
     /// Off: the brain asks less. What it still asks is shown.
     pub confirm_risky: bool,
@@ -64,19 +74,58 @@ pub struct Plan {
     pub draw: bool,
 }
 
+/// Why Drive is not offered with these settings. None: it is.
+pub fn no_drive(s: &Settings) -> Option<&'static str> {
+    no_drive_if(s, DRIVE_READY)
+}
+
+fn no_drive_if(s: &Settings, ready: bool) -> Option<&'static str> {
+    if !ready {
+        Some(NO_DRIVE_YET)
+    } else if !s.drive_consent {
+        Some(NO_DRIVE_CONSENT)
+    } else if !s.auto_start_brain {
+        Some(NO_DRIVE_BRAIN)
+    } else {
+        None
+    }
+}
+
+/// Said when Drive was chosen and is not offered: nothing acts instead.
+pub fn dry_run_instead(why: &str) -> String {
+    format!("{why} Dry-run is used instead.")
+}
+
+/// The last look before a session opens: consent, and a brain that has to
+/// prove it is the one this app started.
+fn may_drive(plan: &Plan, ready: &Ready) -> bool {
+    plan.mode == Mode::Drive && plan.drive_consent && ready.owner_token.is_some()
+}
+
 /// The plan of these settings, and what the user should know about it. An
 /// error is a sentence for the user: nothing is opened then. `screen` is the
 /// one to share when a full screen is.
 pub fn plan(s: &Settings, screen: &Shared) -> Result<(Plan, Option<&'static str>), String> {
+    plan_if(s, screen, DRIVE_READY)
+}
+
+fn plan_if(s: &Settings, screen: &Shared, drive_ready: bool) -> Result<(Plan, Option<&'static str>), String> {
+    if s.mode == Mode::Drive
+        && let Some(why) = no_drive_if(s, drive_ready)
+    {
+        return Err(why.into());
+    }
     let vendor = s.provider.as_deref().and_then(|p| p.split(':').next());
     let demo = vendor.is_some_and(|v| v.trim().eq_ignore_ascii_case("fake"));
     let app = s.private_app.clone().filter(|_| s.capture == Capture::App);
     let mode = match s.mode {
-        Mode::Drive => return Err("Drive is not part of this version yet.".into()),
         // A model that reads its answers from a list must never act.
-        Mode::Background if demo => Mode::DryRun,
-        Mode::Background if app.is_none() => {
-            return Err("Background works in one app only. Choose Settings, then Sharing, and pick the app.".into());
+        Mode::Background | Mode::Drive if demo => Mode::DryRun,
+        Mode::Background | Mode::Drive if app.is_none() => {
+            return Err(format!(
+                "{} works in one app only. Choose Settings, then Sharing, and pick the app.",
+                mode_name(s.mode)
+            ));
         }
         mode => mode,
     };
@@ -91,6 +140,7 @@ pub fn plan(s: &Settings, screen: &Shared) -> Result<(Plan, Option<&'static str>
     let plan = Plan {
         mode,
         scope,
+        drive_consent: s.drive_consent,
         hide_password_managers: s.hide_password_managers,
         confirm_risky: s.confirm_risky,
         confirm_wait: Duration::from_secs(s.confirm_wait_s),
@@ -113,6 +163,7 @@ pub fn config(plan: &Plan, scope: CaptureScope, ready: &Ready) -> ClientConfig {
     ClientConfig {
         mode: plan.mode,
         scope,
+        drive_consent: may_drive(plan, ready),
         // Always: no setting turns a question into an answer.
         confirm: ConfirmPolicy::Ask,
         confirm_wait: plan.confirm_wait,
@@ -416,6 +467,15 @@ impl<C: Connect> Worker<C> {
     }
 
     fn begin(&mut self, job: Job, ready: Ready) {
+        if job.plan.mode == Mode::Drive && !may_drive(&job.plan, &ready) {
+            self.end("");
+            let why = if job.plan.drive_consent {
+                NO_DRIVE_BRAIN
+            } else {
+                NO_DRIVE_CONSENT
+            };
+            return self.say(job.run, Report::Failed(why.into()));
+        }
         if self
             .live
             .as_ref()
@@ -1100,6 +1160,112 @@ mod tests {
             s.mode = Mode::Guide;
             assert_eq!(of(&s), Ok((Mode::Guide, app.clone(), None)));
         }
+    }
+
+    fn owned(port: u16) -> Ready {
+        Ready {
+            owner_token: Some(Secret::new("k".repeat(64)).unwrap()),
+            ..ready(port)
+        }
+    }
+
+    #[test]
+    fn drive_is_offered_only_with_the_consent_and_our_own_brain() {
+        let screen = Shared::default();
+        let mut s = Settings {
+            mode: Mode::Drive,
+            drive_consent: true,
+            provider: Some("ollama:a-model".into()),
+            capture: Capture::App,
+            private_app: Some("notepad".into()),
+            ..Settings::default()
+        };
+        assert_eq!(no_drive(&s), Some(NO_DRIVE_YET), "the mode comes later");
+        assert_eq!(plan(&s, &screen), Err(NO_DRIVE_YET.into()));
+        // From here on as if it had come.
+        let of = |s: &Settings| plan_if(s, &screen, true);
+        let (drive, note) = of(&s).unwrap();
+        assert_eq!((drive.mode, drive.drive_consent, note), (Mode::Drive, true, None));
+        assert!(config(&drive, CaptureScope::FullScreen { display: 1 }, &owned(1)).drive_consent);
+        // The consent alone is none to a brain that proves nothing, or in another mode.
+        assert!(!config(&drive, CaptureScope::FullScreen { display: 1 }, &ready(1)).drive_consent);
+        let other = Plan {
+            mode: Mode::Background,
+            ..drive
+        };
+        assert!(!config(&other, CaptureScope::FullScreen { display: 1 }, &owned(1)).drive_consent);
+
+        s.provider = Some("fake:demo".into());
+        assert_eq!(of(&s).unwrap().0.mode, Mode::DryRun, "the demo model never acts");
+        s.provider = Some("ollama:a-model".into());
+        s.capture = Capture::Screen;
+        assert!(of(&s).unwrap_err().starts_with("Drive works in one app only"));
+        s.capture = Capture::App;
+        s.auto_start_brain = false;
+        assert_eq!(of(&s), Err(NO_DRIVE_BRAIN.into()));
+        s.auto_start_brain = true;
+        s.drive_consent = false;
+        assert_eq!(of(&s), Err(NO_DRIVE_CONSENT.into()), "and nothing else that acts");
+    }
+
+    #[test]
+    fn a_drive_session_opens_only_with_the_consent_and_a_proof() {
+        let stage = Stage::default();
+        let (mut w, heard) = worker(&stage);
+        let mut drive = |run: u64, consent: bool, ready: Ready| {
+            let mut job = job(run, Mode::Drive);
+            job.plan.drive_consent = consent;
+            w.stops.asked(run);
+            w.on(Msg::Ask(job));
+            w.on(Msg::Brain(Status::For(run)));
+            w.on(Msg::Brain(Status::Ready(ready)));
+            turns(&mut w, &stage);
+        };
+        drive(1, false, owned(1));
+        drive(2, true, ready(1));
+        assert_eq!(stage.opened(), 0);
+        let failed = |why: &str| Report::Failed(why.into());
+        assert_eq!(
+            ends(&heard),
+            [(1, failed(NO_DRIVE_CONSENT)), (2, failed(NO_DRIVE_BRAIN))]
+        );
+        drive(3, true, owned(1));
+        assert_eq!(ends(&heard).last(), Some(&(3, Report::Done)));
+        let created = stage.created();
+        assert_eq!(created.len(), 1);
+        assert_eq!(
+            (&created[0]["mode"], &created[0]["drive_consent"]),
+            (&"drive".into(), &true.into())
+        );
+    }
+
+    /// The window side answers a consent that is taken back like any change
+    /// under a running task: a stop, then the end of the session.
+    #[test]
+    fn a_consent_taken_back_ends_a_running_drive_session() {
+        let stage = Stage::default();
+        stage.hold(true);
+        let (mut w, heard) = worker(&stage);
+        let mut job = job(1, Mode::Drive);
+        job.plan.drive_consent = true;
+        w.stops.asked(1);
+        w.on(Msg::Ask(job));
+        w.on(Msg::Brain(Status::For(1)));
+        w.on(Msg::Brain(Status::Ready(owned(1))));
+        turns(&mut w, &stage);
+        stage.lines(&["hold shift"]);
+        turns(&mut w, &stage);
+        assert_eq!(stage.held(), ["shift"]);
+        w.stops.stop(1);
+        w.on(Msg::End);
+        turns(&mut w, &stage);
+        assert_eq!(ends(&heard).last(), Some(&(1, Report::Stopped)));
+        assert!(stage.held().is_empty() && stage.told_to_stop());
+        assert_eq!((stage.opened(), stage.closed()), (1, 1));
+        let posted = stage.posted();
+        stage.lines(&["press a"]);
+        turns(&mut w, &stage);
+        assert_eq!(stage.posted(), posted, "nothing after it");
     }
 
     #[test]
