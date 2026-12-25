@@ -1336,3 +1336,18 @@ Phase 2, branch `windows/ui-06-ask-box`: the ask box has the glass look.
   does nothing. They now bring the window to the front as a person would, and still refuse
   to click where another window lies. `test_acting_lock.py` failed in this venv, because
   `python.exe` there only starts the real one and the test killed the wrong of the two.
+
+---
+
+Phase 2, branch `windows/ui-07-pages`: the welcome and consent pages have the glass look.
+
+- `src/first_run.rs`, which has the words, their order and the rules of a yes, is not
+  edited, and neither are its tests. `src/consent_page.rs` only says where things are.
+- Who receives data is always in full view beside "I agree". On a low screen the measures
+  get smaller, then the companies stand side by side; nothing scrolls.
+- The window keeps its place when the page changes, and stays on the screen.
+- "Too soon" counts from the moment the page is on the screen, not from when it was made.
+- **An old crash, found while taking a photo:** Quit, or Windows closing, with this window
+  open ended in a crash. Its last messages looked for the window in a place that was still
+  in use. No yes was ever stored by it. A new test of the whole app quits with the question
+  open.

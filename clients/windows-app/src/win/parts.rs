@@ -189,6 +189,27 @@ impl Painter<'_> {
             }
             Kind::Text(font, ink) => self.text(&part.text, *font, Fit::Wrap, at, self.ink(*ink)),
             Kind::Middle(font, ink) => self.text(&part.text, *font, Fit::Centre, at, self.ink(*ink)),
+            Kind::Sign(icon) => self.icon(*icon, 16.0, at, solid(g.primary)),
+            Kind::Receiver => {
+                let (name, new) = match part.text.strip_suffix(" (new)") {
+                    Some(name) => (name, true),
+                    None => (part.text.as_str(), false),
+                };
+                self.text(name, Font::Heading, Fit::Wrap, at, solid(g.text))?;
+                if new {
+                    let m = Sizes(self.letters);
+                    let from = m.size(Font::Heading, name, part.at[2]).0 + 10;
+                    let chip = Part {
+                        kind: Kind::Chip(Dot::None),
+                        text: "new".into(),
+                        on: true,
+                        ..part.clone()
+                    };
+                    let wide = layout::chip_width(&m, "new", Dot::None) as f32;
+                    self.chip(&chip, Dot::None, [x + from as f32, y + (h - 20.0) / 2.0, wide, 20.0])?;
+                }
+                Ok(())
+            }
             Kind::Chip(dot) => self.chip(part, *dot, at),
             Kind::Keys => self.keys(part),
             Kind::Main(icon) => self.button(part, state, *icon, true),

@@ -100,11 +100,16 @@ pub enum Kind {
     /// The time that is left, of 1000, along the bottom of the card.
     Time(u16),
 
+    /// An icon alone, before a line.
+    Sign(Icon),
+
     // Read: a control that only holds the words, for screen readers.
     Text(Font, Ink),
     /// Every line in the middle.
     Middle(Font, Ink),
     Chip(Dot),
+    /// A company. A " (new)" at its end is painted as a chip.
+    Receiver,
     /// Keys, then words: see [`keys`].
     Keys,
 
@@ -161,6 +166,7 @@ impl Kind {
                 | Kind::Mark
                 | Kind::Tile(..)
                 | Kind::Dashes(..)
+                | Kind::Sign(_)
                 | Kind::Working
                 | Kind::Time(_)
         )
