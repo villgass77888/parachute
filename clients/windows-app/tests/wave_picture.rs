@@ -49,6 +49,7 @@ fn new(dc: &ID2D1DeviceContext) -> windows::core::Result<()> {
         id: -1,
         kind: Shape_::Text(Font::Heading, Ink::Text),
         text: "The new page".into(),
+        name: String::new(),
         at: [20, 30, 180, 40],
         on: false,
         off: false,

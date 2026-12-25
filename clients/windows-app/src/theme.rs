@@ -241,6 +241,8 @@ pub struct Glass {
     pub shadow_near: Paint,
     /// From the card's top left corner: at once, and after a fifth of the way.
     pub rim: [Paint; 2],
+    /// Behind the list at the side of a window: at its top, and at its foot.
+    pub side: [Paint; 2],
     /// How much of the light around the card is shown.
     pub halo_percent: u16,
     pub prism: Prism,
@@ -329,6 +331,7 @@ impl Glass {
             shadow_far: paint("shadow_far")?,
             shadow_near: paint("shadow_near")?,
             rim: [parse(&of["rim"][0], "rim")?, parse(&of["rim"][1], "rim")?],
+            side: [parse(&of["side"][0], "side")?, parse(&of["side"][1], "side")?],
             halo_percent: of["halo_percent"]
                 .as_u64()
                 .filter(|n| *n <= 100)
@@ -493,6 +496,7 @@ impl Skin {
                 shadow_far: none,
                 shadow_near: none,
                 rim: [none, none],
+                side: [none, none],
                 halo_percent: 0,
                 // No wave runs then.
                 prism: Prism {

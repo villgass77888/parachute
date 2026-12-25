@@ -116,6 +116,19 @@ pub const CHECKS: [(&str, &str); 3] = [
 ];
 
 impl Provider {
+    /// Where it runs, and whether it can. `address`: of a server the user runs.
+    pub fn sub_line(&self, address: &str, key_saved: bool) -> String {
+        match (self.address, self.key_needed) {
+            (Some(_), _) if disclosure::on_this_computer(address) => "Runs on this computer.".into(),
+            (Some(_), _) => "Runs at the address you gave.".into(),
+            (None, false) => "Plays a script. Nothing leaves this computer.".into(),
+            (None, true) => {
+                let state = if key_saved { "saved" } else { "not set" };
+                format!("Runs at {}. Its key is {state}.", self.label)
+            }
+        }
+    }
+
     /// The model it starts on.
     pub fn starting_model(&self) -> String {
         let picks: Value = serde_json::from_str(PICKS).unwrap_or_default();
@@ -232,6 +245,22 @@ mod tests {
 
     fn at(vendor: &str) -> usize {
         PROVIDERS.iter().position(|p| p.vendor == vendor).unwrap()
+    }
+
+    #[test]
+    fn each_provider_says_where_it_runs() {
+        let says = |vendor: &str, address: &str, saved| PROVIDERS[at(vendor)].sub_line(address, saved);
+        assert_eq!(says("anthropic", "", true), "Runs at Anthropic. Its key is saved.");
+        assert_eq!(says("openai", "", false), "Runs at OpenAI. Its key is not set.");
+        assert_eq!(
+            says("ollama", "http://localhost:11434/v1", false),
+            "Runs on this computer."
+        );
+        assert_eq!(
+            says("ollama", "https://example.com/v1", false),
+            "Runs at the address you gave."
+        );
+        assert!(says("fake", "", false).contains("Nothing leaves"));
     }
 
     fn picked(vendor: &str) -> Form {

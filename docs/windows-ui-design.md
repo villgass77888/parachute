@@ -273,7 +273,7 @@ the same in both fonts and were seen to draw in the mock on Windows 11.
 | Meaning | Code | Meaning | Code |
 |---|---|---|---|
 | Dry-run, sharing, "who receives" (eye) | E890 | Close | E8BB |
-| Background (window with arrow) | E8A7 | Settings, General (gear) | E713 |
+| Background, one app (window) | E737 | Settings, General (gear) | E713 |
 | Guide (pointing hand) | E7C9 | Microphone | E720 |
 | Drive (mouse) | E962 | Mute | E74F |
 | Lock ("not available", consent) | E72E | Send (arrow up) | E74A |
@@ -608,6 +608,24 @@ around "3 s", from 1 to 10 (`src/settings.rs:23`). The Drive consent page
 (`:569-594`) becomes a page in the consent pattern of section 6.3 inside
 the settings card, with "Not now" and the main button "Yes, allow Drive";
 it keeps its guard and its words. General gains "Look" (U1) as segments.
+
+**As built** (branch `windows/ui-09-settings`). `src/settings_page.rs` says
+where everything is; the window shows it. What differs from the above:
+
+- UI 8 and UI 9 were built in one step: Windows does not show a control that
+  is painted the old way in a window on glass, so the old pages could not
+  stay for a while inside the new frame.
+- **Shortcuts is a page of its own**, between Safety and General. With the
+  look and the wave, General would not have fitted in 560.
+- **No page scrolls.** One that does not fit on a low screen is cut between
+  two rows, and "More" and "Go back up" (or the mouse wheel) turn to the
+  next part. A yes is only on the last part of its question, so nobody can
+  give it before the end was on the screen; the no is on every part.
+- Rows of keys and of the lists are 48 high, so that all of them show.
+- What came of a press ("The OpenAI key is saved.") takes the place of the
+  line under the title. After Save the button has a tick and says "Saved"
+  until something is changed, and a short light leaves it (7.1).
+- Voice is there, with the words of its own plan. Memory comes with its page.
 
 ### 6.7 The tray menu and the drawing overlay
 

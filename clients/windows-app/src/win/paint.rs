@@ -4,17 +4,19 @@ use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
     COLOR_WINDOW, COLOR_WINDOWTEXT, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
-    CreateSolidBrush, DC_BRUSH, DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
-    GetStockObject, GetSysColor, GetTextMetricsW, HBRUSH, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
-    PS_SOLID, ReleaseDC, RoundRect, SRCCOPY, SYS_COLOR_INDEX, SelectObject, SetBkColor, SetBkMode, SetDCBrushColor,
-    SetTextColor, TEXTMETRICW, TRANSPARENT,
+    CreateSolidBrush, DC_BRUSH, DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE,
+    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetStockObject, GetSysColor, GetTextMetricsW, HBRUSH,
+    HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, ReleaseDC, RoundRect, SRCCOPY, SYS_COLOR_INDEX,
+    SelectObject, SetBkColor, SetBkMode, SetDCBrushColor, SetTextColor, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
-use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, SPI_GETHIGHCONTRAST, SystemParametersInfoW};
+use windows::Win32::UI::Controls::EM_GETMARGINS;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClientRect, SPI_GETHIGHCONTRAST, SendMessageW, SystemParametersInfoW,
+};
 use windows::core::HSTRING;
 
-use crate::theme::{Palette, Rgb, Style, SystemColors, Tokens, scale};
+use crate::theme::{Palette, Rgb, SystemColors, Tokens, scale};
 
 fn color(c: Rgb) -> COLORREF {
     COLORREF(c.colorref())
@@ -103,9 +105,7 @@ pub fn font(size: i32, weight: i32, dpi: u32) -> Font {
 pub struct Look {
     pub dpi: u32,
     pub palette: Palette,
-    pub title: Font,
     pub heading: Font,
-    pub body: Font,
     pub caption: Font,
 }
 
@@ -116,19 +116,8 @@ impl Look {
         Look {
             dpi,
             palette: palette(),
-            title: font(t.title, 600),
             heading: font(t.heading, 600),
-            body: font(t.body, 400),
             caption: font(t.caption, 400),
-        }
-    }
-
-    pub fn font(&self, style: Style) -> &Font {
-        match style {
-            Style::Title => &self.title,
-            Style::Heading => &self.heading,
-            Style::Body | Style::Problem => &self.body,
-            Style::Muted => &self.caption,
         }
     }
 
@@ -197,23 +186,6 @@ unsafe fn draw_text(dc: HDC, text: &str, r: &mut RECT, format: DRAW_TEXT_FORMAT)
     }
 }
 
-/// How high `text` is in `font`, wrapped to `width`.
-pub fn text_height(hwnd: HWND, text: &str, font: &Font, width: i32) -> i32 {
-    let mut r = RECT {
-        right: width,
-        ..Default::default()
-    };
-    // SAFETY: a window of this thread; its device context goes back with the old font in it.
-    unsafe {
-        let dc = GetDC(Some(hwnd));
-        let old = SelectObject(dc, HGDIOBJ(font.0.0));
-        draw_text(dc, text, &mut r, DT_CALCRECT | DT_WORDBREAK);
-        SelectObject(dc, old);
-        ReleaseDC(Some(hwnd), dc);
-    }
-    r.bottom
-}
-
 /// Answer WM_CTLCOLORSTATIC: the text's colour, and the brush behind it.
 pub fn control_colors(dc: HDC, ink: Rgb, behind: Rgb) -> HBRUSH {
     // SAFETY: the device context of the message; the brush is Windows' own.
@@ -223,55 +195,6 @@ pub fn control_colors(dc: HDC, ink: Rgb, behind: Rgb) -> HBRUSH {
         SetDCBrushColor(dc, color(behind));
         HBRUSH(GetStockObject(DC_BRUSH).0)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Button {
-    /// The one action of the window.
-    Main,
-    Plain,
-    /// Opens a page; true when it is the open one.
-    Page(bool),
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct Pressed {
-    pub focus: bool,
-    pub down: bool,
-    pub disabled: bool,
-}
-
-/// Answer WM_DRAWITEM for a button.
-pub fn button(dc: HDC, look: &Look, r: RECT, label: &str, kind: Button, state: Pressed) {
-    let c = Canvas { dc, look };
-    let p = &look.palette;
-    let radius = Tokens::get().radius_control;
-    let (fill, ink, line) = match kind {
-        _ if state.disabled => (p.canvas, p.text_muted, p.line),
-        Button::Main => (p.action, p.action_text, p.action),
-        Button::Plain => (p.card, p.text, p.line_strong),
-        Button::Page(true) => (p.selected, p.selected_text, p.selected),
-        Button::Page(false) => (p.canvas, p.text, p.canvas),
-    };
-    c.fill(r, p.canvas);
-    c.rounded(r, radius, fill, line, 1);
-    if state.focus {
-        let inset = look.px(3);
-        let inside = RECT {
-            left: r.left + inset,
-            top: r.top + inset,
-            right: r.right - inset,
-            bottom: r.bottom - inset,
-        };
-        c.rounded(inside, radius, fill, ink, 1);
-    }
-    let shift = if state.down { look.px(1) } else { 0 };
-    let at = RECT {
-        top: r.top + shift,
-        bottom: r.bottom + shift,
-        ..r
-    };
-    c.text(label, &look.body, ink, at, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
 }
 
 /// Answer WM_PAINT: `draw` paints a bitmap that is then shown at once, so
@@ -309,8 +232,9 @@ pub fn hint(hwnd: HWND, text: &str, font: HFONT, ink: Rgb, ground: Rgb) {
         let old = SelectObject(dc, HGDIOBJ(font.0));
         SetTextColor(dc, color(ink));
         SetBkColor(dc, color(ground));
-        // One point in, where the first letter will be.
-        r.left += 1;
+        // One point in from its margin, where the first letter will be.
+        let margins = SendMessageW(hwnd, EM_GETMARGINS, None, None).0;
+        r.left += 1 + (margins & 0xFFFF) as i32;
         draw_text(dc, text, &mut r, DT_SINGLELINE | DT_END_ELLIPSIS);
         SelectObject(dc, old);
         ReleaseDC(Some(hwnd), dc);

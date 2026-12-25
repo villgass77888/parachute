@@ -1,7 +1,8 @@
 //! The settings window: the model and the safety check, the saved keys, what
-//! may be seen, when it asks, how it starts, and the user's voice. What it
-//! offers and accepts is decided in [`crate::models`] and [`crate::voice`];
-//! this shows it and hands the result to the app.
+//! may be seen, when it asks, how it looks and starts, and the user's voice.
+//! What is on it is in [`crate::settings_page`], and what it accepts in
+//! [`crate::models`] and [`crate::voice`]; this shows it and hands the result
+//! to the app.
 //!
 //! A key is only ever in the field it is pasted into, in a [`Secret`], and in
 //! the store. The field shows dots, and is overwritten before it goes.
@@ -15,103 +16,46 @@ use freefall_client_core::protocol::Mode;
 use freefall_windows::secret::wipe;
 use freefall_windows::win::capture;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::Controls::EM_EMPTYUNDOBUFFER;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BN_CLICKED, CBN_SELENDCANCEL, CBN_SELENDOK, DefWindowProcW, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, MSG,
-    PostMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_DRAWITEM,
-    WM_ERASEBKGND, WM_PAINT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WS_CAPTION, WS_CLIPCHILDREN, WS_POPUP, WS_SYSMENU,
+    BN_CLICKED, DefWindowProcW, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, GetWindowRect, MSG, PostMessageW, SendMessageW,
+    SetForegroundWindow, SetWindowTextW, WM_APP, WM_CLOSE, WM_COMMAND, WM_DPICHANGED, WM_MOUSEWHEEL, WM_SETTINGCHANGE,
+    WM_SYSCOLORCHANGE, WS_EX_NOREDIRECTIONBITMAP,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, w};
 
 use super::app::window_icons;
-use super::controls::{Controls, Told, told};
-use super::paint::{self, Button, Look};
+use super::controls::{Told, told};
+use super::sheet::{Form as SheetForm, STYLE, Sheet};
 use super::tray::Icon;
-use super::window::{self, Spec, Window};
-use crate::consent;
+use super::window::{self, Monitor, Spec};
+use crate::ask_box::keep_inside;
 use crate::first_run::SETTLE;
 use crate::hotkey;
 use crate::models::{CHECKS, Form, PROVIDERS, keys};
 use crate::screens;
 use crate::secrets::{Secret, SecretStore};
-use crate::session::DRIVE_READY;
-use crate::settings::{CONFIRM_WAIT_S, Capture, Display, Settings};
-use crate::theme::Style;
-use crate::voice::{self, ENGINES, Voice};
+use crate::settings::{Capture, Display, Settings};
+pub use crate::settings_page::*;
+use crate::voice::{ENGINES, Voice};
+use crate::wave::Kind;
 
 pub const SETTINGS_CLASS: PCWSTR = w!("ParachuteSettings");
 
-const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_CLIPCHILDREN.0);
-/// The inside at 96 DPI.
-const WIDTH: i32 = 560;
-const HEIGHT: i32 = 500;
-
-pub const PAGE: i32 = 200;
-pub const PROVIDER: i32 = 210;
-pub const MODEL: i32 = 211;
-const ADDRESS: i32 = 212;
-const CHECK: i32 = 213;
-pub const SAVE: i32 = 214;
-const WHO: i32 = 215;
-/// Plus the row.
-pub const KEY_SET: i32 = 300;
-const KEY_DELETE: i32 = 320;
-const KEY_DELETE_LAST: i32 = 339;
-pub const ENTRY: i32 = 340;
-pub const ENTRY_SAVE: i32 = 341;
-const ENTRY_LEAVE: i32 = 342;
-pub const DELETE_ALL: i32 = 343;
-pub const DELETE_SURE: i32 = 344;
-pub const DELETE_NOT: i32 = 345;
-const SCREEN: i32 = 400;
-pub const ONE_APP: i32 = 401;
-const APP: i32 = 402;
-const HIDE: i32 = 403;
-const FORGET: i32 = 404;
-pub const WHICH_SCREEN: i32 = 405;
-pub const CONFIRM: i32 = 410;
-pub const WAIT: i32 = 411;
-pub const DRIVE: i32 = 412;
-pub const DRAW: i32 = 413;
-pub const DRIVE_YES: i32 = 414;
-pub const DRIVE_NO: i32 = 415;
-pub const OPEN_KEY: i32 = 420;
-pub const STOP_KEY: i32 = 421;
-pub const SHORTCUTS: i32 = 422;
-pub const TALK_KEY: i32 = 425;
-const OWN_BRAIN: i32 = 423;
-const SIGN_IN: i32 = 424;
-pub const VOICE: i32 = 430;
-pub const ENGINE: i32 = 431;
-pub const VOICE_YES: i32 = 432;
-pub const VOICE_NO: i32 = 433;
+const FORM: SheetForm = SheetForm {
+    radius: 28,
+    header: HEADER,
+    half: false,
+    // The only wave here is light, and nothing under it moves.
+    at_once: &[],
+    with: &[],
+};
 
 /// A button was pressed: its id, and which drawing it was in. It is posted,
-/// because the answer destroys the very button that sent it.
+/// because the answer may destroy the very button that sent it.
 const PRESSED: u32 = WM_APP + 1;
 /// Only draw again.
 const NOTHING: i32 = 0;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Page {
-    Model,
-    Keys,
-    Sharing,
-    Safety,
-    General,
-    Voice,
-}
-
-const PAGES: [(Page, &str); 6] = [
-    (Page::Model, "Model"),
-    (Page::Keys, "Keys"),
-    (Page::Sharing, "Sharing"),
-    (Page::Safety, "Safety"),
-    (Page::General, "General"),
-    (Page::Voice, "Voice"),
-];
 
 /// What the window needs of the app.
 pub struct Host {
@@ -127,28 +71,26 @@ pub struct Host {
 }
 
 struct Open {
-    window: Window,
-    controls: Controls,
-    look: RefCell<Look>,
+    sheet: Sheet,
     icons: RefCell<Option<[Icon; 2]>>,
     host: Host,
-    page: Cell<Page>,
+    tab: Cell<Tab>,
+    /// What is there in place of the page, and since when.
+    over: RefCell<Option<(Over, Instant)>>,
     form: RefCell<Form>,
     /// The key row whose field is open.
     entering: Cell<Option<usize>>,
     /// "Delete all" was pressed once.
     sure: Cell<bool>,
-    /// Since when the question before Drive is there.
-    asks_drive: Cell<Option<Instant>>,
-    /// The same before the microphone, and which speech-to-text it is about.
-    asks_voice: RefCell<Option<(Instant, String)>>,
     apps: RefCell<Vec<String>>,
     /// What the list of screens shows.
     screens: RefCell<Vec<(Display, String)>>,
-    /// Shortcuts that were not taken, as they were typed.
-    retyped: RefCell<Option<[String; 3]>>,
+    /// Which part of a long page is shown, of how many.
+    part: Cell<(usize, usize)>,
     /// What the last press led to; false: it went wrong.
     note: RefCell<Option<(bool, String)>>,
+    /// The fields get their text, and nobody types it.
+    filling: Cell<bool>,
     drawn: Cell<u16>,
 }
 
@@ -173,56 +115,49 @@ pub fn open(host: Host) -> Result<(), String> {
         class: SETTINGS_CLASS,
         title: w!("Parachute settings"),
         style: STYLE,
-        ex_style: WINDOW_EX_STYLE(0),
+        ex_style: WS_EX_NOREDIRECTIONBITMAP,
         rect: [0; 4],
         owner: None,
     })?;
     let at = window::pointer_monitor();
     let form = Form::new(&(host.settings)());
     let open = Rc::new(Open {
-        controls: Controls::new(window.hwnd),
-        look: RefCell::new(Look::new(at.dpi)),
         icons: RefCell::new(window_icons(window.hwnd)),
+        sheet: Sheet::new(window, at.dpi, FORM)?,
         host,
-        page: Cell::new(Page::Model),
+        tab: Cell::new(Tab::Model),
+        over: RefCell::default(),
         form: RefCell::new(form),
         entering: Cell::new(None),
         sure: Cell::new(false),
-        asks_drive: Cell::new(None),
-        asks_voice: RefCell::default(),
         apps: RefCell::default(),
         screens: RefCell::default(),
-        retyped: RefCell::default(),
+        part: Cell::new((0, 1)),
         note: RefCell::new(None),
+        filling: Cell::new(false),
         drawn: Cell::new(0),
-        window,
     });
     OPEN.set(Some(open.clone()));
-    open.layout();
-    let (width, height) = (open.look.borrow().px(WIDTH), open.look.borrow().px(HEIGHT));
-    at.centre(open.window.hwnd, STYLE, width, height);
+    open.layout_on(&at, How::default());
+    open.centre(&at);
     // A session captures nothing while a key is typed, and Windows keeps this
     // window out of every frame; if it cannot, the window does not show.
-    if !open.window.show(true) {
+    if !open.sheet.window.show(true) {
         close();
         return Err(
             "Windows cannot keep the settings window out of pictures of the screen, so it stays closed.".into(),
         );
     }
+    open.sheet.appear();
     open.front();
-    open.controls.focus(PROVIDER);
+    open.sheet.controls.focus(PROVIDER);
     Ok(())
 }
 
 /// Turn to where the user's voice is.
 pub fn show_voice() {
     if let Some(open) = current() {
-        open.post(
-            PAGE + PAGES
-                .iter()
-                .position(|(page, _)| *page == Page::Voice)
-                .unwrap_or_default() as i32,
-        );
+        open.post(Tab::Voice.id());
     }
 }
 
@@ -232,521 +167,144 @@ pub fn close() {
     }
 }
 
+/// Light crosses the window now. For tests.
+pub fn waving() -> bool {
+    current().is_some_and(|open| open.sheet.waving())
+}
+
 /// Tab, Enter and Esc in this window. True when `msg` is done with.
 pub fn takes(msg: &MSG) -> bool {
-    current().is_some_and(|open| open.controls.takes(msg))
+    current().is_some_and(|open| open.sheet.takes(msg))
 }
 
-/// Rows from the top of a page.
-struct Rows<'a> {
-    open: &'a Open,
-    look: &'a Look,
-    left: i32,
-    right: i32,
-    y: i32,
-}
-
-impl Rows<'_> {
-    fn space(&mut self, size: i32) {
-        self.y += self.look.px(size);
-    }
-
-    fn rect(&self, left: i32, width: i32, height: i32) -> RECT {
-        RECT {
-            left: self.left + self.look.px(left),
-            top: self.y,
-            right: (self.left + self.look.px(left + width)).min(self.right),
-            bottom: self.y + self.look.px(height),
-        }
-    }
-
-    fn text(&mut self, style: Style, text: &str) {
-        let r = self.rect(0, WIDTH, 0);
-        self.y += self.open.controls.text(self.look, style, text, r);
-    }
-
-    /// A name at the left of the next control, on the same line.
-    fn label(&self, text: &str) {
-        let mut r = self.rect(0, 128, 32);
-        r.top += self.look.px(7);
-        self.open.controls.text(self.look, Style::Body, text, r);
-    }
+/// How the window is drawn again.
+#[derive(Default)]
+struct How {
+    /// This part has to be in sight.
+    find: Option<i32>,
+    /// The fields show what is kept, not what was typed.
+    refill: bool,
+    /// Something was saved with this button.
+    saved: Option<i32>,
 }
 
 impl Open {
     fn front(&self) {
         // SAFETY: our own window.
         unsafe {
-            let _ = SetForegroundWindow(self.window.hwnd);
+            let _ = SetForegroundWindow(self.sheet.hwnd());
         }
     }
 
-    /// Make the controls of the open page.
-    fn layout(&self) {
-        let focused = self.controls.focused();
-        self.wipe_entry();
-        self.controls.clear();
-        let look = self.look.borrow();
-        let margin = look.px(24);
-        let mut rows = Rows {
-            open: self,
-            look: &look,
-            left: margin,
-            right: look.px(WIDTH) - margin,
-            y: look.px(16),
+    /// In the middle of the screen `on`.
+    fn centre(&self, on: &Monitor) {
+        let (w, h) = self.sheet.size();
+        if let Some((_, [left, top, right, bottom])) = on.sides() {
+            // Its top can always be reached.
+            let y = (top + bottom - h) / 2;
+            self.sheet.place(((left + right - w) / 2, y.max(top)));
+        }
+    }
+
+    fn layout(&self, how: How) {
+        self.layout_on(&Monitor::of(self.sheet.hwnd()), how);
+    }
+
+    /// Show what is open now. What stays on the page keeps what is typed in
+    /// it, and the keyboard.
+    fn layout_on(&self, on: &Monitor, how: How) {
+        let s = (self.host.settings)();
+        if self.tab.get() == Tab::Sharing {
+            self.screens
+                .replace(screens::choices(&capture::displays(), &s.display).0);
+        }
+        let saved: Vec<Option<bool>> = keys().iter().map(|(_, name)| self.host.keys.has(name).ok()).collect();
+        let made = {
+            let (over, form, note) = (self.over.borrow(), self.form.borrow(), self.note.borrow());
+            let (screens, apps) = (self.screens.borrow(), self.apps.borrow());
+            let dpi = i64::from(self.sheet.dpi().max(1));
+            let at_96 = |v: i32| (i64::from(v) * 96 / dpi) as i32;
+            let work = on
+                .sides()
+                .map(|(_, [left, top, right, bottom])| (at_96(right - left), at_96(bottom - top)));
+            let view = View {
+                tab: self.tab.get(),
+                over: over.as_ref().map(|(over, _)| over),
+                settings: &s,
+                form: &form,
+                saved: &saved,
+                entering: self.entering.get(),
+                sure: self.sure.get(),
+                screen: screens.iter().position(|(d, _)| *d == s.display).unwrap_or(0),
+                screens: &screens,
+                apps: &apps,
+                speech: s.speech(),
+                asked: self.asked_voice(),
+                note: note.as_ref().map(|(fine, note)| (*fine, note.as_str())),
+                part: self.part.get().0,
+                find: how.find,
+            };
+            page(&view, &self.sheet.sizes(), work.unwrap_or((i32::MAX, i32::MAX)))
         };
-        for (n, (page, name)) in PAGES.into_iter().enumerate() {
-            let r = rows.rect(n as i32 * 86, 80, 32);
-            let kind = Button::Page(page == self.page.get());
-            self.controls.button(&look, kind, name, PAGE + n as i32, r);
+        self.part.set((made.part, made.parts));
+        let controls = &self.sheet.controls;
+        let focused = controls.focused();
+        let there = FIELDS.map(|id| controls.get(id).is_some());
+        let size = self.sheet.size();
+        match how.saved.and_then(|id| self.sheet.middle_of(id)) {
+            Some(from) => self.sheet.set_waving(made.page, false, Kind::Saved, from),
+            None => {
+                self.sheet.end_wave();
+                self.sheet.set(made.page, false);
+            }
         }
-        rows.space(32 + 20);
-        match self.page.get() {
-            Page::Model => self.model_page(&mut rows),
-            Page::Keys => self.keys_page(&mut rows),
-            Page::Sharing => self.sharing_page(&mut rows),
-            Page::Safety if self.asks_drive.get().is_some() => self.drive_page(&mut rows),
-            Page::Safety => self.safety_page(&mut rows),
-            Page::General => self.general_page(&mut rows),
-            Page::Voice if self.asks_voice.borrow().is_some() => self.microphone_page(&mut rows),
-            Page::Voice => self.voice_page(&mut rows),
+        self.filling.set(true);
+        for (id, there) in FIELDS.into_iter().zip(there) {
+            if !there || how.refill {
+                controls.set(id, &self.kept(id, &s));
+            }
         }
-        if let Some((fine, note)) = &*self.note.borrow() {
-            rows.space(12);
-            rows.text(if *fine { Style::Body } else { Style::Problem }, note);
+        self.filling.set(false);
+        if self.sheet.size() != size {
+            self.stay(on);
         }
         self.drawn.set(self.drawn.get().wrapping_add(1));
-        // SAFETY: our own window.
-        unsafe {
-            let _ = InvalidateRect(Some(self.window.hwnd), None, true);
-        }
         // What had the keyboard may be gone; then the open page's name has it.
-        let page = PAGES.iter().position(|(page, _)| *page == self.page.get());
-        let page = PAGE + page.unwrap_or_default() as i32;
-        let there = self.controls.get(focused).is_some();
-        self.controls.focus(if there { focused } else { page });
-    }
-
-    fn model_page(&self, rows: &mut Rows) {
-        let form = self.form.borrow();
-        let look = rows.look;
-        let row = |rows: &mut Rows, name: &str| {
-            rows.label(name);
-            rows.rect(132, WIDTH, 32)
-        };
-        let r = row(rows, "Provider");
-        let names: Vec<String> = PROVIDERS.iter().map(|p| p.label.to_string()).collect();
-        self.controls.list(look, &names, form.provider, PROVIDER, r);
-        rows.space(42);
-        let r = row(rows, "Model");
-        self.controls.field(look, &form.model, MODEL, r, false);
-        rows.space(42);
-        if form.picked().is_some_and(|p| p.address.is_some()) {
-            let r = row(rows, "Address");
-            self.controls.field(look, &form.address, ADDRESS, r, false);
-            rows.space(42);
-        }
-        let r = row(rows, "Safety check");
-        let names: Vec<String> = CHECKS.iter().map(|(name, _)| name.to_string()).collect();
-        self.controls.list(look, &names, form.check, CHECK, r);
-        rows.space(38);
-        let below = rows.rect(132, WIDTH, 0);
-        rows.y += self.controls.text(
-            look,
-            Style::Muted,
-            "It looks at each step before the step happens. The rules on this computer always apply too.",
-            below,
-        );
-        rows.space(24);
-        // Changes while the user types, so it has room for the longest answer.
-        let r = rows.rect(0, WIDTH, 56);
-        self.controls.text_with_id(look, Style::Body, &self.who(&form), r, WHO);
-        rows.space(64);
-        let mut r = rows.rect(0, 104, 34);
-        let width = r.right - r.left;
-        (r.left, r.right) = (rows.right - width, rows.right);
-        self.controls.button(look, Button::Main, "Save", SAVE, r);
-        rows.space(34);
-    }
-
-    /// Who would receive data with what the form says now.
-    fn who(&self, form: &Form) -> String {
-        let settings = match form.apply(&(self.host.settings)()) {
-            Ok(settings) => settings,
-            Err(_) => return String::new(),
-        };
-        let names = consent::recipients(&settings);
-        let mut said = match names.is_empty() {
-            true => "Everything stays on this computer.".to_string(),
-            false => format!(
-                "Your screen and what you type go to {}. Parachute asks you before the first time.",
-                names.join(" and ")
-            ),
-        };
-        if let Some(p) = form.picked().filter(|p| p.key_needed)
-            && let Some(name) = p.key
-            && !self.host.keys.has(name).unwrap_or(false)
-        {
-            said += &format!(" There is no {} key yet: add it under Keys.", p.label);
-        }
-        said
-    }
-
-    fn keys_page(&self, rows: &mut Rows) {
-        let look = rows.look;
-        rows.text(
-            Style::Body,
-            "Keys are kept in Windows Credential Manager, on this computer only. A saved key is never shown again, and \
-             the model gets it only when it is the one you picked.",
-        );
-        rows.space(12);
-        let mut any = false;
-        for (n, (label, name)) in keys().into_iter().enumerate() {
-            let id = n as i32;
-            if self.entering.get() == Some(n) {
-                rows.label(label);
-                let r = rows.rect(132, 236, 32);
-                self.controls.field(look, "", ENTRY, r, true);
-                let r = rows.rect(376, 64, 32);
-                self.controls.button(look, Button::Main, "Save", ENTRY_SAVE, r);
-                let r = rows.rect(446, 66, 32);
-                self.controls.button(look, Button::Plain, "Cancel", ENTRY_LEAVE, r);
-            } else {
-                let mut r = rows.rect(0, 220, 32);
-                r.top += look.px(7);
-                self.controls.text(look, Style::Body, label, r);
-                let (state, saved) = match self.host.keys.has(name) {
-                    Ok(true) => ("Saved", true),
-                    Ok(false) => ("Not set", false),
-                    Err(_) => ("Cannot be read", true),
-                };
-                any |= saved;
-                let mut r = rows.rect(232, 110, 32);
-                r.top += look.px(8);
-                let style = if saved { Style::Body } else { Style::Muted };
-                self.controls.text(look, style, state, r);
-                let r = rows.rect(346, 80, 32);
-                let set = if saved { "Replace" } else { "Add" };
-                self.controls.button(look, Button::Plain, set, KEY_SET + id, r);
-                if saved {
-                    let r = rows.rect(432, 80, 32);
-                    self.controls.button(look, Button::Plain, "Delete", KEY_DELETE + id, r);
-                }
-            }
-            rows.space(38);
-        }
-        rows.space(6);
-        if self.sure.get() {
-            let mut r = rows.rect(0, 260, 32);
-            r.top += look.px(7);
-            self.controls
-                .text(look, Style::Problem, "Delete every key Parachute saved?", r);
-            let r = rows.rect(270, 116, 32);
-            self.controls.button(look, Button::Plain, "Delete them", DELETE_SURE, r);
-            let r = rows.rect(396, 116, 32);
-            self.controls.button(look, Button::Plain, "Keep them", DELETE_NOT, r);
-            rows.space(32);
-        } else if any {
-            let r = rows.rect(0, 170, 32);
-            self.controls
-                .button(look, Button::Plain, "Delete all saved keys", DELETE_ALL, r);
-            rows.space(32);
+        if focused != crate::layout::PLAIN && controls.get(focused).is_none() {
+            controls.focus(self.tab.get().id());
         }
     }
 
-    fn sharing_page(&self, rows: &mut Rows) {
-        let look = rows.look;
-        let s = (self.host.settings)();
-        let one = s.capture == Capture::App;
-        rows.text(Style::Heading, "What Parachute may see while it works");
-        rows.space(10);
-        let r = rows.rect(0, 160, 26);
-        self.controls.check(look, "A full screen:", !one, SCREEN, r, true);
-        let (screens, chosen) = screens::choices(&capture::displays(), &s.display);
-        let labels: Vec<String> = screens.iter().map(|(_, label)| label.clone()).collect();
-        let r = rows.rect(166, 240, 32);
-        self.controls.list(look, &labels, Some(chosen), WHICH_SCREEN, r);
-        self.screens.replace(screens);
-        rows.space(40);
-        let r = rows.rect(0, 160, 26);
-        self.controls.check(look, "Only this app:", one, ONE_APP, r, true);
-        let mut apps = freefall_windows::win::shareable_apps();
-        let more = s.private_app.iter().chain(&s.recent_private_apps);
-        for app in more {
-            if !apps.iter().any(|a| a.eq_ignore_ascii_case(app)) {
-                apps.push(app.clone());
-            }
+    /// The window has another size: all of it stays on the screen.
+    fn stay(&self, on: &Monitor) {
+        let mut r = RECT::default();
+        // SAFETY: our own window and a valid out pointer.
+        unsafe {
+            let _ = GetWindowRect(self.sheet.hwnd(), &mut r);
         }
-        let is = |app: &String| s.private_app.as_ref().is_some_and(|p| p.eq_ignore_ascii_case(app));
-        let chosen = apps.iter().position(is);
-        let r = rows.rect(166, 240, 32);
-        self.controls.list(look, &apps, chosen, APP, r);
-        self.apps.replace(apps);
-        rows.space(40);
-        rows.text(
-            Style::Muted,
-            "The list has the apps that are open now and those you picked before. Windows Terminal is left out: its tabs \
-             can hold other programs.",
-        );
-        rows.space(18);
-        let r = rows.rect(0, WIDTH, 26);
-        self.controls.check(
-            look,
-            "Black out password managers in every picture",
-            s.hide_password_managers,
-            HIDE,
-            r,
-            false,
-        );
-        rows.space(26 + 22);
-        rows.text(Style::Heading, "Who may receive it");
-        rows.space(6);
-        rows.text(
-            Style::Body,
-            "Parachute remembers the companies you agreed to. If you take that back, nothing is sent until you agree \
-             again.",
-        );
-        rows.space(10);
-        let r = rows.rect(0, 190, 32);
-        self.controls
-            .button(look, Button::Plain, "Forget what I agreed to", FORGET, r);
-        rows.space(32);
+        let there = (r.left, r.top);
+        let at = on.sides().map(|(_, work)| keep_inside(there, work, self.sheet.size()));
+        self.sheet.place(at.unwrap_or(there));
     }
 
-    /// A box to tick, and below it what that means.
-    fn choice(&self, rows: &mut Rows, label: &str, on: bool, id: i32, means: &str) {
-        let r = rows.rect(0, WIDTH, 26);
-        self.controls.check(rows.look, label, on, id, r, false);
-        rows.space(28);
-        let below = rows.rect(20, WIDTH, 0);
-        rows.y += self.controls.text(rows.look, Style::Muted, means, below);
-    }
-
-    fn safety_page(&self, rows: &mut Rows) {
-        let s = (self.host.settings)();
-        rows.text(Style::Heading, "Before a risky step");
-        rows.space(8);
-        self.choice(
-            rows,
-            "Ask me before risky steps",
-            s.confirm_risky,
-            CONFIRM,
-            "Such as sending, buying or deleting. When this is off, Parachute asks less often, but it still asks before \
-             the most serious ones.",
-        );
-        rows.space(16);
-        rows.label("Wait for my answer");
-        let waits: Vec<String> = CONFIRM_WAIT_S
-            .map(|n| {
-                if n == 1 {
-                    "1 second".into()
-                } else {
-                    format!("{n} seconds")
-                }
-            })
-            .collect();
-        let chosen = (s.confirm_wait_s - CONFIRM_WAIT_S.start()) as usize;
-        let r = rows.rect(148, 150, 32);
-        self.controls.list(rows.look, &waits, Some(chosen), WAIT, r);
-        rows.space(38);
-        rows.text(
-            Style::Muted,
-            "No answer in that time is a no. The countdown stops while your pointer is on the question.",
-        );
-        rows.space(26);
-        rows.text(Style::Heading, "On my screen");
-        rows.space(8);
-        self.choice(
-            rows,
-            "Let Parachute point and draw",
-            s.draw,
-            DRAW,
-            "It draws only over the app you share. Your own pointer never moves, and one Esc clears it all. With the full \
-             screen shared, it only points.",
-        );
-        rows.space(16);
-        rows.text(Style::Heading, "Drive");
-        rows.space(8);
-        self.choice(
-            rows,
-            "Let Parachute use my mouse and keyboard",
-            s.drive_consent,
-            DRIVE,
-            if !s.auto_start_brain {
-                "Only with the brain that Parachute starts itself: see General."
-            } else if DRIVE_READY {
-                "For apps that do not work in the background. Pressing Esc twice stops it."
-            } else {
-                "You can decide this now, but Drive itself is not part of this version yet."
-            },
-        );
-        // A yes can always be taken back.
-        if !s.auto_start_brain && !s.drive_consent {
-            self.controls.disable(DRIVE);
+    /// What a field shows before anybody types in it.
+    fn kept(&self, id: i32, s: &Settings) -> String {
+        match id {
+            MODEL => self.form.borrow().model.clone(),
+            ADDRESS => self.form.borrow().address.clone(),
+            OPEN_KEY => s.hotkey_open.to_string(),
+            STOP_KEY => s.hotkey_stop.map(|k| k.to_string()).unwrap_or_default(),
+            _ => s.hotkey_talk.to_string(),
         }
-        rows.space(4);
-    }
-
-    /// The question before Drive. Only its yes gives the consent.
-    fn drive_page(&self, rows: &mut Rows) {
-        rows.text(Style::Heading, "Let Parachute use your mouse and keyboard?");
-        rows.space(12);
-        for text in [
-            "In Drive, Parachute moves your own mouse pointer and types with your own keyboard, in the app you share. \
-             You cannot use them for something else while it works.",
-            "To stop it, press Esc twice, or just use your mouse or keyboard. Parachute lets go at once.",
-            "Esc may not reach Parachute while a program that runs as administrator is in front. Switch to another \
-             window first, then press Esc twice.",
-            "Its questions stay: it still asks you before risky steps.",
-        ] {
-            rows.text(Style::Body, text);
-            rows.space(12);
-        }
-        rows.text(
-            Style::Muted,
-            "It is off until you say yes, and you can switch it off here at any time.",
-        );
-        rows.space(20);
-        let r = rows.rect(0, 120, 34);
-        self.controls.button(rows.look, Button::Plain, "Not now", DRIVE_NO, r);
-        let r = rows.rect(132, 200, 34);
-        self.controls
-            .button(rows.look, Button::Main, "Yes, allow Drive", DRIVE_YES, r);
-        rows.space(34);
-    }
-
-    fn general_page(&self, rows: &mut Rows) {
-        let look = rows.look;
-        let s = (self.host.settings)();
-        rows.text(Style::Heading, "Shortcuts");
-        rows.space(8);
-        let stop = s.hotkey_stop.map(|k| k.to_string()).unwrap_or_default();
-        let kept = [s.hotkey_open.to_string(), stop, s.hotkey_talk.to_string()];
-        let [open, stop, talk] = self.retyped.take().unwrap_or(kept);
-        for (name, key, id) in [
-            ("Open Parachute", open, OPEN_KEY),
-            ("Stop a task", stop, STOP_KEY),
-            ("Hold to talk", talk, TALK_KEY),
-        ] {
-            rows.label(name);
-            let r = rows.rect(148, 220, 32);
-            self.controls.field(look, &key, id, r, false);
-            if id == TALK_KEY {
-                let mut r = rows.rect(0, 104, 32);
-                let width = r.right - r.left;
-                (r.left, r.right) = (rows.right - width, rows.right);
-                self.controls.button(look, Button::Main, "Save", SHORTCUTS, r);
-            }
-            rows.space(40);
-        }
-        rows.text(
-            Style::Muted,
-            "Write them like Ctrl+Alt+Space. \"Stop a task\" may stay empty: pressing Esc twice always stops.",
-        );
-        rows.space(22);
-        rows.text(Style::Heading, "Starting");
-        rows.space(8);
-        self.choice(
-            rows,
-            "Start Parachute when I sign in",
-            s.launch_at_login,
-            SIGN_IN,
-            "It waits next to the clock. Nothing runs and nothing is sent until you ask for something.",
-        );
-        rows.space(14);
-        self.choice(
-            rows,
-            "Let Parachute start its own brain",
-            s.auto_start_brain,
-            OWN_BRAIN,
-            "When this is off, it uses a brain that you started yourself, on port 8765. That brain decides who receives \
-             data, gets none of your saved keys, and can never drive.",
-        );
-        rows.space(4);
-    }
-
-    fn voice_page(&self, rows: &mut Rows) {
-        let look = rows.look;
-        let s = (self.host.settings)();
-        let speech = s.speech();
-        let usable: Vec<bool> = ENGINES
-            .iter()
-            .map(|e| self.host.keys.has(e.key).unwrap_or(false))
-            .collect();
-        rows.text(Style::Heading, "Talk to Parachute");
-        rows.space(8);
-        self.choice(
-            rows,
-            "Let me ask by voice",
-            speech.is_some(),
-            VOICE,
-            &format!(
-                "Hold {}, speak, and let go. Or press Talk in the box. A mark on the screen shows whenever the \
-                 microphone is open.",
-                s.hotkey_talk
-            ),
-        );
-        rows.space(18);
-        rows.label("Speech to text");
-        let names: Vec<String> = ENGINES.iter().map(|e| e.label.to_string()).collect();
-        let chosen = ENGINES.iter().position(|e| e.stt == s.voice.stt);
-        let r = rows.rect(148, 220, 32);
-        self.controls.list(look, &names, chosen, ENGINE, r);
-        rows.space(42);
-        let needs = chosen.filter(|n| !usable[*n]).map(|n| ENGINES[n].label);
-        if let Some(label) = needs {
-            let text = format!("This needs your {label} key. Add it under Keys first.");
-            rows.text(Style::Problem, &text);
-        } else if let Some(Speech::To(name)) = &speech {
-            rows.text(
-                Style::Body,
-                &format!("Your recordings go to {name}, which turns them into text."),
-            );
-        } else {
-            rows.text(Style::Muted, "Off. The microphone stays closed.");
-        }
-        rows.space(10);
-        if !s.auto_start_brain {
-            rows.text(
-                Style::Problem,
-                "Talking works only with the brain that Parachute starts itself: see General.",
-            );
-            rows.space(10);
-        }
-        // Off can always be chosen.
-        if speech.is_none() && needs.is_some() {
-            self.controls.disable(VOICE);
-        }
-    }
-
-    /// The question before the microphone. Only its yes gives the consent.
-    fn microphone_page(&self, rows: &mut Rows) {
-        let Some(to) = self.asked_voice() else { return };
-        let (title, texts) = voice::question(&to);
-        rows.text(Style::Heading, title);
-        rows.space(12);
-        for text in &texts {
-            rows.text(Style::Body, text);
-            rows.space(12);
-        }
-        rows.text(
-            Style::Muted,
-            "It is off until you say yes, and you can switch it off here at any time.",
-        );
-        rows.space(20);
-        let r = rows.rect(0, 120, 34);
-        self.controls.button(rows.look, Button::Plain, "Not now", VOICE_NO, r);
-        let r = rows.rect(132, 220, 34);
-        self.controls
-            .button(rows.look, Button::Main, "Yes, use my microphone", VOICE_YES, r);
-        rows.space(34);
     }
 
     /// Where the voice would go that the question is about.
     fn asked_voice(&self) -> Option<Speech> {
+        let over = self.over.borrow();
+        let Some((Over::Microphone(stt), _)) = over.as_ref() else {
+            return None;
+        };
         let s = (self.host.settings)();
-        let asked = self.asks_voice.borrow();
-        let (_, stt) = asked.as_ref()?;
         Some(speech_to(stt, &|vendor| s.base_urls.get(vendor).cloned()))
     }
 
@@ -759,10 +317,20 @@ impl Open {
         };
     }
 
-    fn pick_engine(&self) {
-        let Some(engine) = self.controls.chosen(ENGINE).and_then(|n| ENGINES.get(n)) else {
-            return;
-        };
+    /// Put this in place of the page.
+    fn show_over(&self, over: Over) {
+        self.over.replace(Some((over, Instant::now())));
+        self.part.set((0, 1));
+    }
+
+    /// A yes that comes as fast as the second click of a double click is none.
+    fn settled(&self) -> bool {
+        let over = self.over.borrow();
+        over.as_ref().is_some_and(|(_, since)| since.elapsed() >= SETTLE)
+    }
+
+    fn pick_engine(&self, n: usize) {
+        let Some(engine) = ENGINES.get(n) else { return };
         let s = (self.host.settings)();
         if engine.stt == s.voice.stt {
             return;
@@ -770,7 +338,7 @@ impl Open {
         // The yes was for another company. This one is asked about first, when
         // it could be used at all.
         if s.speech().is_some() && self.host.keys.has(engine.key).unwrap_or(false) {
-            self.asks_voice.replace(Some((Instant::now(), engine.stt.into())));
+            self.show_over(Over::Microphone(engine.stt.into()));
             return;
         }
         self.change(|s| {
@@ -779,18 +347,17 @@ impl Open {
         });
     }
 
-    fn save_shortcuts(&self) {
-        let typed = [OPEN_KEY, STOP_KEY, TALK_KEY].map(|id| self.controls.typed(id));
+    /// True when they are kept.
+    fn save_shortcuts(&self) -> bool {
+        let typed = [OPEN_KEY, STOP_KEY, TALK_KEY].map(|id| self.sheet.controls.typed(id));
         let mut s = (self.host.settings)();
         let result = hotkey::all(&typed[0], &typed[1], &typed[2]).and_then(|(open, stop, talk)| {
             (s.hotkey_open, s.hotkey_stop, s.hotkey_talk) = (open, stop, talk);
             (self.host.save)(s)
         });
-        self.say(result.map(|()| "Saved.".into()));
-        if let Some((false, _)) = *self.note.borrow() {
-            // What was typed stays there to be put right.
-            self.retyped.replace(Some(typed));
-        }
+        let kept = result.is_ok();
+        self.say(result.map(|()| "Saved. They work at once.".into()));
+        kept
     }
 
     fn say(&self, result: Result<String, String>) {
@@ -811,10 +378,12 @@ impl Open {
 
     /// Overwrite what is in the field for a key.
     fn wipe_entry(&self) {
-        let Some(field) = self.controls.get(ENTRY) else { return };
-        let mut units = self.controls.units(ENTRY);
-        self.controls.set(ENTRY, &"x".repeat(units.len()));
-        self.controls.set(ENTRY, "");
+        let Some(field) = self.sheet.controls.get(ENTRY) else {
+            return;
+        };
+        let mut units = self.sheet.controls.units(ENTRY);
+        self.sheet.controls.set(ENTRY, &"x".repeat(units.len()));
+        self.sheet.controls.set(ENTRY, "");
         // SAFETY: our own control; no pointers.
         unsafe {
             SendMessageW(field, EM_EMPTYUNDOBUFFER, None, None);
@@ -827,18 +396,23 @@ impl Open {
         // First, so that no picture is under way when the field shows.
         (self.host.key_field)(true);
         self.entering.set(Some(row));
-        self.layout();
-        self.controls.focus(ENTRY);
+        self.layout(How {
+            find: Some(ENTRY),
+            ..How::default()
+        });
+        self.sheet.controls.focus(ENTRY);
     }
 
     fn save_key(&self) {
         let Some(row) = self.entering.get() else { return };
         let (label, name) = keys()[row];
-        let mut units = self.controls.units(ENTRY);
+        let mut units = self.sheet.controls.units(ENTRY);
         // The secret owns the only text made here, and wipes it.
         let key = Secret::new(String::from_utf16_lossy(&units));
         wipe_units(&mut units);
         let saved = key.and_then(|key| self.host.keys.save(name, &key));
+        // Kept or not, it does not stay in the field.
+        self.wipe_entry();
         if saved.is_ok() {
             self.leave_key();
             (self.host.keys_changed)();
@@ -849,11 +423,14 @@ impl Open {
         });
     }
 
-    fn save_model(&self) {
+    /// True when it is kept.
+    fn save_model(&self) -> bool {
         let before = (self.host.settings)();
         let result = self.form.borrow().apply(&before);
-        let result = result.and_then(|s| (self.host.save)(s)).map(|()| "Saved.".to_string());
-        self.say(result);
+        let result = result.and_then(|s| (self.host.save)(s));
+        let kept = result.is_ok();
+        self.say(result.map(|()| "Saved.".into()));
+        kept
     }
 
     fn change(&self, change: impl FnOnce(&mut Settings)) {
@@ -865,10 +442,8 @@ impl Open {
         }
     }
 
-    /// The app chosen in the list is the one that is shared.
-    fn one_app(&self) {
-        let chosen = self.controls.chosen(APP);
-        let app = chosen.and_then(|n| self.apps.borrow().get(n).cloned());
+    /// Share only one app: this one, or the one that was picked before.
+    fn one_app(&self, app: Option<String>) {
         self.change(|s| {
             s.capture = Capture::App;
             if let Some(app) = app {
@@ -881,55 +456,118 @@ impl Open {
         }
     }
 
+    /// The apps that can be shared, and those that were picked before.
+    fn list_apps(&self) {
+        let s = (self.host.settings)();
+        let mut apps = freefall_windows::win::shareable_apps();
+        for app in s.private_app.iter().chain(&s.recent_private_apps) {
+            if !apps.iter().any(|a| a.eq_ignore_ascii_case(app)) {
+                apps.push(app.clone());
+            }
+        }
+        self.apps.replace(apps);
+    }
+
+    fn turn_to(&self, tab: Tab) {
+        self.leave_key();
+        self.sure.set(false);
+        self.over.take();
+        self.part.set((0, 1));
+        self.tab.set(tab);
+        self.form.replace(Form::new(&(self.host.settings)()));
+        let name = TABS.iter().find(|t| t.0 == tab).map_or("", |t| t.2);
+        // SAFETY: our own window and a string that outlives the call.
+        unsafe {
+            let title = HSTRING::from(format!("Parachute settings: {name}"));
+            let _ = SetWindowTextW(self.sheet.hwnd(), &title);
+        }
+    }
+
     fn pressed(&self, id: i32) {
-        // What a tick led to is still to be read.
+        // What a switch led to is still to be read.
         if id != NOTHING {
             self.note.replace(None);
         }
+        let mut how = How::default();
+        // This gets the keyboard afterwards.
+        let mut focus = None;
+        let row = |first: i32| (id - first) as usize;
         match id {
-            PROVIDER => {
-                if let Some(n) = self.controls.chosen(PROVIDER) {
-                    self.form.borrow_mut().pick(n, &(self.host.settings)());
-                }
+            CLOSE => return close(),
+            BACK => {
+                focus = match self.over.take() {
+                    Some((Over::Providers, _)) => Some(PROVIDER),
+                    Some((Over::Screens, _)) => Some(WHICH_SCREEN),
+                    Some((Over::Apps, _)) => Some(APP),
+                    _ => None,
+                };
+                self.part.set((0, 1));
             }
-            CHECK => self.form.borrow_mut().check = self.controls.chosen(CHECK),
-            APP => self.one_app(),
-            WHICH_SCREEN => {
-                let chosen = self.controls.chosen(WHICH_SCREEN);
-                let screen = chosen.and_then(|n| self.screens.borrow().get(n).cloned());
-                if let Some((screen, _)) = screen {
-                    self.change(|s| {
-                        s.capture = Capture::Screen;
-                        s.display = screen;
-                    });
-                }
+            MORE | EARLIER => {
+                // A key does not outlive its field.
+                self.leave_key();
+                let (part, parts) = self.part.get();
+                let next = if id == MORE { part + 1 } else { part.saturating_sub(1) };
+                self.part.set((next.min(parts - 1), parts));
+                let left = if next + 1 >= parts { EARLIER } else { MORE };
+                focus = Some(if next == 0 { MORE } else { left });
             }
             PAGE..PROVIDER => {
-                self.leave_key();
-                self.sure.set(false);
-                self.asks_drive.set(None);
-                self.asks_voice.take();
-                if let Some((page, _)) = PAGES.get((id - PAGE) as usize) {
-                    self.page.set(*page);
+                if let Some((tab, ..)) = TABS.get(row(PAGE)) {
+                    self.turn_to(*tab);
                 }
-                self.form.replace(Form::new(&(self.host.settings)()));
+                how.refill = true;
             }
-            SAVE => self.save_model(),
-            KEY_SET..KEY_DELETE => return self.enter_key((id - KEY_SET) as usize),
+            PROVIDER => {
+                self.show_over(Over::Providers);
+                let row = self.form.borrow().provider.unwrap_or(0) as i32;
+                focus = Some(PROVIDER_ROW + row);
+            }
+            PROVIDER_ROW..CHECK => {
+                if row(PROVIDER_ROW) < PROVIDERS.len() {
+                    self.form.borrow_mut().pick(row(PROVIDER_ROW), &(self.host.settings)());
+                }
+                self.over.take();
+                how.refill = true;
+                focus = Some(PROVIDER);
+            }
+            CHECK..EARLIER => {
+                if row(CHECK) < CHECKS.len() {
+                    self.form.borrow_mut().check = Some(row(CHECK));
+                }
+            }
+            SAVE => {
+                if self.save_model() {
+                    how.saved = Some(SAVE);
+                }
+            }
+            KEY_SET..KEY_DELETE => return self.enter_key(row(KEY_SET)),
             KEY_DELETE..=KEY_DELETE_LAST => {
-                let (label, name) = keys()[(id - KEY_DELETE) as usize];
+                let (label, name) = keys()[row(KEY_DELETE)];
                 self.leave_key();
                 let result = self.host.keys.delete(name);
                 (self.host.keys_changed)();
                 self.say(result.map(|()| format!("The {label} key is deleted.")));
             }
-            ENTRY_SAVE => self.save_key(),
-            ENTRY_LEAVE => self.leave_key(),
+            ENTRY_SAVE => {
+                let at = self.entering.get();
+                self.save_key();
+                // Where the field was, or in it once more.
+                focus = Some(self.entering.get().map_or(KEY_SET + at.unwrap_or(0) as i32, |_| ENTRY));
+            }
+            ENTRY_LEAVE => {
+                focus = self.entering.get().map(|row| KEY_SET + row as i32);
+                self.leave_key();
+            }
             DELETE_ALL => {
                 self.leave_key();
                 self.sure.set(true);
+                focus = Some(DELETE_NOT);
             }
-            DELETE_NOT => self.sure.set(false),
+            DELETE_NOT => {
+                self.sure.set(false);
+                focus = Some(DELETE_ALL);
+            }
             DELETE_SURE => {
                 self.sure.set(false);
                 // The seal of the voice settings goes too, and no key is left
@@ -939,31 +577,120 @@ impl Open {
                 (self.host.keys_changed)();
                 self.say(result.map(|()| "All saved keys are deleted.".into()));
             }
-            WAIT => {
-                if let Some(n) = self.controls.chosen(WAIT) {
-                    self.change(|s| s.confirm_wait_s = CONFIRM_WAIT_S.start() + n as u64);
+            SCREEN => self.change(|s| s.capture = Capture::Screen),
+            ONE_APP => {
+                self.one_app(None);
+                if (self.host.settings)().private_app.is_none() {
+                    focus = Some(APP);
                 }
             }
-            SHORTCUTS => self.save_shortcuts(),
-            DRIVE_NO => self.asks_drive.set(None),
+            WHICH_SCREEN => {
+                self.show_over(Over::Screens);
+                let display = (self.host.settings)().display;
+                let at = self.screens.borrow().iter().position(|(d, _)| *d == display);
+                focus = Some(SCREEN_ROW + at.unwrap_or(0) as i32);
+            }
+            APP => {
+                self.list_apps();
+                self.show_over(Over::Apps);
+                let own = (self.host.settings)().private_app.unwrap_or_default();
+                let at = self.apps.borrow().iter().position(|a| a.eq_ignore_ascii_case(&own));
+                let there = !self.apps.borrow().is_empty();
+                focus = Some(if there { APP_ROW + at.unwrap_or(0) as i32 } else { BACK });
+            }
+            SCREEN_ROW..APP_ROW => {
+                let screen = self.screens.borrow().get(row(SCREEN_ROW)).cloned();
+                if let Some((screen, _)) = screen {
+                    self.change(|s| {
+                        s.capture = Capture::Screen;
+                        s.display = screen;
+                    });
+                }
+                self.over.take();
+                focus = Some(WHICH_SCREEN);
+            }
+            APP_ROW.. => {
+                let app = self.apps.borrow().get(row(APP_ROW)).cloned();
+                self.over.take();
+                if app.is_some() {
+                    self.one_app(app);
+                }
+                focus = Some(APP);
+            }
+            FORGET => {
+                let mut s = (self.host.settings)();
+                Self::voice_off(&mut s);
+                let result = (self.host.save)(s).and_then(|()| (self.host.forget)());
+                self.say(result.map(|()| "Forgotten. Parachute asks again before anything is sent.".into()));
+            }
+            WAIT_LESS => self.change(|s| s.confirm_wait_s = wait(s.confirm_wait_s, -1)),
+            WAIT_MORE => self.change(|s| s.confirm_wait_s = wait(s.confirm_wait_s, 1)),
+            DRIVE if (self.host.settings)().drive_consent => self.change(|s| {
+                s.drive_consent = false;
+                if s.mode == Mode::Drive {
+                    s.mode = Mode::DryRun;
+                }
+            }),
+            DRIVE => {
+                // Nothing is kept yet: the question comes first.
+                self.show_over(Over::Drive);
+                focus = Some(DRIVE_NO);
+            }
+            DRIVE_NO => {
+                self.over.take();
+                focus = Some(DRIVE);
+            }
             DRIVE_YES => {
-                // The second click of a double click is no yes.
-                if self.asks_drive.get().is_none_or(|since| since.elapsed() < SETTLE) {
+                if !self.settled() || !self.is_over(&Over::Drive) {
                     return;
                 }
-                self.asks_drive.set(None);
+                self.over.take();
                 self.change(|s| s.drive_consent = true);
+                focus = Some(DRIVE);
             }
-            ENGINE => self.pick_engine(),
-            VOICE_NO => drop(self.asks_voice.take()),
+            SHORTCUTS => {
+                if self.save_shortcuts() {
+                    (how.saved, how.refill) = (Some(SHORTCUTS), true);
+                }
+            }
+            LOOK..LIGHT => {
+                if let Some((look, _)) = LOOKS.get(row(LOOK)) {
+                    self.change(|s| s.look = *look);
+                }
+            }
+            HIDE | CONFIRM | DRAW | LIGHT | OWN_BRAIN | SIGN_IN => self.change(|s| {
+                let switch = match id {
+                    HIDE => &mut s.hide_password_managers,
+                    CONFIRM => &mut s.confirm_risky,
+                    DRAW => &mut s.draw,
+                    LIGHT => &mut s.wave,
+                    OWN_BRAIN => &mut s.auto_start_brain,
+                    _ => &mut s.launch_at_login,
+                };
+                *switch = !*switch;
+            }),
+            VOICE if (self.host.settings)().speech().is_some() => self.change(Self::voice_off),
+            VOICE => {
+                // Nothing is kept yet: the question comes first.
+                self.show_over(Over::Microphone((self.host.settings)().voice.stt));
+                focus = Some(VOICE_NO);
+            }
+            ENGINE..LOOK => {
+                self.pick_engine(row(ENGINE));
+                if self.over.borrow().is_some() {
+                    focus = Some(VOICE_NO);
+                }
+            }
+            VOICE_NO => {
+                self.over.take();
+                focus = Some(VOICE);
+            }
             VOICE_YES => {
-                // The second click of a double click is no yes.
-                let settled = |(since, _): &(Instant, String)| since.elapsed() >= SETTLE;
-                if !self.asks_voice.borrow().as_ref().is_some_and(settled) {
+                let to = self.asked_voice();
+                if !self.settled() || to.is_none() {
                     return;
                 }
-                let to = self.asked_voice();
-                if let Some((_, stt)) = self.asks_voice.take() {
+                if let Some((Over::Microphone(stt), _)) = self.over.take() {
                     self.change(|s| {
                         s.voice = Voice {
                             on: true,
@@ -972,21 +699,30 @@ impl Open {
                         }
                     });
                 }
-            }
-            FORGET => {
-                let mut s = (self.host.settings)();
-                Self::voice_off(&mut s);
-                let result = (self.host.save)(s).and_then(|()| (self.host.forget)());
-                self.say(result.map(|()| "Forgotten. Parachute asks again before anything is sent.".into()));
+                focus = Some(VOICE);
             }
             _ => {}
         }
-        self.layout();
-        if id == DRIVE && self.asks_drive.get().is_some() {
-            self.controls.focus(DRIVE_NO);
+        how.find = focus;
+        self.layout(how);
+        if let Some(id) = focus.filter(|id| self.sheet.controls.get(*id).is_some()) {
+            self.sheet.controls.focus(id);
         }
-        if [VOICE, ENGINE].contains(&id) && self.asks_voice.borrow().is_some() {
-            self.controls.focus(VOICE_NO);
+    }
+
+    fn is_over(&self, what: &Over) -> bool {
+        self.over.borrow().as_ref().is_some_and(|(over, _)| over == what)
+    }
+
+    /// Esc: out of what is open, one at a time.
+    fn escape(&self) {
+        let over = self.over.borrow().as_ref().map(|(over, _)| over.clone());
+        match over {
+            _ if self.entering.get().is_some() => self.post(ENTRY_LEAVE),
+            Some(Over::Drive) => self.post(DRIVE_NO),
+            Some(Over::Microphone(_)) => self.post(VOICE_NO),
+            Some(_) => self.post(BACK),
+            None => close(),
         }
     }
 
@@ -994,7 +730,7 @@ impl Open {
         let which = id as usize | usize::from(self.drawn.get()) << 16;
         // SAFETY: our own window; no pointers.
         unsafe {
-            let _ = PostMessageW(Some(self.window.hwnd), PRESSED, WPARAM(which), LPARAM(0));
+            let _ = PostMessageW(Some(self.sheet.hwnd()), PRESSED, WPARAM(which), LPARAM(0));
         }
     }
 
@@ -1007,78 +743,43 @@ impl Open {
             (OPEN_KEY | STOP_KEY | TALK_KEY, 0) => self.post(SHORTCUTS),
             (MODEL | ADDRESS | ENTRY | OPEN_KEY | STOP_KEY | TALK_KEY, EN_SETFOCUS | EN_KILLFOCUS) => {
                 // The frame around it changes.
-                // SAFETY: our own window.
-                unsafe {
-                    let _ = InvalidateRect(Some(self.window.hwnd), None, false);
+                self.sheet.repaint();
+            }
+            (MODEL | ADDRESS | OPEN_KEY | STOP_KEY | TALK_KEY, EN_CHANGE) if !self.filling.get() => {
+                // What was saved is not what is there now.
+                let said = self.note.take().is_some();
+                let form = matches!(id, MODEL | ADDRESS);
+                if form {
+                    let text = self.sheet.controls.typed(id);
+                    let mut form = self.form.borrow_mut();
+                    match id {
+                        MODEL => form.model = text,
+                        _ => form.address = text,
+                    }
+                }
+                // Who receives data may be another one.
+                if said || form {
+                    self.layout(How::default());
                 }
             }
-            (MODEL | ADDRESS, EN_CHANGE) => {
-                let text = self.controls.typed(id);
-                // Also sent while the page is being made.
-                let Ok(mut form) = self.form.try_borrow_mut() else {
-                    return;
-                };
-                match id {
-                    MODEL => form.model = text,
-                    _ => form.address = text,
-                }
-                self.controls.set(WHO, &self.who(&form));
-            }
-            // Not while the user walks through an open list: when they chose.
-            (PROVIDER | CHECK | APP | WHICH_SCREEN | WAIT | ENGINE, CBN_SELENDOK) => self.post(id),
-            (PROVIDER | CHECK | APP | WHICH_SCREEN | WAIT | ENGINE, CBN_SELENDCANCEL) => self.post(NOTHING),
-            (SCREEN, BN_CLICKED) => {
-                self.change(|s| s.capture = Capture::Screen);
-                self.post(NOTHING);
-            }
-            (ONE_APP, BN_CLICKED) => self.post(APP),
-            (DRIVE, BN_CLICKED) => {
-                if self.controls.checked(DRIVE) {
-                    // Nothing is kept yet: the question comes first.
-                    self.asks_drive.set(Some(Instant::now()));
-                } else {
-                    self.change(|s| {
-                        s.drive_consent = false;
-                        if s.mode == Mode::Drive {
-                            s.mode = Mode::DryRun;
-                        }
-                    });
-                }
-                self.post(DRIVE);
-            }
-            (VOICE, BN_CLICKED) => {
-                if self.controls.checked(VOICE) {
-                    // Nothing is kept yet: the question comes first.
-                    let stt = (self.host.settings)().voice.stt;
-                    self.asks_voice.replace(Some((Instant::now(), stt)));
-                } else {
-                    self.change(Self::voice_off);
-                }
-                self.post(VOICE);
-            }
-            (HIDE | CONFIRM | DRAW | OWN_BRAIN | SIGN_IN, BN_CLICKED) => {
-                let on = self.controls.checked(id);
-                self.change(|s| match id {
-                    HIDE => s.hide_password_managers = on,
-                    CONFIRM => s.confirm_risky = on,
-                    DRAW => s.draw = on,
-                    OWN_BRAIN => s.auto_start_brain = on,
-                    _ => s.launch_at_login = on,
-                });
-                self.post(NOTHING);
-            }
+            // A switch or a choice was pressed, or has the keyboard at Enter.
+            (_, BN_CLICKED) if !FIELDS.contains(&id) => self.post(id),
             _ => {}
         }
     }
 
     fn restyle(&self, dpi: u32) {
-        // The field for a key does not outlive its fonts.
+        // The field for a key does not outlive its letters.
         self.leave_key();
-        let old = self.look.replace(Look::new(dpi));
-        self.layout();
-        drop(old);
+        if let Err(e) = self.sheet.restyle(dpi) {
+            eprintln!("settings: {e}");
+        }
+        self.layout(How::default());
     }
 }
+
+/// These keep what the user types until it is saved.
+const FIELDS: [i32; 5] = [MODEL, ADDRESS, OPEN_KEY, STOP_KEY, TALK_KEY];
 
 /// Overwrite what a field gave us.
 fn wipe_units(units: &mut [u16]) {
@@ -1088,43 +789,39 @@ fn wipe_units(units: &mut [u16]) {
 }
 
 extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    let Some(open) = current().filter(|o| o.window.hwnd == hwnd) else {
+    let Some(open) = current().filter(|o| o.sheet.hwnd() == hwnd) else {
         // SAFETY: default handling.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     };
     match msg {
-        WM_PAINT => paint::paint(hwnd, &open.look.borrow(), |c| open.controls.frames(c)),
-        // WM_PAINT covers all of it.
-        WM_ERASEBKGND => return LRESULT(1),
-        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => return open.controls.colors(&open.look.borrow(), wparam, lparam),
-        WM_DRAWITEM => open.controls.draw(&open.look.borrow(), lparam),
-        WM_COMMAND => match told(wparam, &open.controls) {
+        WM_COMMAND => match told(wparam, &open.sheet.controls) {
             Told::Pressed(id) => open.post(id),
-            Told::Escape if open.entering.get().is_some() => open.post(ENTRY_LEAVE),
-            Told::Escape if open.asks_drive.get().is_some() => open.post(DRIVE_NO),
-            Told::Escape if open.asks_voice.borrow().is_some() => open.post(VOICE_NO),
-            Told::Escape => close(),
+            Told::Escape => open.escape(),
             Told::Other(id, code) => open.other(id, code),
         },
         WM_CLOSE => close(),
         PRESSED if wparam.0 >> 16 == usize::from(open.drawn.get()) => open.pressed((wparam.0 & 0xFFFF) as i32),
         PRESSED => {}
-        WM_DPICHANGED => {
-            // SAFETY: Windows passes the rectangle it suggests; our own window.
-            unsafe {
-                let r = *(lparam.0 as *const RECT);
-                let flags = SWP_NOZORDER | SWP_NOACTIVATE;
-                let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, flags);
+        WM_MOUSEWHEEL => {
+            let up = (wparam.0 >> 16) as u16 as i16 > 0;
+            let (part, parts) = open.part.get();
+            if if up { part > 0 } else { part + 1 < parts } {
+                open.post(if up { EARLIER } else { MORE });
             }
+        }
+        WM_DPICHANGED => {
+            // SAFETY: Windows passes the rectangle it suggests.
+            let r = unsafe { *(lparam.0 as *const RECT) };
             open.icons.replace(window_icons(hwnd));
             open.restyle((wparam.0 & 0xFFFF) as u32);
+            open.sheet.place((r.left, r.top));
         }
-        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
-            let dpi = open.look.borrow().dpi;
-            open.restyle(dpi);
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => open.restyle(open.sheet.dpi()),
+        _ => {
+            let answer = open.sheet.message(msg, wparam, lparam);
+            // SAFETY: default handling for everything else.
+            return answer.unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) });
         }
-        // SAFETY: default handling for everything else.
-        _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
     LRESULT(0)
 }

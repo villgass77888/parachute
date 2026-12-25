@@ -33,8 +33,8 @@ use freefall_windows_app::settings::Settings;
 use freefall_windows_app::voice::Voice;
 use freefall_windows_app::win::mark::{self, MARK_CLASS};
 use freefall_windows_app::win::settings_window::{
-    self, DELETE_ALL, DELETE_NOT, DELETE_SURE, ENGINE, ENTRY, ENTRY_SAVE, Host, KEY_SET, ONE_APP, PAGE, PROVIDER, SAVE,
-    VOICE, VOICE_NO, VOICE_YES,
+    self, DELETE_ALL, DELETE_NOT, DELETE_SURE, ENGINE, ENTRY, ENTRY_SAVE, Host, KEY_SET, ONE_APP, PAGE, PROVIDER,
+    PROVIDER_ROW, SAVE, VOICE, VOICE_NO, VOICE_YES,
 };
 use freefall_windows_app::win::window::{self, Spec, Window};
 use freefall_windows_app::win::{PILL_CLASS, SETTINGS_CLASS, WINDOW_CLASS, ask_box, pill};
@@ -50,16 +50,15 @@ use windows::Win32::Graphics::DirectComposition::{
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{CreateSolidBrush, UpdateWindow};
-use windows::Win32::UI::Controls::{COMBOBOXINFO, GetComboBoxInfo};
 use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BM_CLICK, CB_SETCURSEL, CB_SHOWDROPDOWN, CBN_SELENDOK, DefWindowProcW, DispatchMessageW, FindWindowExW,
-    GetCursorPos, GetDlgItem, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW,
-    RegisterClassW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
-    SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-    WINDOW_EX_STYLE, WM_CHAR, WM_COMMAND, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP, WindowFromPoint,
+    BM_CLICK, DefWindowProcW, DispatchMessageW, FindWindowExW, GetCursorPos, GetDlgItem, GetForegroundWindow,
+    GetWindowDisplayAffinity, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetLayeredWindowAttributes, SetWindowDisplayAffinity,
+    SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_EX_STYLE, WM_CHAR, WM_COMMAND, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_OVERLAPPEDWINDOW, WS_POPUP, WindowFromPoint,
 };
 use windows::core::{Interface, PCWSTR, w};
 
@@ -577,7 +576,7 @@ fn open_settings(told: &Rc<Told>, keys: &Rc<secrets::Fake>) -> HWND {
     let hwnd = own_window(SETTINGS_CLASS);
     let flags = SWP_NOSIZE | SWP_NOACTIVATE;
     // SAFETY: a window of this thread.
-    unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 160, 120, 0, 0, flags) }.unwrap();
+    unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 120, 96, 0, 0, flags) }.unwrap();
     settle();
     hwnd
 }
@@ -653,14 +652,8 @@ fn the_voice_page_asks_first_and_is_in_no_frame() {
     assert_eq!(told.settings.borrow().speech(), Some(agreed.clone()));
 
     // Another company is a new question; no keeps the old one.
-    let pick = |n: usize| {
-        // SAFETY: messages without pointers, to this thread's windows.
-        unsafe {
-            SendMessageW(control(ENGINE), CB_SETCURSEL, Some(WPARAM(n)), None);
-            let chosen = WPARAM(ENGINE as usize | (CBN_SELENDOK as usize) << 16);
-            SendMessageW(hwnd, WM_COMMAND, Some(chosen), None);
-        }
-        settle();
+    let pick = |n: i32| {
+        click(ENGINE + n);
     };
     keys.save("GEMINI_API_KEY", &made_up("two")).unwrap();
     pick(1);
@@ -696,7 +689,7 @@ fn the_settings_and_a_key_being_typed_are_in_no_frame() {
     let mut screen = runtime.backends(None, false).unwrap();
     // Larger than the settings window, so that its shadow falls inside too,
     // and within the smallest display it runs on: GitHub's is 1024 x 768.
-    let behind = [100, 60, 800, 690];
+    let behind = [40, 16, 920, 720];
     let own = window::create(&Spec {
         class: w!("ParachuteProbe"),
         title: w!("behind the settings"),
@@ -731,36 +724,14 @@ fn the_settings_and_a_key_being_typed_are_in_no_frame() {
         settle();
     };
 
-    // The provider's list drops down as a window of its own.
-    let mut info = COMBOBOXINFO {
-        cbSize: size_of::<COMBOBOXINFO>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: a control of this thread; a sized out structure.
-    unsafe {
-        SendMessageW(control(PROVIDER), CB_SHOWDROPDOWN, Some(WPARAM(1)), None);
-        GetComboBoxInfo(control(PROVIDER), &mut info).unwrap();
-        assert!(IsWindowVisible(info.hwndList).as_bool());
-    }
-    settle();
+    // The list of providers takes the place of the page, in the same window.
+    press(PROVIDER);
     let list = magenta_in(&mut screen, behind);
-    println!(
-        "the model page with its list open: {list}, list left out: {}",
-        left_out(info.hwndList)
-    );
-    // SAFETY: as above.
-    unsafe { SendMessageW(control(PROVIDER), CB_SHOWDROPDOWN, Some(WPARAM(0)), None) };
-    settle();
-    assert_eq!(list, 1.0, "neither the window nor its list");
+    println!("the list of providers: {list}");
+    assert_eq!(list, 1.0);
 
     // Pick OpenAI and save.
-    // SAFETY: as above.
-    unsafe {
-        SendMessageW(control(PROVIDER), CB_SETCURSEL, Some(WPARAM(1)), None);
-        let chosen = WPARAM(PROVIDER as usize | (CBN_SELENDOK as usize) << 16);
-        SendMessageW(hwnd, WM_COMMAND, Some(chosen), None);
-    }
-    settle();
+    press(PROVIDER_ROW + 1);
     press(SAVE);
     assert_eq!(told.settings.borrow().provider.as_deref(), Some("openai:gpt-6-luna"));
 

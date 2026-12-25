@@ -763,6 +763,11 @@ impl App {
             let _ = at_sign_in(&new, &old);
             return Err(why);
         }
+        if (new.look, new.wave) != (old.look, old.wave) {
+            glass::want(new.look);
+            glass::want_wave(new.wave);
+            window::dress_again();
+        }
         let change = self.compare(&new);
         self.compared(&new, change);
         self.on(Event::SettingsChanged(Box::new(new), change));

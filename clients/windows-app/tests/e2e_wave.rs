@@ -17,8 +17,10 @@ use freefall_client_core::consent::Request;
 use freefall_windows::keys::EXTRA_INFO;
 use freefall_windows_app::ask_box::{ANSWER, CLOSE, COPY, FIELD, SEND, STOP, View};
 use freefall_windows_app::pill::Question;
+use freefall_windows_app::secrets;
+use freefall_windows_app::settings::Settings;
 use freefall_windows_app::shell::{Event, MODES};
-use freefall_windows_app::win::{ask_box, glass, pages, pill};
+use freefall_windows_app::win::{SETTINGS_CLASS, ask_box, glass, pages, pill, settings_window};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_RETURN;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -36,7 +38,7 @@ fn pump() {
     // SAFETY: this thread's own messages.
     unsafe {
         while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-            if !ask_box::takes(&msg) && !pages::takes(&msg) {
+            if !ask_box::takes(&msg) && !pages::takes(&msg) && !settings_window::takes(&msg) {
                 DispatchMessageW(&msg);
             }
         }
@@ -256,6 +258,81 @@ fn it_is_only_a_picture_and_what_cannot_be_seen_does_not_count() {
     assert_eq!(b.solid(FIELD), 255);
     assert_eq!(b.click(SEND, 0), ask(&text, false));
     ask_box::close();
+}
+
+#[test]
+fn the_settings_send_it_when_they_are_saved() {
+    use settings_window::{DRIVE, DRIVE_NO, MODEL, PAGE, SAVE};
+    if !real_desktop() {
+        return;
+    }
+    let _runtime = freefall_windows::win::Runtime::new().unwrap();
+    glass::want_wave(true);
+    settings_window::register().unwrap();
+    let kept = Rc::new(RefCell::new(Settings {
+        provider: Some("anthropic:claude-haiku-5-5".into()),
+        ..Settings::default()
+    }));
+    let saved = Rc::new(RefCell::new(0));
+    settings_window::open(settings_window::Host {
+        settings: Box::new({
+            let kept = kept.clone();
+            move || kept.borrow().clone()
+        }),
+        save: Box::new({
+            let (kept, saved) = (kept.clone(), saved.clone());
+            move |new| {
+                kept.replace(new);
+                *saved.borrow_mut() += 1;
+                Ok(())
+            }
+        }),
+        keys: Box::new(secrets::Fake::default()),
+        keys_changed: Box::new(|| ()),
+        key_field: Box::new(|_| ()),
+        forget: Box::new(|| Ok(())),
+    })
+    .unwrap();
+    // SAFETY: a static name.
+    let hwnd = unsafe { FindWindowW(SETTINGS_CLASS, None) }.unwrap();
+    // SAFETY: our own window.
+    let control = |id: i32| unsafe { GetDlgItem(Some(hwnd), id) }.unwrap();
+    let click = |id: i32| {
+        let mut r = RECT::default();
+        // SAFETY: our own control and a valid out pointer.
+        unsafe { GetWindowRect(control(id), &mut r) }.unwrap();
+        let at = POINT {
+            x: (r.left + r.right) / 2,
+            y: (r.top + r.bottom) / 2,
+        };
+        click::click(control(id), at, 0, &mut pump);
+        pump();
+    };
+    wait(300);
+    click(SAVE);
+    assert_eq!(*saved.borrow(), 1);
+    assert!(settings_window::waving());
+    click(SAVE);
+    assert_eq!(*saved.borrow(), 1, "once, however fast one presses");
+
+    // What is typed meanwhile can be seen: it is over at once.
+    // SAFETY: a control of this thread; no pointers.
+    unsafe { SendMessageW(control(MODEL), WM_CHAR, Some(WPARAM('x' as usize)), Some(LPARAM(0))) };
+    assert!(!settings_window::waving());
+    click(SAVE);
+    assert_eq!(*saved.borrow(), 2);
+    assert!(kept.borrow().provider.as_ref().unwrap().contains('x'));
+    wait(OVER);
+    assert!(!settings_window::waving());
+
+    // None on the way to a question, and none for its answer.
+    for id in [PAGE + 3, DRIVE, DRIVE_NO] {
+        click(id);
+        assert!(!settings_window::waving(), "{id}");
+        wait(200);
+    }
+    assert_eq!(*saved.borrow(), 2);
+    settings_window::close();
 }
 
 #[test]
