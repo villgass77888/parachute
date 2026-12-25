@@ -3,8 +3,10 @@
 //! whether it may be shown, and what is on the screen now. A drawing never acts
 //! and never asks for a secret.
 
+pub mod answer;
 pub mod board;
 mod parse;
+pub mod place;
 pub mod text;
 
 pub use parse::parse;

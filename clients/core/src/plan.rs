@@ -20,12 +20,28 @@ impl Mapping {
         if px < 0 || py < 0 || px >= w as i64 || py >= h as i64 {
             return Err("bad_command: point outside the frame".into());
         }
-        let sx = self.region[2] / w as f64;
-        let sy = self.region[3] / h as f64;
+        let (sx, sy) = self.scale();
         Ok((
             self.region[0] + (px as f64 + 0.5) * sx,
             self.region[1] + (py as f64 + 0.5) * sy,
         ))
+    }
+
+    /// Global points for one pixel of the frame, across and down.
+    pub fn scale(&self) -> (f64, f64) {
+        let [w, h] = self.frame;
+        (self.region[2] / f64::from(w), self.region[3] / f64::from(h))
+    }
+
+    /// The area `[x, y, w, h]` of the frame, with all of its pixels.
+    pub fn area(&self, [x, y, w, h]: [i64; 4]) -> [f64; 4] {
+        let (sx, sy) = self.scale();
+        [
+            self.region[0] + x as f64 * sx,
+            self.region[1] + y as f64 * sy,
+            w as f64 * sx,
+            h as f64 * sy,
+        ]
     }
 }
 
@@ -259,6 +275,8 @@ mod tests {
         assert_eq!(MAP.to_global(1279, 799).unwrap(), (739.75, 449.75));
         assert!(MAP.to_global(1280, 0).is_err());
         assert!(MAP.to_global(-1, 0).is_err());
+        assert_eq!(MAP.area([0, 0, 1280, 800]), MAP.region);
+        assert_eq!(MAP.area([10, 20, 30, 40]), [105.0, 60.0, 15.0, 20.0]);
     }
 
     #[test]

@@ -873,3 +873,33 @@ tests do not wait. Ported: the board cases of `DrawTests.swift`, and from
 `DrawClientTests.swift` the ones about limits and pausing. The ones about clicks,
 following and events are not ported: nothing here is clicked or followed, and the
 events are PR 20.
+
+---
+
+## Phase 1, PR 18: the draw model, places and layout (25 December 2026)
+
+Branch `windows/p1-18-draw-layout`, on top of PR 17. Still nothing on screen.
+
+- `draw/place.rs`: from frame pixels to global physical pixels (`plan::Mapping`
+  gained `scale` and `area`), shapes on an element, where labels and cards go, the
+  lines to trace, arrow heads, the pace of ink, and `covers`: every part of the
+  screen a drawing takes, for the password check in PR 20.
+- `draw/answer.rs`: the Markdown of a written answer, and the same as plain text.
+- `TextMeasure`: whoever draws measures the text. The tests use letters of a fixed
+  width.
+
+**Different from the Mac:**
+- Lengths in points are multiplied by the scale of the monitor the drawing is on.
+  Positions already are physical pixels.
+- All curves are cut into short straight pieces here, so drawing part of a line,
+  its bounds and the password check all use the same line.
+- Labels and cards are always moved inside the screen. A card is never higher than
+  the screen.
+- An answer has no place: PR 21 shows it in the ask box, so it covers nothing.
+- `icon=` is read and checked, but no icon is drawn: the names are Apple's symbols
+  and the schema lets other clients show none.
+- Each drawn word leaves room for Parachute's mark, and a card for a line that says
+  "Parachute", so that nothing drawn passes for another app's.
+
+Ported: the geometry and answer cases of `DrawTests.swift`. Panels and Retina
+pixel snapping are the Mac's own and are not ported.
