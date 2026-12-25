@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends};
+use crate::backend::{AxAction, Backends, Overlay};
 use crate::confirm::{self, End};
+use crate::draw::board::Board;
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::owner;
@@ -24,6 +25,8 @@ use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent, UserEventKind};
 use crate::transport::{Incoming, Transport};
 use crate::typed::without_typed_text;
+
+mod show;
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -217,6 +220,11 @@ pub struct Client<T: Transport> {
     /// The last element line acted on a password field (`focus #N`,
     /// `press #N`, a confirmed `type #N`).
     secure_focus: bool,
+    /// What draws on the screen ([`Client::set_overlay`]), and what is drawn.
+    overlay: Option<Box<dyn Overlay>>,
+    board: Board,
+    /// Labels of `point` lines that are read in the ask box, not on the screen.
+    pub pointed: Vec<String>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -256,6 +264,9 @@ impl<T: Transport> Client<T> {
             confirm: None,
             clicked: None,
             secure_focus: false,
+            overlay: None,
+            board: Board::default(),
+            pointed: Vec::new(),
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -497,6 +508,7 @@ impl<T: Transport> Client<T> {
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
         let event = self.pump_one(timeout)?;
         self.expire_confirm()?;
+        self.expire_drawings();
         Ok(event)
     }
 
@@ -701,9 +713,12 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        // Said, waited or shown, never input: before the mode gate, so guide
+        // mode gets them too.
+        if let Line::Show(show) = &line {
+            return self.show(c, show);
+        }
         if !line.posts_input() {
-            // Said, waited or shown, never input: before the mode gate, so
-            // guide mode gets them too. Show lines are read, not drawn yet.
             return Ok(json!({ "via": "noop" }));
         }
         let target = self.binding();
@@ -722,13 +737,7 @@ impl<T: Transport> Client<T> {
         if let Line::Open { target } = &line {
             return self.open(target);
         }
-        let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
-        let mapping = self
-            .frames
-            .iter()
-            .find(|(s, _)| *s == seq)
-            .map(|(_, m)| *m)
-            .ok_or("no_frame_mapping")?;
+        let mapping = self.mapping(c)?;
         let events = plan::plan(&line, &mapping)?;
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
@@ -755,6 +764,13 @@ impl<T: Transport> Client<T> {
             _ => {}
         }
         Ok(json!({ "via": via }))
+    }
+
+    /// The frame `c` was written for.
+    fn mapping(&self, c: &WireCommand) -> Result<Mapping, String> {
+        let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
+        let frame = self.frames.iter().find(|(s, _)| *s == seq);
+        frame.map(|(_, m)| *m).ok_or_else(|| "no_frame_mapping".into())
     }
 
     fn post(
@@ -900,19 +916,17 @@ impl<T: Transport> Client<T> {
         Err("bad_command: this client cannot open apps or folders yet".into())
     }
 
-    fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
+    /// Element `n` of the table `c` names, as it is now: it must still be there
+    /// with the same role, name and frame. With the target it belongs to and
+    /// the frame its place is in.
+    fn live_element(&mut self, c: &WireCommand, n: u32) -> Result<(AxElement, TargetBinding, Mapping), String> {
         let target = self.binding().ok_or("no_target_app")?;
         let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
-        let n = match line {
-            Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
-            _ => unreachable!(),
-        };
         if n != r.n {
             return Err("bad_command: element id differs from the table reference".into());
         }
         let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
         let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
-        // Re-read: the element must still be there with the same role, name and frame.
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
         let tree = self.b.ax.tree(target, m.region, m.frame)?;
         let (now, _) = privacy::element_table(&tree, target, m.frame);
@@ -935,6 +949,15 @@ impl<T: Transport> Client<T> {
                 && (e.h - el.h).abs() <= 1
         };
         let current = now.into_iter().find(same).ok_or("stale_target")?;
+        Ok((current, target, m))
+    }
+
+    fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
+        let n = match line {
+            Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
+            _ => unreachable!(),
+        };
+        let (current, target, m) = self.live_element(c, n)?;
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,
@@ -1053,6 +1076,7 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_NACK, &nack)?;
         self.send_results()?;
         if self.stopped {
+            self.clear_drawings();
             self.close_confirm(false, End::Stopped)?;
         }
         Ok(())

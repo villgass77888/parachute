@@ -1,6 +1,10 @@
 //! The OS seams. Each client implements these for its platform; `fakes`
 //! implements them for tests on any OS.
 
+use std::time::Instant;
+
+use crate::draw::board::{Item, Rect};
+use crate::draw::place::{Screen, TextMeasure};
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -93,6 +97,37 @@ pub trait Input {
     fn let_go(&mut self) -> Result<Vec<String>, String> {
         self.release_all()
     }
+}
+
+/// The pointer the agent points with. It fades like a drawing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pointed {
+    /// Its tip, in global physical pixels.
+    pub at: (f64, f64),
+    /// Pixels for a point on that monitor.
+    pub scale: f64,
+    pub start: Instant,
+}
+
+/// Shows drawings over the user's screen. It never takes a click or the
+/// keyboard, posts no input, and is in no frame. Every call returns at once:
+/// the session loop never waits for the screen.
+pub trait Overlay {
+    /// The monitors now, in global physical pixels.
+    fn screens(&self) -> Vec<Screen>;
+    /// Measures words the way they will be drawn.
+    fn words(&self) -> &dyn TextMeasure;
+    /// Show `item` until it fades or is removed.
+    fn show(&mut self, item: &Item);
+    /// Move the pointer here.
+    fn point(&mut self, pointed: Pointed);
+    /// Take the drawings with these keys away.
+    fn remove(&mut self, keys: &[u64]);
+    /// Take everything away, the pointer too.
+    fn clear(&mut self);
+    /// Whether `area` lies over parts of the target's windows that the user can
+    /// see now, not over another program that covers them.
+    fn over_target(&self, target: TargetBinding, area: Rect) -> bool;
 }
 
 /// Every OS seam a client needs, boxed so the session is OS-neutral.

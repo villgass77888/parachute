@@ -73,7 +73,7 @@ impl Connect for Real {
             sharing: session::sharing(plan),
             user_events,
         };
-        Driver::open(session::config(plan, scope, ready), transport, backends, hooks)
+        Driver::open(session::config(plan, scope, ready), transport, backends, None, hooks)
     }
 }
 

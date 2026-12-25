@@ -238,7 +238,7 @@ impl Connect for Stage {
             sharing: "the test screen".into(),
             user_events: Box::new(Vec::new),
         };
-        let opened = Driver::open(cfg, ours, backends, hooks);
+        let opened = Driver::open(cfg, ours, backends, None, hooks);
         let _ = std::fs::remove_dir_all(folder);
         if opened.is_ok() {
             self.0.opened.borrow_mut().push(Opened {

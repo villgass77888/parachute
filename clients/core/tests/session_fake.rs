@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{AxAction, Input};
 use freefall_client_core::confirm::{self, End};
-use freefall_client_core::fakes::{self, FakeHandles};
+use freefall_client_core::fakes::{self, FakeHandles, OverlayHandles, Shown};
 use freefall_client_core::media;
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{self, AxNode, CaptureScope, TargetBinding};
@@ -1411,6 +1411,183 @@ fn malformed_show_lines_are_refused() {
         assert!(res["error"].as_str().unwrap().starts_with("bad_command: "), "{res}");
     }
     assert!(h.posted.borrow().is_empty());
+}
+
+// ---- an overlay (Client::set_overlay) ----
+
+/// A session with an overlay and one frame sent. The owner proof has tests of
+/// its own; here the token only allows the overlay.
+fn drawing(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandles, OverlayHandles) {
+    let (client_end, brain_end) = mem_pair();
+    let (backends, handles) = fakes::backends(private.then_some(APP));
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.mode = mode;
+    cfg.drive_consent = mode == Mode::Drive;
+    cfg.owner_token = Some("k".repeat(64));
+    if private {
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: APP,
+            name: "FixtureApp".into(),
+        };
+    }
+    let (overlay, shown) = fakes::overlay();
+    let mut c = Client::new(cfg, client_end, backends);
+    c.set_overlay(overlay);
+    c.cfg.owner_token = None;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    c.start(T).unwrap();
+    handles
+        .tree
+        .borrow_mut()
+        .push(button("Search", [40, 40, 200, 60], true));
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    (c, brain, handles, shown)
+}
+
+fn lines(brain: &mut Brain, c: &mut Client<MemTransport>, lines: &[&str]) -> Vec<Value> {
+    let cmds: Vec<Value> = lines
+        .iter()
+        .map(|line| {
+            json!({"cmd_id": line, "line": line, "frame_seq": 1,
+                   "element": line.contains('#').then(|| json!({"table": "t1", "n": 1}))})
+        })
+        .collect();
+    command(brain, c, json!(cmds))
+}
+
+/// The frame shows the window at [100, 100] with 8 points around it, wider
+/// than high: a place in it, in points of the screen.
+fn on_screen(x: f64, y: f64) -> (f64, f64) {
+    let middle = |p: f64| p + 0.5;
+    (92.0 + middle(x) * 816.0 / 1280.0, 92.0 + middle(y) * 516.0 / 800.0)
+}
+
+#[test]
+fn show_lines_are_drawn_in_guide_mode_and_act_on_nothing() {
+    let (mut c, mut brain, h, o) = drawing(Mode::Guide, true);
+    let shapes = ["circle 100 80 24", "arrow 10 20 300 40", "highlight 10 20 300 40"];
+    for r in lines(&mut brain, &mut c, &shapes) {
+        assert_eq!(r["observed"], json!({"via": "overlay"}), "{r}");
+    }
+    let shown = o.shown.take();
+    assert_eq!(shown.len(), 3);
+    let Shown::Item(circle) = &shown[0] else {
+        panic!("{shown:?}")
+    };
+    let (x, y) = on_screen(100.0, 80.0);
+    let [left, top, w, high] = circle.placed.rect;
+    assert!((left + w / 2.0 - x).abs() < 0.01 && (top + high / 2.0 - y).abs() < 0.01);
+
+    let r = lines(
+        &mut brain,
+        &mut c,
+        &["point 100 80: 'Here'", "point #1 \"Search\"", "click 5 5", "clear"],
+    );
+    assert_eq!(r[0]["observed"]["via"], json!("overlay"));
+    assert_eq!(r[1]["observed"]["via"], json!("overlay"));
+    assert_eq!(r[2]["error"], json!("bad_command: guide mode never acts"));
+    let shown = o.shown.take();
+    assert_eq!(shown[0], Shown::Point((x, y)));
+    assert!(matches!(&shown[1], Shown::Item(i) if i.drawing.text.as_deref() == Some("Here")));
+    assert!(matches!(shown[2], Shown::Point(_)));
+    assert_eq!(shown.last(), Some(&Shown::Clear));
+    assert!(c.pointed.is_empty(), "the label is on the screen");
+    assert!(h.posted.borrow().is_empty() && h.acted.borrow().is_empty());
+}
+
+#[test]
+fn a_full_screen_session_shows_only_the_pointer() {
+    let (mut c, mut brain, _, o) = drawing(Mode::Guide, false);
+    let shapes = [
+        "circle 100 80 24",
+        "arrow 10 20 300 40",
+        "highlight 10 20 300 40",
+        "clear",
+    ];
+    for r in lines(&mut brain, &mut c, &shapes) {
+        assert_eq!(r["observed"], json!({"via": "noop"}), "{r}");
+    }
+    assert!(o.shown.borrow().is_empty());
+    let r = lines(&mut brain, &mut c, &["point 100 80: 'Here'"]);
+    assert_eq!(r[0]["ok"], json!(true));
+    assert_eq!(o.shown.take(), [Shown::Point((100.5, 80.5))]);
+    assert_eq!(c.pointed, ["Here"], "read in the ask box");
+}
+
+#[test]
+fn a_point_fails_only_without_a_place() {
+    let (mut c, mut brain, h, o) = drawing(Mode::Guide, true);
+    let point = |line: &str, seq: u32, n: u32| json!([{"cmd_id": "c", "line": line, "frame_seq": seq, "element": {"table": "t1", "n": n}}]);
+    let r = command(&mut brain, &mut c, point("point 5 5", 9, 1));
+    assert_eq!(r[0]["error"], json!("no_frame_mapping"));
+    // Many labels: the limit takes the oldest away and refuses nothing.
+    for _ in 0..40 {
+        assert_eq!(lines(&mut brain, &mut c, &["point 5 5: 'Here'"])[0]["ok"], json!(true));
+    }
+    // A label that asks for a password: the pointer alone.
+    o.shown.take();
+    let r = lines(&mut brain, &mut c, &["point 5 5: 'Type your password here'"]);
+    assert_eq!(r[0]["ok"], json!(true));
+    assert!(matches!(o.shown.take()[..], [Shown::Point(_)]));
+    // The element moved, or the read fails.
+    h.tree.borrow_mut()[0].rect[0] += 300;
+    let r = command(&mut brain, &mut c, point("point #1", 1, 1));
+    assert_eq!(r[0]["error"], json!("stale_target"));
+    *h.ax_fail.borrow_mut() = Some("timed out".into());
+    let r = command(&mut brain, &mut c, point("point #1", 1, 1));
+    assert_eq!(r[0]["error"], json!("stale_target"));
+    assert!(o.shown.borrow().is_empty());
+}
+
+#[test]
+fn while_drawing_is_paused_a_point_is_acknowledged_and_shows_nothing() {
+    let (mut c, mut brain, _, o) = drawing(Mode::Guide, true);
+    lines(&mut brain, &mut c, &["circle 100 80 24"]);
+    c.pause_drawing(true);
+    assert_eq!(o.shown.take().last(), Some(&Shown::Clear));
+    assert_eq!(lines(&mut brain, &mut c, &["point 5 5: 'Here'"])[0]["ok"], json!(true));
+    assert!(o.shown.borrow().is_empty());
+    c.pause_drawing(false);
+    lines(&mut brain, &mut c, &["point 5 5"]);
+    assert!(matches!(o.shown.take()[..], [Shown::Point(_)]));
+}
+
+#[test]
+fn a_stop_clears_the_screen_and_ends_show_lines() {
+    let (mut c, mut brain, _, o) = drawing(Mode::Guide, true);
+    lines(&mut brain, &mut c, &["circle 100 80 24"]);
+    for at in [1.0, 1.1] {
+        c.on_user_event(esc(at)).unwrap();
+    }
+    assert_eq!(o.shown.take().last(), Some(&Shown::Clear));
+    while !brain.idle() {}
+    for r in lines(&mut brain, &mut c, &["point 5 5", "circle 100 80 24"]) {
+        assert_eq!(r["error"], json!("bad_command: stopped by the user"));
+    }
+    assert!(o.shown.borrow().is_empty());
+}
+
+#[test]
+fn a_brain_nobody_vouches_for_draws_nothing() {
+    let (client_end, brain_end) = mem_pair();
+    let (overlay, shown) = fakes::overlay();
+    let mut c = Client::new(
+        ClientConfig::new("freefall-test/0.1"),
+        client_end,
+        fakes::backends(None).0,
+    );
+    c.set_overlay(overlay);
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    c.start(T).unwrap();
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    let r = lines(&mut brain, &mut c, &["point 100 80"]);
+    assert_eq!(r[0]["observed"], json!({"via": "noop"}));
+    assert!(shown.shown.borrow().is_empty());
 }
 
 // ---- confirmations (ConfirmPolicy::Ask) ----

@@ -425,25 +425,11 @@ pub fn covers(d: &Drawing, p: &Placed) -> Vec<Rect> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use crate::draw::board::overlap;
     use crate::draw::{DrawLine, parse};
-
-    /// Every letter is 7 points wide and every line 16 high.
-    pub struct Fixed;
-    impl TextMeasure for Fixed {
-        fn measure(&self, text: &str, _: Font, width: f64) -> (f64, f64) {
-            let fit = (width / 7.0) as usize;
-            let (mut wide, mut lines) = (0, 0);
-            for line in text.split('\n') {
-                let n = line.chars().count();
-                wide = wide.max(n.min(fit));
-                lines += n.div_ceil(fit).max(1);
-            }
-            (wide as f64 * 7.0, lines as f64 * 16.0)
-        }
-    }
+    use crate::fakes::Fixed;
 
     const MAIN: Screen = Screen {
         bounds: [0.0, 0.0, 1920.0, 1080.0],
