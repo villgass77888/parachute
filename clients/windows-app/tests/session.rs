@@ -39,10 +39,11 @@ use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_RETURN, VK_SPACE};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, FindWindowExW, FindWindowW, GA_ROOT, GetAncestor, GetDlgItem, GetForegroundWindow, GetWindowRect,
-    IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SendMessageW, SetWindowTextW, WM_COMMAND, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WindowFromPoint,
+    IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SendMessageW, SetWindowDisplayAffinity, SetWindowPos, SetWindowTextW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_COMMAND,
+    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WindowFromPoint,
 };
-use windows::core::HSTRING;
+use windows::core::{HSTRING, w};
 
 #[path = "../../windows/tests/common/shield.rs"]
 mod shield;
@@ -54,6 +55,8 @@ use click::click;
 mod frame;
 
 const FIXTURE: &str = "freefall-fixture";
+/// See clients/windows/src/bin/fixture.rs.
+const BUTTON: i32 = 3;
 const LONG: Duration = Duration::from_secs(60);
 
 fn real_desktop() -> bool {
@@ -696,6 +699,101 @@ fn with_the_second_screen_shared_it_sees_and_points_there() {
     println!("drawn at {drawn:?}, the second screen is {at:?}");
     assert!(drawn[0] >= at[0] && drawn[2] <= at[2] && drawn[1] >= at[1] && drawn[3] <= at[3]);
     assert!(sessions.quit(Duration::from_secs(5)));
+}
+
+/// Needs two screens. The app is dragged from the first to the second between
+/// two requests of one session: pictures, elements, clicks and drawings go
+/// with it.
+#[test]
+fn it_follows_the_app_to_the_other_screen() {
+    if !real_desktop() {
+        return;
+    }
+    freefall_windows::win::init().unwrap();
+    let now = capture::displays();
+    if now.len() < 2 {
+        println!("skipped: one screen");
+        return;
+    }
+    let folder = Folder::new("follow");
+    let fx = fixture();
+    let (_brain, ready) = owned(&folder, "click #3\nbox #3 \"This one\" @b keep\ndone \"shown\"\n");
+    let (sessions, heard) = sessions(&folder);
+    let inbox = sessions.inbox();
+    // SAFETY: a static name.
+    let window = unsafe { FindWindowW(w!("FreefallFixture"), None) }.unwrap();
+    let places = [now[0].rect, now[1].rect, now[0].rect].map(|r| (r[0] + 240, r[1] + 200));
+    for (run, (x, y)) in (1..).zip(places) {
+        // SAFETY: the fixture's window; it keeps its size.
+        unsafe { SetWindowPos(window, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) }.unwrap();
+        if run > 1 {
+            soon("the box does not stay where the app was", || drawn_on() == 0);
+            assert!(logged("drawings: Cleared by Client"), "the session goes on");
+        }
+        sessions.ask(job(run, background()));
+        inbox.send(Msg::Brain(Status::For(run))).unwrap();
+        inbox.send(Msg::Brain(Status::Ready(ready.clone()))).unwrap();
+        let all = to_the_end(&heard, run);
+        assert_eq!(all.last(), Some(&Report::Done), "{all:?}");
+        assert!(!all.iter().any(|r| matches!(r, Report::Step(Err(_)))), "{all:?}");
+        assert!(fx.line().starts_with("pressed"), "{run}: the button was pressed");
+        soon("the box is on the screen", || drawn_on() == 1);
+        // It is drawn within half a second. Drawings are in no picture, so the
+        // two differ only where the box is.
+        std::thread::sleep(Duration::from_millis(900));
+        let with = around_button(window, true);
+        let without = around_button(window, false);
+        let sides: Vec<bool> = with.iter().zip(&without).map(|(a, b)| a != b).collect();
+        println!("{run}: at {x},{y} the box is on the sides {sides:?}");
+        assert_eq!(sides, [true; 4]);
+    }
+    assert!(sessions.quit(Duration::from_secs(5)));
+}
+
+/// The pixels on the screen just outside the middle of each side of the
+/// fixture's button. `drawn`: with Parachute's drawings, which it lets a
+/// picture show for that moment.
+fn around_button(fixture: HWND, drawn: bool) -> [Vec<u32>; 4] {
+    // SAFETY: windows of this process and the fixture's, and the screen's
+    // device context, given back.
+    unsafe {
+        let mut last = None;
+        let mut sheets = Vec::new();
+        while let Ok(h) = FindWindowExW(None, last, OVERLAY_CLASS, None) {
+            sheets.push(h);
+            last = Some(h);
+        }
+        let kept_out = |yes: bool| {
+            for h in &sheets {
+                let how = if yes { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+                SetWindowDisplayAffinity(*h, how).unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        };
+        if drawn {
+            kept_out(false);
+        }
+        let mut r = RECT::default();
+        GetWindowRect(GetDlgItem(Some(fixture), BUTTON).unwrap(), &mut r).unwrap();
+        let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        let dc = GetDC(None);
+        let line = |from: (i32, i32), step: (i32, i32)| {
+            (1..=8)
+                .map(|n| GetPixel(dc, from.0 + n * step.0, from.1 + n * step.1).0)
+                .collect::<Vec<u32>>()
+        };
+        let sides = [
+            line((x, r.top), (0, -1)),
+            line((r.right, y), (1, 0)),
+            line((x, r.bottom), (0, 1)),
+            line((r.left, y), (-1, 0)),
+        ];
+        ReleaseDC(None, dc);
+        if drawn {
+            kept_out(true);
+        }
+        sides
+    }
 }
 
 /// A screen that is not there is never replaced by another one.

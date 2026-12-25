@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use freefall_client_core::backend::Overlay;
 use freefall_client_core::driver::{self, Driver, Hooks, OpenError};
-use freefall_client_core::privacy::CaptureScope;
+use freefall_client_core::privacy::{CaptureScope, private_display};
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::transport::WsTransport;
 use freefall_windows::win::{Runtime, find_target, input};
@@ -85,11 +85,18 @@ impl Connect for Real {
         };
         let background = plan.mode == Mode::Background;
         let (backends, user_events) = self.runtime.session(target, background).map_err(OpenError::Failed)?;
-        if let (Scope::Screen(screen), CaptureScope::FullScreen { display }) = (&plan.scope, &mut scope) {
-            *display = backends
-                .capture
-                .display_at(&screen.path)
-                .ok_or_else(|| OpenError::Failed(NO_SCREEN.into()))?;
+        match (&plan.scope, &mut scope) {
+            (Scope::Screen(screen), CaptureScope::FullScreen { display }) => {
+                let found = backends.capture.display_at(&screen.path);
+                *display = found.ok_or_else(|| OpenError::Failed(NO_SCREEN.into()))?;
+            }
+            (_, CaptureScope::Private { display, binding, .. }) => {
+                let capture = &backends.capture;
+                if let Some(now) = private_display(*binding, &capture.displays(), &capture.windows()) {
+                    *display = now;
+                }
+            }
+            _ => {}
         }
         let transport = WsTransport::connect(&ready.url, CONNECT_WAIT).map_err(OpenError::Failed)?;
         let names = job.names.clone();

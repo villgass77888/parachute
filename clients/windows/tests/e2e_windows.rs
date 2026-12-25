@@ -114,7 +114,12 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_with(&[])
+}
+
+fn fixture_with(args: &[&str]) -> Fixture {
     let mut child = Command::new(env!("CARGO_BIN_EXE_freefall-fixture"))
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -550,6 +555,60 @@ fn many_sessions_on_successive_threads() {
 
 /// The hook thread's loop ends (as when Windows fails it): the session stops,
 /// typing stops, and the next session gets hooks of its own.
+/// A click by point in background mode reaches the button on every screen,
+/// whatever Windows does to the size of the window. It says little unless one
+/// screen is set to 125 or 150 percent; the scale is printed.
+#[test]
+fn a_background_click_by_point_lands_on_every_screen() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::lines::Button;
+    use freefall_client_core::plan::PlannedEvent;
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, GetWindowRect};
+    let runtime = win::Runtime::new().unwrap();
+    let mut missed = Vec::new();
+    for (n, screen) in win::capture::screens().into_iter().enumerate() {
+        for dpi in ["unaware", "system", "permonitor"] {
+            let at = format!("{},{}", screen.bounds[0] as i32 + 200, screen.bounds[1] as i32 + 200);
+            let fx = fixture_with(&["--topmost", "--at", &at, "--dpi", dpi]);
+            let target = fixture_target(&fx);
+            let (h, _) = win::probe::windows()
+                .into_iter()
+                .find(|(_, w)| w.owner == target)
+                .expect("the fixture's window");
+            let mut r = RECT::default();
+            // SAFETY: the fixture's window and its button (id 3).
+            unsafe { GetWindowRect(GetDlgItem(Some(HWND(h as *mut _)), 3).unwrap(), &mut r) }.unwrap();
+            // Not its middle: a wrong scale must not hit it by luck.
+            let (x, y) = (f64::from(r.right - 6), f64::from(r.bottom - 6));
+            let click = [
+                PlannedEvent::MouseMove { x, y },
+                PlannedEvent::MouseDown { button: Button::Left },
+                PlannedEvent::MouseUp { button: Button::Left },
+            ];
+            let (mut b, _hooks) = runtime.session(Some(target), true).unwrap();
+            let posted = b.input.post(&click, Mode::Background, Some(target));
+            let heard = fx.out.recv_timeout(Duration::from_secs(2));
+            let hit = heard.is_ok_and(|line| line.starts_with("pressed"));
+            println!(
+                "screen {}, scale {}, {dpi}: button {}x{} at {},{}, posted {posted:?}, pressed {hit}",
+                n + 1,
+                screen.scale,
+                r.right - r.left,
+                r.bottom - r.top,
+                r.left,
+                r.top
+            );
+            if !hit {
+                missed.push(format!("screen {} at {} with {dpi}", n + 1, screen.scale));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "missed: {missed:?}");
+}
+
 #[test]
 fn dead_hooks_stop_the_session_and_the_next_one_gets_new_hooks() {
     if !enabled() {

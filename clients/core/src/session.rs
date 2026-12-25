@@ -53,6 +53,9 @@ pub struct ClientConfig {
     /// Black out password manager windows in every frame (on by default;
     /// `--show-password-managers` turns it off).
     pub hide_password_managers: bool,
+    /// With one app shared: every frame is of the display that shows most of
+    /// its top window then. Off: the display in `scope`, for the whole session.
+    pub follow_target_display: bool,
 }
 
 impl ClientConfig {
@@ -68,6 +71,7 @@ impl ClientConfig {
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
             hide_password_managers: true,
+            follow_target_display: false,
         }
     }
 }
@@ -419,9 +423,16 @@ impl<T: Transport> Client<T> {
         // Live layout first (#748): bounds, windows and input must agree
         // with the OS right now, not with startup coordinates.
         self.b.capture.refresh();
+        let windows = self.b.capture.windows();
+        if self.cfg.follow_target_display
+            && let CaptureScope::Private { display, binding, .. } = &mut self.cfg.scope
+            // No window: the display stays, and shows nothing of the app.
+            && let Some(now) = privacy::private_display(*binding, &self.b.capture.displays(), &windows)
+        {
+            *display = now;
+        }
         let display = self.cfg.scope.display();
         let bounds = self.b.capture.display_bounds(display).ok_or(DISPLAY_GONE)?;
-        let windows = self.b.capture.windows();
         let mut plan = match privacy::plan_capture(&self.cfg.scope, bounds, &windows) {
             Ok(p) => p,
             Err(why) => {
