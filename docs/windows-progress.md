@@ -1216,3 +1216,25 @@ Phase 2, branch `windows/p2-01-voice`, on top of PR 28: talking to Parachute. Th
 Tested: the rules with fakes; two seconds of a tone through the real brain to a finished
 task; the mark and the Voice page on the real desktop, in no capture. **Not tested: a real
 microphone, a real speech service, and the shortcut held down in the running app.**
+
+---
+
+Phase 2, branch `windows/ui-01-probes`, on top of the voice step: whether Windows can do
+what the new look ("Canopy glass", `docs/windows-ui-design.md`) needs. Nothing in the app
+changed. `clients/windows-app/tests/probe_glass.rs` shows small coloured windows and looks
+at them in frames held in memory. Three runs each, on Windows 11 build 26300, all passed:
+
+| Probe | Question | Answer |
+|---|---|---|
+| P1 | Is a real text field seen over a picture that DirectComposition draws? | Yes: its text, its hint, typing, and scrolling without a bar |
+| P2 | Does a real button work that nobody sees? | Yes: a real click, Tab, and its name and kind for a screen reader. It needs `WS_EX_TRANSPARENT` |
+| P3 | Can a window of light lie around a card? | Yes: always right above the card, clicks go through it, another window goes over both, and it never takes the keyboard |
+| P4 | Is all of that left out of captures? | Yes, the card, the field in it and the light |
+| P5 | The same without a graphics card? | P1 and P2 give the same with WARP |
+| P6 | Does what is behind a never-active card show through? | Yes. Whether it is nicely blurred was not looked at |
+
+Two things were not as the design assumed, and it is corrected. A plain hidden button
+leaves a black hole in the picture. A field's hint stays in part when typing starts,
+because the control repaints only its own letters.
+
+Not tried: Windows 10, another scale than 100 %, moving a card with the keyboard.

@@ -49,11 +49,18 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
-# Only the tests decode a frame, and close the app as an installer does.
+# Only the tests decode a frame, close the app as an installer does, and ask
+# what Windows can put behind a card (tests/probe_glass.rs).
 [target.'cfg(windows)'.dev-dependencies.windows]
 version = "=0.62.2"
 features = [
+    "System",
+    "UI_Composition",
+    "UI_Composition_Desktop",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Imaging",
     "Win32_System_Com",
     "Win32_System_RestartManager",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Composition",
 ]
