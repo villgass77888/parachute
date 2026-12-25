@@ -94,6 +94,18 @@ make check-windows     # the real backends type-check for x86_64-pc-windows-msvc
 make test-clients      # plus the real brain: tests/brain_platform.rs checks ctrl is planned for this client
 ```
 
+On Windows, without make, `scripts/dev.ps1` has one command for each check
+(`help` lists them):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File clients\windows\scripts\dev.ps1 lint
+powershell -ExecutionPolicy Bypass -File clients\windows\scripts\dev.ps1 test
+```
+
+`e2e` and `timing` use your real desktop, so they need `-OnThisDesktop` and
+say first what they will open, press and capture. `tests/timing_windows.rs`
+prints how long a frame and an accessibility read take; it never fails on time.
+
 `tests/e2e_windows.rs` runs on a real Windows desktop only (the
 `windows-latest` CI job sets `FREEFALL_WINDOWS_E2E=1`): it starts the brain
 with a scripted fake model and the fixture app (`src/bin/fixture.rs`: a Name

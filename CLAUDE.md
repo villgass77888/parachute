@@ -39,13 +39,15 @@ so instead of redesigning it on the fly.
 ## This PC
 
 - `make` is not installed and the Makefile is POSIX only. Use the commands
-  in the progress log (or `clients/windows/scripts/dev.ps1` once PR 1 lands).
+  in `clients/windows/scripts/dev.ps1` (`help`, `lint`, `test`, `python`, ...).
 - Rust is the pinned 1.98.1. Prefix PATH with `%USERPROFILE%\.cargo\bin`
   and set `CARGO_TARGET_DIR=C:\ft`, except for the MSI build.
 - The venv is Python 3.12 at `.venv`; `FREEFALL_PYTHON` points at
   `.venv\Scripts\python.exe` for the Rust tests.
 - The Linux lint works here: target `x86_64-unknown-linux-gnu` is
   installed; use `CARGO_TARGET_DIR=C:\ft\linux-check` (plan, section 3, rule 4).
+- `dev.ps1 lint`, `lint-linux`, `test` and `python` can run at the same time;
+  together they take about 5 minutes.
 - Run one cargo at a time. Tests that touch the real desktop need
   `FREEFALL_WINDOWS_E2E=1`, one process per test, and a warning to the owner first.
 - The shell is Windows PowerShell 5.1: no `&&`, and redirected stderr from

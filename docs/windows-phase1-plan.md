@@ -314,7 +314,7 @@ silently drops the Windows branches in core and the `platform` field.
    .venv\Scripts\python.exe scripts\ci\gate.py leaks
    .venv\Scripts\python.exe scripts\ci\gate.py conflicts
    ```
-   Baseline to hold: 377 Rust tests pass, clippy clean.
+   Baseline to hold: 383 Rust tests pass (since PR 1), clippy clean.
    - **Linux view** (needs yes C once: `rustup target add
      x86_64-unknown-linux-gnu --toolchain 1.98.1`). For every PR that
      touches `clients/core`, `clients/protocol`, `clients/linux` or the new
@@ -390,6 +390,8 @@ pill and the whole overlay rest on. If it fails, stop before PR 10.
 ## 5. Briefs
 
 ### PR 1: dev runner, fixture switches, timing harness
+
+**Built**, waiting for a commit and fork CI. Results in the progress log.
 
 **Goal.** One command for each check on Windows, a fixture the later tests
 can use, and the numbers Phase 0 could not measure.

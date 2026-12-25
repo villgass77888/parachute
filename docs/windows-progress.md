@@ -308,3 +308,48 @@ screenshot without asking first. It was not saved and nothing was sent.
 Name check: other products already use the name (Open Parachute, an AI
 assistant; Parachute Backup), and `parachute` is taken on PyPI, crates.io
 and npm. That matters only for publishing.
+
+---
+
+## Phase 1, PR 1: dev runner, fixture switches, timing harness (24 December 2026)
+
+Branch `windows/p1-01-dev-runner`. Not committed. Built as the brief says,
+with one change: the fixture prints `name=TEXT` only with `--report-name`.
+The brief wanted it always and also wanted the existing tests untouched; one
+of them expects `pressed` as the first line after `ready`.
+
+- `clients/windows/scripts/dev.ps1`: `venv`, `test`, `protocol`, `lint`,
+  `lint-linux`, `python` (parallel parts), `e2e`, `timing`. Run under Windows
+  PowerShell 5.1; not tried under PowerShell 7, which is not installed here.
+- Fixture switches `--at`, `--topmost`, `--dpi`, `--report-name`, each checked
+  on screen (`--at` also on display 2).
+- `clients/windows/tests/timing_windows.rs`. Windows sends a frame only when
+  something changed, so each grab is timed on a changed and on a still screen.
+
+**Timing on this PC** (`dev.ps1 timing -OnThisDesktop`, release build, one
+run, Windows build 26300). A frame is the whole path a session takes: layout,
+window list, plan, grab, password-manager blackout, JPEG.
+
+| What | n | p50 | p95 | max |
+|---|---:|---:|---:|---:|
+| Full-screen frame 1920x1080, changed screen | 50 | **33.1 ms** | 66.1 ms | 81.7 ms |
+| Full-screen frame 1920x1080, still screen | 50 | 40.6 ms | 54.2 ms | 68.4 ms |
+| Private-mode frame 456x216, changed screen | 50 | 35.4 ms | 75.1 ms | 84.5 ms |
+| Private-mode frame 456x216, still screen | 50 | 13.5 ms | 60.9 ms | 78.7 ms |
+| Accessibility tree of the fixture | 20 | 16.1 ms | 20.4 ms | 43.9 ms |
+
+The target is 30 ms for a 1080p frame: the median is just over it, the slow
+frames are twice that. The spread is wide and this is one run on a PC in use,
+so small differences mean nothing yet (a still full screen should not be
+slower than a changed one). Nothing was tuned in this PR.
+
+**Checks:** Rust 383 passed (377 plus 6 new), 0 failed; Clippy clean for
+Windows and Linux; Python 7,297 passed and 1 failed (the known venv lock
+race); protocol tests pass; the 4 real-desktop tests pass through `dev.ps1
+e2e`, with keys going into a neutral window.
+
+**Repo:** github.com/villgass77888/parachute (public, a plain repo and not a
+GitHub fork). `main` holds Freefall's history, the owner's first commit and
+the rename; PR 1 is a branch on top.
+
+**Next:** a green CI run for PR 1, then the owner's go for PR 2.
