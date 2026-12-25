@@ -13,9 +13,10 @@ use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use freefall_client_core::backend::Frame;
+use freefall_client_core::disclosure::Goes;
 use freefall_client_core::privacy::{CaptureScope, plan_capture};
 use freefall_client_core::protocol::Mode;
 use freefall_windows::brain::{Launch, listening};
@@ -24,8 +25,11 @@ use freefall_windows::secret::Secret;
 use freefall_windows::win::{capture, find_target, input};
 use freefall_windows_app::brain_log::Log;
 use freefall_windows_app::consent::Consent;
+use freefall_windows_app::memory::Keeper;
 use freefall_windows_app::pill::How;
+use freefall_windows_app::remember::Remember;
 use freefall_windows_app::screens::{self, Shared};
+use freefall_windows_app::secrets::Fake;
 use freefall_windows_app::session::{Job, Msg, Plan, Report, Scope, Sessions, Told, What, plan};
 use freefall_windows_app::settings::{self, Capture, Settings};
 use freefall_windows_app::shell::{Effect, Event as Happened, Shell};
@@ -221,6 +225,7 @@ fn job(run: u64, plan: Plan) -> Job {
             keys: Default::default(),
             folder: PathBuf::new(),
         },
+        memory: Default::default(),
     }
 }
 
@@ -269,8 +274,16 @@ fn a_dry_run_through_the_apps_own_brain_touches_nothing() {
         mode: Mode::Background,
         capture: Capture::App,
         private_app: Some(FIXTURE.into()),
+        memory: Remember {
+            on: true,
+            learn: true,
+            // The demo model runs here.
+            agreed: Some(Goes::Here),
+            not_in: Vec::new(),
+        },
         ..Settings::default()
     };
+    let mut memory = Keeper::new(folder.0.join("memory"), Box::new(Fake::default()));
     let (plan, note) = plan(&settings, &Shared::default()).unwrap();
     assert_eq!(plan.mode, Mode::DryRun);
     assert!(note.is_some());
@@ -289,10 +302,24 @@ fn a_dry_run_through_the_apps_own_brain_touches_nothing() {
     for run in 1..=2 {
         let mut job = job(run, plan.clone());
         job.names = launch.clone();
+        job.what = What::Text("Remember that I use Edge".into());
+        job.memory = memory.begin(run, &job.what, &settings, SystemTime::now()).0;
+        // The first request is remembered; the second one takes it along.
+        let with = if run == 1 {
+            ""
+        } else {
+            "Stated preferences:\nI use Edge"
+        };
+        assert_eq!(job.memory.text, with);
         sessions.ask(job);
         brain.send(Event::For(run));
         brain.send(Event::Want(consent.clear(launch.clone()).unwrap()));
         let all = to_the_end(&heard, run);
+        for report in &all {
+            memory.heard(run, report, SystemTime::now()).unwrap();
+        }
+        let refused = |r: &Report| matches!(r, Report::Note(n) if n.contains("memory"));
+        assert!(!all.iter().any(refused), "the brain takes it: {all:?}");
         assert_eq!(all.last(), Some(&Report::Done), "{all:?}");
         assert!(all.contains(&Report::Recipients(vec![])), "{all:?}");
         assert!(all.contains(&Report::Step(Ok(()))), "it planned its steps: {all:?}");
@@ -303,6 +330,8 @@ fn a_dry_run_through_the_apps_own_brain_touches_nothing() {
         );
         assert_eq!(all.contains(&Report::Starting), run == 1, "one brain for both: {all:?}");
     }
+    let kept = &memory.memory().entries()[0];
+    assert_eq!((kept.runs, kept.uses, kept.wins), (2, 1, 1));
     assert!(sessions.quit(Duration::from_secs(5)));
     assert!(brain.quit(Duration::from_secs(10)));
     assert_eq!(input::since_posted(), None, "no input went out");

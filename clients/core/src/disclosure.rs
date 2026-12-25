@@ -201,6 +201,25 @@ pub enum Speech {
     To(String),
 }
 
+/// Where something of the user's goes, when it is not their voice.
+pub type Goes = Speech;
+
+/// Who the brain's model is from. `Off`: the brain does not say.
+pub fn planner(created: &SessionCreated, base_url: &dyn Fn(&str) -> Option<String>) -> Goes {
+    created
+        .provider
+        .as_deref()
+        .map_or(Goes::Off, |provider| planner_to(provider, base_url))
+}
+
+/// [`planner`] for a model the user picked, `vendor:model`.
+pub fn planner_to(provider: &str, base_url: &dyn Fn(&str) -> Option<String>) -> Goes {
+    match provider.trim() {
+        "" => Goes::Off,
+        spec => recipient(spec, base_url).map_or(Goes::Here, Goes::To),
+    }
+}
+
 /// Who `stt`, a speech-to-text spec, sends the user's voice to.
 pub fn speech_to(stt: &str, base_url: &dyn Fn(&str) -> Option<String>) -> Speech {
     let vendor = stt.split(':').next().unwrap_or("").trim().to_ascii_lowercase();

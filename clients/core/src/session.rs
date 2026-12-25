@@ -428,6 +428,12 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
+    /// What the user wants remembered, for the requests that follow. Empty: the
+    /// brain forgets what it had.
+    pub fn send_memory(&mut self, text: &str) -> Result<(), String> {
+        self.send(ev::MEMORY_SET, &json!({ "text": text }))
+    }
+
     /// Send what the user said, then say that it is all. False: the user
     /// stopped meanwhile, so the end was not sent and the brain drops it.
     pub fn send_speech(&mut self, recording: &Recording) -> Result<bool, String> {

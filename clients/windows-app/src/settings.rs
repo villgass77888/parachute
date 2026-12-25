@@ -11,11 +11,12 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use freefall_client_core::disclosure::Speech;
+use freefall_client_core::disclosure::{Goes, Speech};
 use freefall_client_core::protocol::Mode;
 use serde_json::{Value, json};
 
 use crate::hotkey::{DEFAULT_OPEN, DEFAULT_TALK, Hotkey, SPARE_TALK};
+use crate::remember::Remember;
 use crate::secrets::SecretStore;
 use crate::session;
 use crate::theme::Theme;
@@ -91,6 +92,7 @@ pub struct Settings {
     pub provider: Option<String>,
     pub decider: String,
     pub voice: Voice,
+    pub memory: Remember,
     /// Vendor to address.
     pub base_urls: BTreeMap<String, String>,
     pub hide_password_managers: bool,
@@ -120,6 +122,7 @@ impl Default for Settings {
             provider: None,
             decider: "local".into(),
             voice: Voice::default(),
+            memory: Remember::default(),
             base_urls: BTreeMap::new(),
             hide_password_managers: true,
             confirm_risky: true,
@@ -147,6 +150,12 @@ impl Settings {
         self.voice.goes_to(&|vendor| self.base_urls.get(vendor).cloned())
     }
 
+    /// Where a part of the user's memory goes. None: none is sent.
+    pub fn memory_to(&self) -> Option<Goes> {
+        let address = |vendor: &str| self.base_urls.get(vendor).cloned();
+        self.memory.goes_to(self.provider.as_deref(), &address)
+    }
+
     /// None when the file is no settings file of this version. The second value
     /// is what the user should know. An older file's `stt` is no yes to the
     /// microphone, so it is not read.
@@ -157,7 +166,12 @@ impl Settings {
         }
         let d = Settings::default();
         let yes = |name: &str, default: bool| v[name].as_bool().unwrap_or(default);
-        let (voice, changed) = Voice::from_json(&v["voice"], keys);
+        let (voice, no_voice) = Voice::from_json(&v["voice"], keys);
+        let (memory, no_memory) = Remember::from_json(&v["memory"], keys);
+        let changed = match (no_voice, no_memory) {
+            (Some(one), Some(other)) => Some(format!("{one} {other}")),
+            (one, other) => one.or(other),
+        };
         let mut s = Settings {
             mode: serde_json::from_value(v["mode"].clone()).unwrap_or(d.mode),
             capture: match v["capture"].as_str() {
@@ -176,6 +190,7 @@ impl Settings {
             provider: text(&v["provider"]),
             decider: text(&v["decider"]).unwrap_or(d.decider),
             voice,
+            memory,
             base_urls: v["base_urls"]
                 .as_object()
                 .map(|urls| urls.iter().filter_map(|(k, v)| Some((k.clone(), text(v)?))).collect())
@@ -231,6 +246,7 @@ impl Settings {
             "provider": self.provider,
             "decider": self.decider,
             "voice": self.voice.to_json(keys)?,
+            "memory": self.memory.to_json(keys)?,
             "base_urls": self.base_urls,
             "hide_password_managers": self.hide_password_managers,
             "confirm_risky": self.confirm_risky,
@@ -384,6 +400,12 @@ mod tests {
                 stt: "gemini:a-model".into(),
                 agreed: Some(Speech::To("Google".into())),
             },
+            memory: Remember {
+                on: true,
+                learn: true,
+                agreed: Some(Goes::Here),
+                not_in: vec!["winword".into()],
+            },
             base_urls: [("ollama".to_string(), "http://127.0.0.1:11434/v1".to_string())].into(),
             hide_password_managers: false,
             confirm_risky: false,
@@ -405,6 +427,7 @@ mod tests {
         let s = Settings::default();
         assert_eq!(s.mode, Mode::DryRun);
         assert!(!s.drive_consent && s.confirm_risky && s.hide_password_managers);
+        assert_eq!((&s.memory, s.memory_to()), (&Remember::default(), None));
         assert_eq!((s.confirm_wait_s, s.provider, s.decider), (3, None, "local".into()));
         assert!(!s.launch_at_login && !s.voice.on && s.voice.agreed.is_none());
         // The Mac app's own lines, so a change there is noticed here.

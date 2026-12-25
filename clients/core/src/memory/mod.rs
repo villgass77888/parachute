@@ -11,6 +11,7 @@ pub mod file;
 pub mod filter;
 pub mod score;
 pub mod select;
+pub mod stated;
 
 pub use entry::{Class, Entry, New, Source};
 pub use file::{Loaded, from_json};
@@ -359,15 +360,16 @@ mod tests {
             ..new(Class::App, Some("excel"), "F2 edits a cell")
         };
         let b = m.add(typed, NOW).unwrap();
+        let said = m.add(new(Class::Preference, None, "always use Edge"), NOW).unwrap();
         m.used(&[a, b], true, NOW);
         for _ in 0..3 {
-            m.used(&[a, b], false, NOW);
+            m.used(&[a, b, said], false, NOW);
         }
         let paused = |m: &Memory| m.entries().iter().map(|e| e.paused.is_some()).collect::<Vec<_>>();
-        assert_eq!(paused(&m), [true, false]);
+        assert_eq!(paused(&m), [true, false, false]);
         m.pause(a, false).unwrap();
-        assert_eq!((paused(&m), m.entries()[0].losses), (vec![false, false], 0));
+        assert_eq!((paused(&m), m.entries()[0].losses), (vec![false; 3], 0));
         m.erase_app("EXCEL.exe");
-        assert!(m.entries().is_empty());
+        assert_eq!(m.entries().len(), 1);
     }
 }

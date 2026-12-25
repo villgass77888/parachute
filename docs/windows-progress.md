@@ -1458,3 +1458,20 @@ requests, looked at one by one. None of it is a fault in the app.
 - CodeQL on #12, #15, #17, #19 and #20: false alarms. An empty text for a field is taken for
   a key in code, a test that prints its made-up lines for a leak, and a pointer from Windows
   for a wild one.
+
+---
+
+Phase 2, branch `windows/memory-2-used`: the app can use its memory. **There is no switch for
+it yet, so it stays off.**
+
+- `remember.rs` holds the switches and who may get a part of the memory, sealed as the
+  microphone's are (`seal.rs` is shared). `memory.rs` keeps the file, chooses what goes with
+  a request and learns from it. The session worker sends it before the request.
+- It learns from the user's own words and from how a request ended. The tests feed the same
+  words as model text, notes and errors: nothing is learned from those.
+- **On the real desktop:** all 14 session tests. In one, the app's own brain takes a line
+  that was learned from the request before.
+
+Not done yet: with a whole screen shared, a password manager in front does not stop the
+request from being remembered. The words are the user's own, and the secret filter still
+applies.

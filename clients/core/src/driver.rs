@@ -8,7 +8,7 @@
 //!
 //! | State | Commands | `step` |
 //! |---|---|---|
-//! | idle | `Ask`, `Speech`, `AnswerConfirm`, `HoldConfirm`, `ClearDrawings`, `PauseDrawing`, `Close` | reads the brain, sends no frame |
+//! | idle | `Ask`, `Speech`, `Memory`, `AnswerConfirm`, `HoldConfirm`, `ClearDrawings`, `PauseDrawing`, `Close` | reads the brain, sends no frame |
 //! | pending (a task runs) | all but `Ask` | a frame every second |
 //! | stopped (Esc twice, the stop flag, the frame guard) | `Close` | reads the brain only |
 //! | closed | none | an error |
@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use crate::backend::{Backends, Overlay};
 use crate::confirm;
 use crate::consent::{Gate, Request};
-use crate::disclosure::{self, Speech};
+use crate::disclosure::{self, Goes, Speech};
 use crate::protocol::{BrainEvent, CommandResult, SessionCreated};
 use crate::runner::{NOT_VERIFIED, log_lines};
 use crate::session::{Client, ClientConfig, REFUSED_REQUEST, UserMonitor};
@@ -37,6 +37,8 @@ use crate::voice::Recording;
 /// least this often, also when idle.
 pub const MAX_STEP_GAP: Duration = Duration::from_secs(5);
 const CREATE_WAIT: Duration = Duration::from_secs(5);
+/// What the brain takes, in characters (`MemorySet` in the schema).
+const LONGEST_MEMORY: usize = 2_000;
 const FRAME_EVERY: Duration = Duration::from_secs(1);
 /// How long the brain may take to make something of what was said. Its slowest
 /// speech engine has 60 s.
@@ -58,6 +60,13 @@ pub enum Command {
         what: Arc<Recording>,
         /// Where the user agreed that their voice goes.
         to: Speech,
+    },
+    /// What the user wants remembered, for the requests that follow; empty: the
+    /// brain forgets it. It is no request, and nothing is answered to it.
+    Memory {
+        text: String,
+        /// Where the user agreed that it goes.
+        to: Goes,
     },
     /// The user's answer to an open [`Event::Confirm`].
     AnswerConfirm {
@@ -95,6 +104,8 @@ pub enum Event {
         id: String,
         state: String,
         title: String,
+        /// The title is the user's own words, not a model's.
+        by_user: bool,
     },
     /// Something went wrong in a task, or with the request.
     BrainError {
@@ -170,6 +181,8 @@ pub struct Driver<T: Transport> {
     /// Where this brain sends a voice. `Off` too when it did not prove that
     /// the app started it.
     speech: Speech,
+    /// The same for what the user wants remembered.
+    planner: Goes,
     /// Tasks that already ended: the brain may report one again later.
     ended: HashSet<String>,
 }
@@ -200,9 +213,12 @@ impl<T: Transport> Driver<T> {
             // `client` drops here: the connection closes with nothing sent.
             return Err(OpenError::NeedsConsent(request));
         }
-        let speech = match verified {
-            true => disclosure::speech(&created, &hooks.base_url),
-            false => Speech::Off,
+        let (speech, planner) = match verified {
+            true => (
+                disclosure::speech(&created, &hooks.base_url),
+                disclosure::planner(&created, &hooks.base_url),
+            ),
+            false => (Speech::Off, Goes::Off),
         };
         let mut events = Vec::new();
         if !verified {
@@ -219,6 +235,7 @@ impl<T: Transport> Driver<T> {
             frame_every: FRAME_EVERY,
             speech_limit: SPEECH_LIMIT,
             speech,
+            planner,
             ended: HashSet::new(),
         };
         driver.drain(&mut events);
@@ -267,6 +284,10 @@ impl<T: Transport> Driver<T> {
                     self.close(Err(e), &mut events);
                 }
             }
+            Command::Memory { text, to } => {
+                self.may_remember(&text, &to)?;
+                self.on_client(&mut events, |c| c.send_memory(&text))?;
+            }
             Command::AnswerConfirm { id, approve } => {
                 self.on_client(&mut events, |c| c.answer_confirm(&id, approve))?;
             }
@@ -304,6 +325,17 @@ impl<T: Transport> Driver<T> {
             State::Pending { .. } => Err("a request is still running".into()),
             State::Stopped => Err("session stopped: open a new one".into()),
             State::Closed => Err("session closed".into()),
+        }
+    }
+
+    /// The last look before it leaves this program. Forgetting is always fine.
+    fn may_remember(&self, text: &str, to: &Goes) -> Result<(), String> {
+        match text {
+            "" => Ok(()),
+            _ if self.planner == Goes::Off => Err("the brain does not say where it goes".into()),
+            _ if self.planner != *to => Err("it would go somewhere else than was agreed".into()),
+            _ if text.chars().count() > LONGEST_MEMORY => Err("it is too long".into()),
+            _ => Ok(()),
         }
     }
 
@@ -460,6 +492,7 @@ impl<T: Transport> Driver<T> {
                     id,
                     state: t.state,
                     title: without_typed_text(&t.title),
+                    by_user: t.origin.as_deref() == Some("user"),
                 });
                 if let State::Pending { task, resting, .. } = &mut self.state
                     && of_this_request
@@ -742,6 +775,37 @@ mod tests {
         assert!(events.contains(&Event::Sharing("Sharing the test screen".into())));
         assert_eq!(brain.got(), [ev::SESSION_CREATE], "no frame, no text");
         assert_eq!(*h.grabs.borrow(), 0);
+    }
+
+    #[test]
+    fn what_is_remembered_goes_only_where_the_user_agreed() {
+        let (mut d, mut brain, _) = open();
+        brain.got();
+        let say = |d: &mut Driver<MemTransport>, text: &str, to: &Goes| {
+            d.send(Command::Memory {
+                text: text.into(),
+                to: to.clone(),
+            })
+        };
+        let here = Goes::To("Anthropic".into());
+        // `open` has no owner token, so the brain did not prove itself.
+        assert_eq!(d.planner, Goes::Off);
+        for to in [&Goes::Off, &Goes::Here, &here] {
+            assert!(say(&mut d, "call me boss", to).is_err(), "{to:?}");
+        }
+        d.planner = here.clone();
+        for to in [Goes::Off, Goes::Here, Goes::To("OpenAI".into())] {
+            assert!(say(&mut d, "call me boss", &to).is_err(), "{to:?}");
+        }
+        assert!(say(&mut d, &"a".repeat(LONGEST_MEMORY + 1), &here).is_err());
+        assert!(brain.got().is_empty(), "nothing went out");
+        assert_eq!(say(&mut d, "call me boss", &here), Ok(Vec::new()));
+        // Forgetting asks nothing, and neither is a request.
+        assert_eq!(say(&mut d, "", &Goes::Off), Ok(Vec::new()));
+        assert_eq!(brain.got(), [ev::MEMORY_SET, ev::MEMORY_SET]);
+        assert_eq!(d.state, State::Idle);
+        d.send(Command::Close).unwrap();
+        assert!(say(&mut d, "call me boss", &here).is_err());
     }
 
     #[test]

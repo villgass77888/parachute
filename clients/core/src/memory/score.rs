@@ -1,6 +1,6 @@
 //! Which entries are worth keeping and sending, and which are the same.
 
-use super::entry::{Entry, Source};
+use super::entry::{Class, Entry, Source};
 
 /// In seconds.
 pub const DAY: u64 = 86_400;
@@ -17,8 +17,11 @@ impl Entry {
     }
 
     pub(super) fn demote(&mut self) {
+        // What the user said about themselves is not wrong because a task was
+        // stopped.
+        let stated = matches!(self.class, Class::About | Class::Preference);
         let fails = self.losses >= TOO_MANY && self.losses > self.wins;
-        if fails && self.source == Source::App && self.paused.is_none() {
+        if fails && !stated && self.source == Source::App && self.paused.is_none() {
             let (losses, uses) = (self.losses, self.wins.saturating_add(self.losses));
             self.paused = Some(format!(
                 "{losses} of {uses} requests it was sent with did not end well."
@@ -54,8 +57,8 @@ pub(super) fn near(a: &str, b: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Memory;
     use super::super::tests::{NOW, new};
-    use super::super::{Class, Memory};
     use super::*;
 
     #[test]

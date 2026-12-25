@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use freefall_client_core::consent::Request;
 use freefall_windows::hooks::{Pumped, pumped};
@@ -50,6 +50,7 @@ use crate::autostart::{self, Fix};
 use crate::consent::{self, Consent};
 use crate::filter;
 use crate::hotkey::Hotkey;
+use crate::memory::{self, Keeper};
 use crate::pill::How;
 use crate::screens;
 use crate::session::{Job, Msg, Plan, Report, Told, What};
@@ -147,6 +148,7 @@ struct App {
     consent_file: PathBuf,
     /// The brain's own folder.
     brain_folder: PathBuf,
+    memory: RefCell<Keeper>,
     engine: Arc<Engine>,
     /// What the last request ran with; None: nothing runs that a change could
     /// make wrong.
@@ -285,6 +287,10 @@ pub fn run(open: bool) -> Result<(), String> {
         consent: Consent::new(consent_file.clone()),
         consent_file,
         brain_folder: folder.join("brain"),
+        memory: RefCell::new(Keeper::new(
+            memory::folder(Path::new(&local)),
+            Box::new(CredManager::default()),
+        )),
         engine,
         setup: RefCell::new(None),
         voice: Voice::default(),
@@ -651,7 +657,17 @@ impl App {
             true => supervisor::Event::Want(cleared),
             false => supervisor::Event::WantTheirs,
         };
-        let job = Job { run, what, plan, names };
+        let (memory, problem) = self.memory.borrow_mut().begin(run, &what, &settings, SystemTime::now());
+        if let Some(problem) = problem {
+            self.shell.borrow_mut().problem(problem);
+        }
+        let job = Job {
+            run,
+            what,
+            plan,
+            names,
+            memory,
+        };
         self.engine.run(job, brain);
         Ok(())
     }
@@ -689,6 +705,12 @@ impl App {
     /// The session thread said something.
     fn heard(&self) {
         for told in self.engine.read() {
+            if let Told::Run(run, report) = &told {
+                let kept = self.memory.borrow_mut().heard(*run, report, SystemTime::now());
+                if let Err(problem) = kept {
+                    self.shell.borrow_mut().problem(problem);
+                }
+            }
             self.on(match told {
                 Told::Run(run, report) => Event::Session(run, report),
                 Told::Died(why) => Event::SessionDied(why),
