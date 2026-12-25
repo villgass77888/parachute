@@ -74,8 +74,9 @@ terminal running `freefall-windows`. The client says so before the first frame.
 Drive mode needs a consent UI the headless binary does not have, so
 `freefall-windows` refuses `--mode drive` today (TODO in
 `clients/core/src/runner.rs`). The drive fixes above are tested with fakes on
-any OS and, on the Windows runner, by `tests/e2e_windows.rs`; none has run on
-a real desktop yet.
+any OS and, on the Windows runner, by `tests/e2e_windows.rs`. They ran on a real
+desktop on 25 December 2026 (`clients/windows-app/tests/drive.rs`): the results,
+and what is still open, are in `docs/windows-progress.md`, PR 25.
 
 The session sends `platform: "windows"` in `session.create`, so the brain plans
 ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms
@@ -87,7 +88,7 @@ physical pixels and every display reports scale 1. Full-screen capture uses
 the primary monitor (display 1). At startup, `--private APP` picks the monitor
 showing the largest part of the app's topmost visible window. It stays on
 that monitor for the session. If you move the app to another monitor, start
-a new session there.
+a new session there. The tray app follows it.
 
 ## Tests
 

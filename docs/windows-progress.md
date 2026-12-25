@@ -1084,3 +1084,38 @@ test cannot tell whether a click into a scaled window lands. Set the second moni
 `a_background_click_by_point_lands_on_every_screen`. If "unaware" or "system" misses,
 `clients/windows/src/win/input.rs` needs the conversion the plan describes. Milestone 4
 is reached only after that.
+
+---
+
+## Phase 1, PR 25: drive checked on a real desktop (25 December 2026)
+
+Branch `windows/p1-25-drive-checks`, on top of PR 24. Windows build 26300, two monitors
+at 100 %. The tests are in `clients/windows-app/tests/drive.rs`: the session is the app's
+own driver with the real input backend and hooks, and the test plays the brain. Each ran
+at least twice. The user is played by untagged input, not by a hand.
+
+| Check | Result |
+|---|---|
+| 1. A key the agent holds is left out of the modifier guard | pass (`e2e_windows`) |
+| 2. Esc twice lets go of held keys, in the middle of a 200-character line | pass, 5 rounds a run: last input 3 to 15 ms after the first Esc, about 40 characters typed |
+| 3. and 6. A takeover in the middle of a batch lets go and drops the rest | pass: last input 48 to 90 ms after the mouse moves, 14 to 32 ms after a click |
+| 4. `SendInput` cut short by a UAC prompt | **not run: it needs the owner.** The pure test in `keys.rs` stands |
+| 5. Let go on close, on drop and by `emergency_release()` from another thread | pass |
+| 7. A bound session refuses points on another app, and keys while another app is in front | pass; the other app got nothing |
+| 8. A yes by click, then the hand leaves the button | **hand leaves at once: 4 to 6 of 10 approved lines ran. Hand rests a second: 10 of 10** |
+| Pointer, click, paced typing, read back, on both monitors | pass, 0 px off, text exact |
+| Stop, for a drag, a batch and one long line | pass after a fix: last input 0 to 1 ms after it; a drag goes back to where it began |
+| Esc twice in a drag | pass: 4 to 30 ms |
+| Lost hooks stop the session | pass (`e2e_windows`) |
+| The program is killed while it holds Shift | Shift **stays down** in Windows until somebody presses it. The next session refuses to type and says to release Shift |
+
+**Found and fixed:** the stop flag alone did not end a line that was being typed: 2.6 s
+for 200 characters, so about 30 s for the longest line. A click on Stop or a key ended it
+all along, being user input, but a lock, a sleep or a changed setting did not. Now
+`monitor::stop()` ends it within one pause.
+
+**For D12:** check 8 is not good, so drive stays bound to one app and the takeover rule
+stays as it is. In a bound session it also happens, for the lines that ask. A hand on a
+real mouse has to confirm the number before PR 27.
+
+**Open before PR 27:** check 4 and ten real approvals, both with the owner.

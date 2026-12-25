@@ -317,7 +317,7 @@ silently drops the Windows branches in core and the `platform` field.
    .venv\Scripts\python.exe scripts\ci\gate.py leaks
    .venv\Scripts\python.exe scripts\ci\gate.py conflicts
    ```
-   Baseline to hold: 652 Rust tests pass (since PR 24), clippy clean.
+   Baseline to hold: 660 Rust tests pass (since PR 25), clippy clean.
    - **Linux view** (needs yes C once: `rustup target add
      x86_64-unknown-linux-gnu --toolchain 1.98.1`). For every PR that
      touches `clients/core`, `clients/protocol`, `clients/linux` or the new
@@ -1289,6 +1289,8 @@ then back):
   restore the thread's context, and keep the owner check unchanged.
 
 ### PR 25: drive checks on a real desktop
+
+**Built**, in review. Results in the progress log.
 
 **Goal.** Run what the code's `TODO(drive)` lists, on this PC, and write
 down the results. Needs only PR 5: these tests drive the input backend
