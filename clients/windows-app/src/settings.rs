@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use crate::hotkey::{DEFAULT_OPEN, DEFAULT_TALK, Hotkey, SPARE_TALK};
 use crate::secrets::SecretStore;
 use crate::session;
+use crate::theme::Theme;
 use crate::voice::Voice;
 
 const VERSION: u64 = 1;
@@ -40,6 +41,41 @@ pub enum Display {
     Auto,
     /// The one with this device path, while it is connected.
     Path(String),
+}
+
+/// Dark or light windows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Look {
+    #[default]
+    Dark,
+    Light,
+    /// As Windows shows its apps.
+    System,
+}
+
+impl Look {
+    fn name(self) -> &'static str {
+        match self {
+            Look::Dark => "dark",
+            Look::Light => "light",
+            Look::System => "system",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Look> {
+        [Look::Dark, Look::Light, Look::System]
+            .into_iter()
+            .find(|l| l.name() == name)
+    }
+
+    /// `light`: Windows shows its apps light.
+    pub fn theme(self, light: bool) -> Theme {
+        match self {
+            Look::Light => Theme::Light,
+            Look::System if light => Theme::Light,
+            Look::Dark | Look::System => Theme::Dark,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -68,6 +104,7 @@ pub struct Settings {
     pub auto_start_brain: bool,
     pub launch_at_login: bool,
     pub draw: bool,
+    pub look: Look,
 }
 
 impl Default for Settings {
@@ -92,6 +129,7 @@ impl Default for Settings {
             auto_start_brain: true,
             launch_at_login: false,
             draw: true,
+            look: Look::default(),
         }
     }
 }
@@ -158,6 +196,7 @@ impl Settings {
             auto_start_brain: yes("auto_start_brain", d.auto_start_brain),
             launch_at_login: yes("launch_at_login", d.launch_at_login),
             draw: yes("draw", d.draw),
+            look: v["look"].as_str().and_then(Look::parse).unwrap_or(d.look),
         };
         // `capture` "app" stays as it is without a `private_app`: whoever opens a
         // session asks for one then, and never shares the whole screen instead.
@@ -199,6 +238,7 @@ impl Settings {
             "auto_start_brain": self.auto_start_brain,
             "launch_at_login": self.launch_at_login,
             "draw": self.draw,
+            "look": self.look.name(),
         });
         Ok(format!("{v:#}\n"))
     }
@@ -350,6 +390,7 @@ mod tests {
             auto_start_brain: false,
             launch_at_login: true,
             draw: false,
+            look: Look::System,
         }
     }
 
@@ -415,7 +456,7 @@ mod tests {
     fn a_value_that_makes_no_sense_is_the_default_and_the_rest_stays() {
         let s = read(
             r#"{"version": 1, "mode": "fast", "capture": 3, "display": 0, "confirm_risky": "no", "confirm_wait_s": 99,
-                "hide_password_managers": 0, "drive_consent": 1, "hotkey_open": "Esc", "hotkey_stop": "A",
+                "hide_password_managers": 0, "drive_consent": 1, "hotkey_open": "Esc", "hotkey_stop": "A", "look": "pink",
                 "decider": "", "provider": "ollama:a-model"}"#,
         );
         let want = Settings {
@@ -429,6 +470,15 @@ mod tests {
             ["0", "-5", "1", "10", "11"].map(|n| wait(n).confirm_wait_s),
             [1, 1, 1, 10, 10]
         );
+    }
+
+    #[test]
+    fn the_look_is_dark_unless_the_user_or_windows_says_light() {
+        assert_eq!(read(r#"{"version": 1}"#).look, Look::Dark);
+        let themes = |look: Look| [true, false].map(|light| look.theme(light));
+        assert_eq!(themes(Look::Dark), [Theme::Dark; 2]);
+        assert_eq!(themes(Look::Light), [Theme::Light; 2]);
+        assert_eq!(themes(Look::System), [Theme::Light, Theme::Dark]);
     }
 
     #[test]

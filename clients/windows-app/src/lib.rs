@@ -16,6 +16,7 @@ pub mod brain_log;
 pub mod consent;
 pub mod filter;
 pub mod first_run;
+pub mod glass;
 pub mod hotkey;
 pub mod ico;
 pub mod models;

@@ -1238,3 +1238,14 @@ leaves a black hole in the picture. A field's hint stays in part when typing sta
 because the control repaints only its own letters.
 
 Not tried: Windows 10, another scale than 100 %, moving a card with the keyboard.
+
+---
+
+Phase 2, branch `windows/ui-02-look`: the glass look as numbers, not shown anywhere yet.
+Its colours, radii, gaps and text sizes are in `assets/parachute/tokens.json`, dark and
+light. `glass.rs` decides which form a computer gets: plain in high contrast, painted
+frost otherwise, without the light around it over remote desktop or without a graphics
+card. The settings file knows `look`: dark (the default), light, or as Windows; there is
+no control for it yet. A test checks every text on every ground it can stand on, at the
+brightest and darkest place of a card, for 4.5:1. The numbers of the live blur are left
+out until that step is decided.
