@@ -317,7 +317,7 @@ silently drops the Windows branches in core and the `platform` field.
    .venv\Scripts\python.exe scripts\ci\gate.py leaks
    .venv\Scripts\python.exe scripts\ci\gate.py conflicts
    ```
-   Baseline to hold: 666 Rust tests pass (since PR 26), clippy clean.
+   Baseline to hold: 667 Rust tests pass (since PR 28), clippy clean.
    - **Linux view** (needs yes C once: `rustup target add
      x86_64-unknown-linux-gnu --toolchain 1.98.1`). For every PR that
      touches `clients/core`, `clients/protocol`, `clients/linux` or the new
@@ -1379,6 +1379,8 @@ alone:** it still runs the headless client in dry-run, so its sentence "It
 does not click or type yet" stays true and a test pins it.
 
 ### PR 28: the MSI ships the app
+
+**Built**, in review. Results in the progress log.
 
 **Goal.** Milestone 6. Many Python tests pin the packaging text.
 

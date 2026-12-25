@@ -3,9 +3,9 @@
 The v0.2.0 MSI had no setup screens and no Start menu entry: it copied files
 to Program Files and added bin\\ to PATH, so to a new user it looked like
 nothing happened. The installer now shows the license, its progress and a
-last page that names the install folder; a Start menu entry starts the brain
-and asks for tasks through a cmd launcher (no new program); and Apps and
-features lists Parachute. The CI and release msi jobs install the built MSI,
+last page that names the install folder; the Start menu entry runs the app,
+and a second one starts the brain and asks for tasks in a terminal through a
+cmd launcher; and Apps and features lists Parachute. The CI and release msi jobs install the built MSI,
 check all of that and remove it (check-msi.ps1). These tests read the files;
 the MSI is built and installed on Windows in CI.
 """
@@ -45,14 +45,22 @@ def test_the_package_keeps_its_identity():
     assert pkg.find(f"{W}MajorUpgrade") is not None
 
 
-def test_a_start_menu_entry_runs_the_launcher():
+def test_the_start_menu_runs_the_app_and_keeps_the_terminal():
     pkg = wxs().find(f"{W}Package")
     menu = [d for d in pkg.findall(f"{W}StandardDirectory") if d.get("Id") == "ProgramMenuFolder"]
     assert len(menu) == 1
     (comp,) = menu[0].findall(f"{W}Component")
-    (link,) = comp.findall(f"{W}Shortcut")
-    assert link.get("Name") == "Parachute" and link.get("Target") == "[INSTALLFOLDER]freefall.cmd"
-    assert link.get("WorkingDirectory") == "INSTALLFOLDER"
+    links = comp.findall(f"{W}Shortcut")
+    assert {s.get("Name"): s.get("Target") for s in links} == {
+        "Parachute": "[INSTALLFOLDER]bin\\parachute-app.exe",
+        "Parachute (terminal)": "[INSTALLFOLDER]freefall.cmd",
+    }
+    (icon,) = pkg.findall(f"{W}Icon")
+    assert icon.get("SourceFile") == "$(var.IconFile)"
+    for link in links:
+        assert link.get("WorkingDirectory") == "INSTALLFOLDER" and link.get("Icon") == icon.get("Id")
+    assert '$IconFile = Join-Path $Root "assets\\parachute\\parachute.ico"' in SCRIPT
+    assert '-d "IconFile=$IconFile"' in SCRIPT and (ROOT / "assets/parachute/parachute.ico").is_file()
     key = comp.find(f"{W}RegistryValue")
     assert key.get("KeyPath") == "yes" and key.get("Root") == "HKCU"  # ICE43
     feature = pkg.find(f"{W}Feature")
@@ -155,12 +163,25 @@ def test_the_build_pins_the_ui_extension_and_passes_the_license():
     assert "{\\rtf1\\ansi" in SCRIPT and ".Replace('{', '\\{').Replace('}', '\\}')" in SCRIPT
 
 
-def test_no_new_program_ships_for_the_start_menu():
-    # The only program the build copies in is the client; cmd.exe runs the launchers.
+def test_the_app_and_the_client_are_the_only_programs_that_ship():
+    # cmd.exe runs the launchers. Both programs come from one cargo command.
     copied = re.findall(r"Copy-Item -LiteralPath \(Join-Path [^)]*\"([^\"]+\.exe)\"\)", SCRIPT)
-    assert copied == ["clients\\target\\release\\freefall-windows.exe"]
+    assert copied == [f"clients\\target\\release\\{name}.exe" for name in ("freefall-windows", "parachute-app")]
+    (build,) = re.findall(r"^ +cargo build (.*)$", SCRIPT.split("#>", 1)[1], re.M)
+    assert build.startswith("--locked --release ") and build.endswith("--bin freefall-windows --bin parachute-app")
     assert 'foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\\freefall-brain.cmd"))' in SCRIPT
     assert '($Text -replace "`r?`n", "`r`n")' in SCRIPT, "launchers are written with CRLF"
+
+
+def test_the_shipped_app_is_no_development_build():
+    """A development build runs the Python FREEFALL_DEV_PYTHON names. The build
+    looks for that name in the program, so the source must still have it."""
+    source = (ROOT / "clients/windows-app/src/supervisor.rs").read_text(encoding="utf-8")
+    at = source.index('"FREEFALL_DEV_PYTHON"')
+    assert "#[cfg(debug_assertions)]" in source[at - 200 : at]
+    check = SCRIPT.index('-SimpleMatch -Pattern "FREEFALL_DEV_PYTHON" -Quiet')
+    assert SCRIPT.index('$App = Join-Path $Stage "bin\\parachute-app.exe"') < check < SCRIPT.index("2/4 python.org")
+    assert "throw" in SCRIPT[check:].split("}", 1)[0]
 
 
 def test_freefall_brain_cmd_works_by_name_from_path():
@@ -221,7 +242,7 @@ def test_the_launcher_starts_the_brain_once_and_runs_tasks_in_dry_run():
     # A typed task stays text: delayed expansion, quotes dropped, one argument.
     assert "setlocal EnableDelayedExpansion" in body and 'set "TASK=!TASK:"=!"' in body
     assert '"!CLIENT!" --text "!TASK!"' in body
-    assert "--mode" not in body, "the Start menu entry runs in the client's default mode, dry-run"
+    assert "--mode" not in body, "the terminal entry runs in the client's default mode, dry-run"
 
 
 _FAKE_CLIENT = r"""@echo off
@@ -299,7 +320,7 @@ def test_the_launcher_stops_when_the_client_fails_and_never_says_ready(tmp_path)
     stopped(run([-1073741515]), "code -1073741515:", client)
     # Another Parachute's brain answers and serves only its own Parachute (exit 3):
     # say so at once instead of starting a brain that cannot get the port.
-    stopped(run([3]), "Parachute is already running", '"Parachute brain" window')
+    stopped(run([3]), "Parachute is already running", "icon is in the tray", '"Parachute brain" window')
     # An ERRORLEVEL variable in the environment must not stand in for the code.
     stopped(run([2], env={"ERRORLEVEL": "0"}), "code 2:", client)
     # A token left in the environment is cleared: only the fresh one reaches the brain.
@@ -323,8 +344,12 @@ def test_ci_and_release_install_check_and_remove_the_msi():
         assert job.index("build-msi.ps1") < job.index("check-msi.ps1"), name
     for needle in (
         'DisplayName -ceq "Parachute"',
-        "Start Menu\\Programs\\Parachute.lnk",
-        'Join-Path $InstallDir "freefall.cmd"',
+        "Microsoft\\Windows\\Start Menu\\Programs",
+        '"Parachute.lnk" = "bin\\parachute-app.exe"',
+        '"Parachute (terminal).lnk" = "freefall.cmd"',
+        # Removed while it runs, as an upgrade finds it: it closes by itself.
+        '-ArgumentList "--tray" -PassThru',
+        "$Running.WaitForExit(10000)",
         "/qn",
         "/l*v",
         "-notin @(0, 3010, 1641)",

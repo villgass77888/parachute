@@ -1148,3 +1148,40 @@ Branch `windows/p1-26-drive-consent`, on top of PR 25. Drive still cannot be cho
 
 On the real desktop: the switch, both answers and a yes that comes too early (twice), the
 eight drive tests of PR 25 once more, all passed. The page was looked at in a picture.
+
+---
+
+Branch `windows/p1-28-msi-app`, on top of PR 26. The installer now ships the app.
+
+- **Two programs, one build.** Step 1 of `build-msi.ps1` builds `parachute-app.exe` with
+  the client, with the same flags. Both are checked for the Visual C++ runtime, and the
+  build fails if the app contains `FREEFALL_DEV_PYTHON`, which only a development build
+  does.
+- **Start menu.** "Parachute" runs the app. "Parachute (terminal)" runs `freefall.cmd`,
+  still in dry-run. Both have the Parachute icon.
+- **An upgrade can close the app.** After Windows asked it to close, the app let go of
+  everything but kept running, so an installer would have waited and then asked for a
+  restart. It now ends. The new test uses the Restart Manager, which is what Windows
+  Installer uses; without the fix it fails with error 351.
+- **Checks on GitHub.** `check_msi.py` wants the app, both entries and their icons.
+  `check-msi.ps1` also runs the installed app's `--version` and `--self-test`, then
+  uninstalls while the app runs and expects it to have closed.
+- The Windows download is now `Parachute-windows-x64.msi`. The Mac and Linux files keep
+  their Freefall names: what is inside them is still called Freefall.
+- The README says what an uninstall leaves behind.
+
+**Found on GitHub:** `rust-windows` had been failing since PR 11 (in PR 10 it was the
+brain tests' port race, fixed with PR 24). GitHub's Windows
+computer has a 1024 x 768 screen, and
+`the_settings_and_a_key_being_typed_are_in_no_frame` measured a place that ends below it.
+The settings window itself fits. The place is smaller now. The job stops at the first
+failure, so the `brain` and `session` tests had not run there since then. They run again,
+and the `overlay` and `drive` tests are new in the job.
+
+**The signer question (finding 1) is about this PC only.** GitHub's `msi` job builds,
+installs, checks and removes the MSI on every pull request, with every signature as pinned.
+
+On this PC: both release programs were built with the installer's flags; they need no
+Visual C++ runtime, name no folder of this PC, and the app passes its self-test. Tests
+that close the app: twice each, passed. **The MSI was not built or installed here.** An
+upgrade over an older Parachute was not tried: there is no older one.

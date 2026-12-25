@@ -49,10 +49,11 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
-# Only the tests decode a frame.
+# Only the tests decode a frame, and close the app as an installer does.
 [target.'cfg(windows)'.dev-dependencies.windows]
 version = "=0.62.2"
 features = [
     "Win32_Graphics_Imaging",
     "Win32_System_Com",
+    "Win32_System_RestartManager",
 ]
