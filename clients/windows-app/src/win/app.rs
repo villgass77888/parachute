@@ -4,14 +4,19 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use freefall_client_core::consent::Request;
 use freefall_windows::hooks::{Pumped, pumped};
+use freefall_windows::win::input;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{DT_LEFT, DT_SINGLELINE, DT_TOP, DT_VCENTER, DT_WORDBREAK, InvalidateRect};
+use windows::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
+};
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -21,16 +26,19 @@ use windows::Win32::UI::Shell::NIN_SELECT;
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CallNextHookEx, DI_NORMAL, DefWindowProcW, DispatchMessageW, DrawIconEx, FindWindowExW,
     FindWindowW, GetMessageExtraInfo, GetMessageW, GetWindowThreadProcessId, HHOOK, ICON_BIG, ICON_SMALL,
-    IsWindowVisible, KillTimer, MSG, MSGF_MENU, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SM_CXICON,
-    SM_CXSMICON, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity,
-    SetWindowPos, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WH_MSGFILTER,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION,
-    WM_ENTERIDLE, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_PAINT, WM_SETICON, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE,
-    WM_TIMER, WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP, WS_SYSMENU,
+    IsWindowVisible, KillTimer, MSG, MSGF_MENU, PBT_APMSUSPEND, PostMessageW, PostQuitMessage, RegisterWindowMessageW,
+    SM_CXICON, SM_CXSMICON, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer,
+    SetWindowDisplayAffinity, SetWindowPos, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+    WDA_EXCLUDEFROMCAPTURE, WH_MSGFILTER, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_ENTERIDLE, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_PAINT,
+    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETICON, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_TIMER,
+    WM_WTSSESSION_CHANGE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP, WS_SYSMENU, WTS_CONSOLE_DISCONNECT,
+    WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
 };
 use windows::core::{PCWSTR, w};
 
 use super::cred_manager::CredManager;
+use super::engine::{self, Engine};
 use super::pages;
 use super::paint::{self, Canvas, Look};
 use super::settings_window::{self, Host};
@@ -39,8 +47,10 @@ use super::window::{self, Spec, Window};
 use crate::consent::{self, Consent};
 use crate::filter;
 use crate::hotkey::Hotkey;
+use crate::session::{Job, Plan, Report, Told};
 use crate::settings::{self, Settings, Store};
 use crate::shell::{Effect, Event, Shell};
+use crate::supervisor::{self, Change, Setup};
 use crate::theme::{Tokens, scale};
 
 /// The class of the hidden window that owns the tray icon. A second launch
@@ -53,6 +63,8 @@ const MUTEX: PCWSTR = w!("Local\\ai.parachute.app.single");
 
 /// What the tray icon sends its window.
 const TRAY_MESSAGE: u32 = WM_APP + 1;
+/// The session thread said something.
+const SESSION_MESSAGE: u32 = WM_APP + 2;
 /// The icon chosen with the keyboard (NIN_SELECT | NINF_KEY in shellapi.h).
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const HOTKEY_OPEN: i32 = 1;
@@ -117,6 +129,12 @@ struct App {
     store: RefCell<Store>,
     consent: Consent,
     consent_file: PathBuf,
+    /// The brain's own folder.
+    brain_folder: PathBuf,
+    engine: Arc<Engine>,
+    /// What the last request ran with; None: nothing runs that a change could
+    /// make wrong.
+    setup: RefCell<Option<Setup>>,
     tray: Window,
     main: Window,
     look: RefCell<Look>,
@@ -136,16 +154,10 @@ fn app() -> Option<Rc<App>> {
     APP.try_with(|a| a.borrow().clone()).ok().flatten()
 }
 
-/// Is the agent posting input, or did it just now? Sessions come with a
-/// later change; until then it never posts.
-fn posted() -> Option<Duration> {
-    None
-}
-
 fn dropped(msg: &MSG) -> bool {
     // SAFETY: no arguments; the extra value of the message this thread took last.
     let extra = unsafe { GetMessageExtraInfo() };
-    filter::drop_message(msg.message, extra.0 as usize, posted())
+    filter::drop_message(msg.message, extra.0 as usize, input::since_posted())
 }
 
 /// Keep the menus this thread shows out of every capture. A field's own menu
@@ -242,11 +254,23 @@ pub fn run(open: bool) -> Result<(), String> {
         shell.problem(problem);
     }
     let consent_file = consent::path(Path::new(&app_data));
+    let local = std::env::var_os("LOCALAPPDATA").ok_or("Windows names no folder for logs (LOCALAPPDATA)")?;
+    let folder = Path::new(&local).join(crate::NAME);
+    let engine = Arc::new(Engine::start(tray.hwnd, SESSION_MESSAGE, &folder, consent_file.clone()));
+    let _guard = engine::guard(engine.clone());
+    // SAFETY: our own window. Without it a lock goes unnoticed; Windows then
+    // still ends the capture, which stops the task.
+    unsafe {
+        let _ = WTSRegisterSessionNotification(tray.hwnd, NOTIFY_FOR_THIS_SESSION);
+    }
     let app = Rc::new(App {
         shell: RefCell::new(shell),
         store: RefCell::new(store),
         consent: Consent::new(consent_file.clone()),
         consent_file,
+        brain_folder: folder.join("brain"),
+        engine,
+        setup: RefCell::new(None),
         tray,
         main,
         look: RefCell::new(Look::new(dpi)),
@@ -272,8 +296,10 @@ pub fn run(open: bool) -> Result<(), String> {
         for id in [HOTKEY_OPEN, HOTKEY_STOP] {
             let _ = UnregisterHotKey(Some(app.tray.hwnd), id);
         }
+        let _ = WTSUnRegisterSessionNotification(app.tray.hwnd);
     }
     tray::remove(app.tray.hwnd);
+    app.engine.quit();
     pages::close();
     settings_window::close();
     // Before the windows go: their last messages must not come back here.
@@ -331,7 +357,14 @@ impl App {
                 Effect::AskConsent(request) => self.ask(request),
                 Effect::OpenSettings => self.open_settings(),
                 Effect::CheckConsent => self.on(Event::ConsentDue),
-                Effect::StopTask => {}
+                Effect::Run { run, text, plan } => self.run(run, text, plan),
+                Effect::StopTask(run) => self.engine.stop(run),
+                Effect::Release => self.engine.release(),
+                Effect::EndSession => self.engine.end_session(),
+                Effect::ChangeBrain => self.change_brain(),
+                Effect::StopBrain => self.engine.tell_brain(supervisor::Event::Revoked),
+                Effect::RetryBrain => self.engine.tell_brain(supervisor::Event::Retry),
+                Effect::Leave => self.engine.leave(),
                 Effect::SaveSettings => {
                     let saved = self.store.borrow_mut().save(self.shell.borrow().settings());
                     if let Err(problem) = saved {
@@ -343,6 +376,84 @@ impl App {
             }
         }
         self.repaint();
+    }
+
+    /// What these settings run with. The keys are read now.
+    fn setup(&self, s: &Settings) -> Result<Setup, String> {
+        Ok(Setup {
+            launch: supervisor::launch(s, &CredManager::default(), self.brain_folder.clone())?,
+            mode: s.mode,
+            capture: s.capture,
+            private_app: s.private_app.clone(),
+            display: s.display,
+        })
+    }
+
+    fn run(&self, run: u64, text: String, plan: Plan) {
+        if let Err(report) = self.try_run(run, text, plan) {
+            self.on(Event::Session(run, report));
+        }
+    }
+
+    /// The supervisor takes a cleared launch only: without the yes there is no
+    /// brain, and so no session.
+    fn try_run(&self, run: u64, text: String, plan: Plan) -> Result<(), Report> {
+        let settings = self.shell.borrow().settings().clone();
+        let setup = self.setup(&settings).map_err(Report::Failed)?;
+        let mut names = setup.launch.clone();
+        names.keys.clear();
+        let cleared = self.consent.clear(setup.launch.clone()).map_err(Report::NeedsConsent)?;
+        *self.setup.borrow_mut() = Some(setup);
+        let brain = match settings.auto_start_brain {
+            true => supervisor::Event::Want(cleared),
+            false => supervisor::Event::WantTheirs,
+        };
+        let job = Job { run, text, plan, names };
+        self.engine.run(job, brain);
+        Ok(())
+    }
+
+    /// What `new` means for what runs. What cannot be told stops it.
+    fn compare(&self, new: &Settings) -> Change {
+        let Some(old) = self.setup.borrow().clone() else {
+            return Change::Nothing;
+        };
+        if new.auto_start_brain != self.shell.borrow().settings().auto_start_brain {
+            return Change::Ask;
+        }
+        match self.setup(new) {
+            Ok(new) => {
+                let accepted = self.consent.clear(new.launch.clone()).is_ok();
+                supervisor::change(&old, &new, accepted)
+            }
+            Err(_) => Change::Ask,
+        }
+    }
+
+    /// Remember what runs from now on.
+    fn compared(&self, new: &Settings, change: Change) {
+        if change != Change::Nothing {
+            *self.setup.borrow_mut() = self.setup(new).ok().filter(|_| change != Change::Ask);
+        }
+    }
+
+    fn change_brain(&self) {
+        let setup = self.setup.borrow().clone();
+        let cleared = setup.and_then(|s| self.consent.clear(s.launch).ok());
+        self.engine.tell_brain(match cleared {
+            Some(cleared) => supervisor::Event::Changed(cleared),
+            None => supervisor::Event::Revoked,
+        });
+    }
+
+    /// The session thread said something.
+    fn heard(&self) {
+        for told in self.engine.read() {
+            self.on(match told {
+                Told::Run(run, report) => Event::Session(run, report),
+                Told::Died(why) => Event::SessionDied(why),
+            });
+        }
     }
 
     fn repaint(&self) {
@@ -391,7 +502,14 @@ impl App {
                 None => Err("Parachute is closing.".into()),
             }),
             keys: Box::new(CredManager::default()),
-            keys_changed: Box::new(|| ()),
+            keys_changed: Box::new(|| {
+                if let Some(app) = app() {
+                    let settings = app.shell.borrow().settings().clone();
+                    let change = app.compare(&settings);
+                    app.compared(&settings, change);
+                    app.on(Event::KeysChanged(change));
+                }
+            }),
             key_field: Box::new(move |open| tell(Event::KeyField(open))),
             forget: Box::new(move || {
                 consent.forget()?;
@@ -407,20 +525,27 @@ impl App {
     /// Keep new settings, then use them: never settings that were not kept.
     fn change(&self, new: Settings) -> Result<(), String> {
         self.store.borrow_mut().save(&new)?;
-        self.on(Event::SettingsChanged(Box::new(new)));
+        let change = self.compare(&new);
+        self.compared(&new, change);
+        self.on(Event::SettingsChanged(Box::new(new), change));
         Ok(())
     }
 
     /// Ask who may receive data. The answer comes back as an event.
     fn ask(&self, request: Request) {
+        let running = self.shell.borrow().running();
         let consent = Consent::new(self.consent_file.clone());
         let store = Box::new(move |names: &[String]| consent.record(names));
         let closed = Box::new(|stored| {
-            if let Some(app) = app().filter(|_| stored) {
-                app.on(Event::ConsentStored);
+            if let Some(app) = app() {
+                app.on(if stored {
+                    Event::ConsentStored
+                } else {
+                    Event::ConsentRefused
+                });
             }
         });
-        if let Err(problem) = pages::open(request, store, closed) {
+        if let Err(problem) = pages::open(request, running, store, closed) {
             self.shell.borrow_mut().problem(problem);
         }
     }
@@ -433,8 +558,7 @@ impl App {
                 let at = window::pointer_monitor();
                 at.centre(self.main.hwnd, STYLE, scale(WIDTH, at.dpi), scale(HEIGHT, at.dpi));
             }
-            // No session exists yet, so nothing captures.
-            if self.main.show(false) {
+            if self.main.show(self.shell.borrow().running()) {
                 let _ = SetForegroundWindow(self.main.hwnd);
             }
         }
@@ -547,8 +671,30 @@ extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             let _ = SetWindowDisplayAffinity(HWND(lparam.0 as *mut _), WDA_EXCLUDEFROMCAPTURE);
         },
         WM_TIMER if wparam.0 == RETRY_ICON => app.show_icon(),
-        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => app.show_icon(),
-        WM_ENDSESSION if wparam.0 != 0 => tray::remove(hwnd),
+        SESSION_MESSAGE => app.heard(),
+        WM_DISPLAYCHANGE => {
+            app.on(Event::DisplaysChanged);
+            app.show_icon();
+        }
+        WM_SETTINGCHANGE => app.show_icon(),
+        WM_WTSSESSION_CHANGE
+            if [WTS_SESSION_LOCK, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_DISCONNECT].contains(&(wparam.0 as u32)) =>
+        {
+            app.on(Event::Away)
+        }
+        WM_POWERBROADCAST if wparam.0 as u32 == PBT_APMSUSPEND => {
+            app.on(Event::Away);
+            return LRESULT(1);
+        }
+        // Yes, Windows may close: everything is stopped before the answer.
+        WM_QUERYENDSESSION => {
+            app.on(Event::Leaving);
+            return LRESULT(1);
+        }
+        WM_ENDSESSION if wparam.0 != 0 => {
+            app.on(Event::Leaving);
+            tray::remove(hwnd);
+        }
         m if m == app.taskbar_created => app.on(Event::TaskbarCreated),
         m if m == app.show => app.on(Event::SecondLaunch),
         // SAFETY: default handling for everything else.

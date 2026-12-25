@@ -210,9 +210,10 @@ function Invoke-DesktopTests([string] $Name, [string[]] $Build, [bool] $SendsKey
     return
   }
   $fixture = $null
+  # Tests of another package find it next to themselves.
+  Invoke-Cargo build --locked --manifest-path $Manifest -p freefall-windows --bin freefall-fixture
   if ($SendsKeys) {
     Initialize-Foreground
-    Invoke-Cargo build --locked --manifest-path $Manifest -p freefall-windows --bin freefall-fixture
     $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root "clients\target" }
     $fixture = Join-Path $target "debug\freefall-fixture.exe"
   }

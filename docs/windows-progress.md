@@ -662,3 +662,43 @@ Not wired yet: the app runs no session and no brain before PR 12. That one
 connects `may_capture`, a changed key and a taken-back yes to them.
 
 Not seen here: another display scale, high contrast, or a screen reader.
+
+---
+
+## Phase 1, PR 12: session thread and shell (25 December 2026)
+
+Branch `windows/p1-12-session`, on top of PR 11.
+
+- `session.rs` in the app: the session thread and its rules, on any OS. It
+  waits for the supervisor's brain, opens a `Driver`, and keeps it for the next
+  request with the same plan. `Stopper` sets the driver's stop flag from any
+  thread, and also stops a request whose session is still being opened.
+- `win/engine.rs`: real sessions, the brain behind them, and `leave`: stop,
+  release, close, stop the brain. Quit, Windows closing and the panic hook all
+  go through it.
+- `shell.rs`: requests, each with a number. A request waits for the yes; a no, a
+  stop or new settings forget it. Late words about an older request are dropped.
+- `supervisor::Event::For(n)`: passed on in its place, so a report about an older
+  request is never taken for one about this. Without it a request could have
+  met the brain of the settings before.
+- `stage.rs`: a made-up brain, screen and hands for `--self-test` and the tests.
+- `input::since_posted` in `freefall-windows`: the message filter now knows when
+  background mode last posted.
+- One new feature of the pinned `windows` crate, `Win32_System_RemoteDesktop`,
+  for the lock and disconnect messages. No new crate.
+
+**Measured on this PC,** with the fixture window and the scripted model: a stop
+is over 47 and 58 ms after it is asked for. A panic on any thread stops the brain
+in 2 ms, before that thread goes on. The next request gets a new brain.
+
+**Decided here:**
+- A lock, a sleep or a changed screen stops the task and says why.
+- `WM_QUERYENDSESSION` already stops everything. If the shutdown is called off,
+  the app goes on and the next request starts a brain.
+- Background needs "one app" to be chosen in Sharing now. An app picked earlier,
+  with the full screen shared since, does not count.
+- `ConfirmPolicy::Deny` until PR 14: a question from the brain is a no.
+
+**Not seen here:** a real lock, sleep or shutdown with a task running. The
+messages were sent to the program by the test instead. There is no field for a
+request yet, so nothing runs from the app's own windows before PR 13.

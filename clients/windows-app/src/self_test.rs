@@ -1,19 +1,26 @@
 //! `--self-test`: the installed program shows on its own that nothing starts
-//! before the user's yes. It uses a throwaway folder, no saved key, the demo
-//! model and a stand-in for the brain; it opens no window and sends nothing.
+//! before the user's yes, and that a dry run then does nothing but talk. It
+//! uses a throwaway folder, no saved key, and stand-ins for the brain, the
+//! screen and the input; it opens no window, captures nothing and sends
+//! nothing.
 
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, atomic::AtomicUsize};
 use std::time::Duration;
 
+use freefall_client_core::protocol::Mode;
 use freefall_windows::brain::Launch;
 
 use crate::consent::{self, Consent};
 use crate::first_run::{Outcome, Pages, Press, SETTLE};
 use crate::secrets::Fake;
+use crate::session::{Msg, Report, Told, Worker};
 use crate::settings::Settings;
+use crate::stage::{self, Stage};
 use crate::supervisor::{self, Event, Host, Ready, Running, Status, Supervisor};
 
 /// Counts the starts instead of starting anything.
@@ -101,7 +108,43 @@ fn check(folder: &Path, say: &mut dyn FnMut(&str)) -> Result<(), String> {
     }
     hold("not one start after the yes", started() == 1)?;
     say("ok: after the yes a request starts it");
-    hold("the stand-in did not stop", supervisor.quit(Duration::from_secs(5)))
+    hold("the stand-in did not stop", supervisor.quit(Duration::from_secs(5)))?;
+    dry_run(say)
+}
+
+/// One request, from the session thread's code to its end, on a stage.
+fn dry_run(say: &mut dyn FnMut(&str)) -> Result<(), String> {
+    let stage = Stage::default();
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let to = heard.clone();
+    let tell = Box::new(move |told| to.borrow_mut().push(told));
+    let mut session = Worker::new(stage.clone(), Arc::default(), tell, Box::new(|_| ()));
+    let ready = Ready {
+        url: "ws://127.0.0.1:0/v1/session".into(),
+        owner_token: None,
+        notes: Vec::new(),
+    };
+    session.on(Msg::Ask(stage::job(1, Mode::DryRun)));
+    session.on(Msg::Brain(Status::For(1)));
+    session.on(Msg::Brain(Status::Ready(ready)));
+    let done = |heard: &Vec<Told>| heard.iter().any(|t| matches!(t, Told::Run(_, r) if r.is_the_end()));
+    for _ in 0..100 {
+        session.turn(Duration::from_millis(1));
+        stage.answer();
+        if done(&heard.borrow()) {
+            break;
+        }
+    }
+    session.on(Msg::Quit);
+    let heard = heard.borrow();
+    if heard.last() != Some(&Told::Run(1, Report::Done)) {
+        return Err(format!("the dry run did not end well: {:?}", heard.last()));
+    }
+    hold("the brain got no request", stage.requests().len() == 1)?;
+    hold("a dry run used the mouse or the keyboard", stage.posted() == 0)?;
+    hold("the session stayed open", stage.closed() == 1)?;
+    say("ok: a dry run ends, with nothing captured, clicked or typed");
+    Ok(())
 }
 
 /// The exit status: 0 when everything held.
@@ -127,6 +170,6 @@ mod tests {
     fn it_passes() {
         let mut said = Vec::new();
         assert_eq!(super::main(&mut |l| said.push(l.to_string())), 0, "{said:?}");
-        assert_eq!(said.len(), 3);
+        assert_eq!(said.len(), 4);
     }
 }

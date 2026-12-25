@@ -26,10 +26,12 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CB_SETCURSEL, CBN_SELENDOK, CreateWindowExW, DispatchMessageW, FindWindowExW,
     FindWindowW, GetCursorPos, GetDlgItem, GetForegroundWindow, GetTitleBarInfo, GetWindowDisplayAffinity,
-    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, MSG, PM_REMOVE,
-    PeekMessageW, PostMessageW, RegisterWindowMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
-    SetCursorPos, SetWindowPos, TITLEBARINFO, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU,
-    WM_KEYDOWN, WM_KEYUP, WS_BORDER, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WindowFromPoint,
+    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, MSG, PBT_APMSUSPEND,
+    PM_REMOVE, PeekMessageW, PostMessageW, RegisterWindowMessageW, SMTO_BLOCK, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SendMessageTimeoutW, SendMessageW, SetCursorPos, SetWindowPos, TITLEBARINFO, WDA_EXCLUDEFROMCAPTURE, WM_APP,
+    WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_KEYDOWN, WM_KEYUP, WM_POWERBROADCAST,
+    WM_QUERYENDSESSION, WM_WTSSESSION_CHANGE, WS_BORDER, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WTS_SESSION_LOCK,
+    WindowFromPoint,
 };
 use windows::core::{PCWSTR, w};
 
@@ -47,7 +49,7 @@ fn app_data() -> PathBuf {
 
 fn program(args: &[&str]) -> Command {
     let mut c = Command::new(APP);
-    c.args(args).env("APPDATA", app_data());
+    c.args(args).env("APPDATA", app_data()).env("LOCALAPPDATA", app_data());
     c
 }
 
@@ -314,6 +316,40 @@ fn the_icon_comes_back_and_quit_removes_it() {
     }
     assert_eq!(app.exited(), 0);
     assert!(!icon_in_tray(tray));
+}
+
+#[test]
+fn a_lock_a_sleep_and_a_shutdown_that_is_called_off_leave_it_running() {
+    if !real_desktop() {
+        return;
+    }
+    let mut app = App::start(&["--tray"]);
+    let tray = app.window(TRAY_CLASS);
+    let ask = |msg: u32, wparam: usize| {
+        let mut answer = 0;
+        // SAFETY: a message with no pointers and a valid out pointer.
+        let heard = unsafe {
+            SendMessageTimeoutW(
+                tray,
+                msg,
+                WPARAM(wparam),
+                LPARAM(0),
+                SMTO_BLOCK,
+                5000,
+                Some(&mut answer),
+            )
+        };
+        assert_ne!(heard.0, 0, "{msg:#x}: no answer in time");
+        answer
+    };
+    ask(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK as usize);
+    assert_eq!(ask(WM_POWERBROADCAST, PBT_APMSUSPEND as usize), 1);
+    ask(WM_DISPLAYCHANGE, 32);
+    assert_eq!(ask(WM_QUERYENDSESSION, 0), 1, "it never keeps Windows from closing");
+    ask(WM_ENDSESSION, 0);
+    assert!(app.0.try_wait().unwrap().is_none() && icon_in_tray(tray));
+    ask(WM_ENDSESSION, 1);
+    assert!(!icon_in_tray(tray), "Windows closes: no icon is left behind");
 }
 
 #[test]

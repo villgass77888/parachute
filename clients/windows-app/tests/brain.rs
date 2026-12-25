@@ -92,7 +92,7 @@ fn ready(heard: &Receiver<Status>) -> Ready {
         match heard.recv_timeout(Duration::from_secs(90)).unwrap() {
             Status::Ready(ready) => return ready,
             Status::Problem(why) => panic!("{why}"),
-            Status::Off | Status::Starting => {}
+            Status::Off | Status::Starting | Status::For(_) => {}
         }
     }
 }

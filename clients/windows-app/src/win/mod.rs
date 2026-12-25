@@ -4,6 +4,7 @@
 mod app;
 mod controls;
 pub mod cred_manager;
+pub mod engine;
 mod pages;
 mod paint;
 pub mod settings_window;

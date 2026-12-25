@@ -125,6 +125,8 @@ pub enum Status {
     Off,
     Starting,
     Ready(Ready),
+    /// What comes after this answers request `n` ([`Event::For`]).
+    For(u64),
     /// With Retry.
     Problem(String),
 }
@@ -133,6 +135,9 @@ pub enum Status {
 /// accepted everyone it can send to.
 #[derive(Debug, Clone)]
 pub enum Event {
+    /// Request `n` comes next. It is passed on as it is, in its place: so
+    /// nobody takes a report about an older request for one about this.
+    For(u64),
     /// A session is wanted.
     Want(Cleared),
     /// A session is wanted with the brain the user runs.
@@ -187,6 +192,7 @@ impl Machine {
     pub fn on(&mut self, event: Event) -> Vec<Effect> {
         let same = |m: &Machine, l: &Launch| m.launch.as_ref().is_some_and(|old| old.same_brain(l));
         match event {
+            Event::For(_) => Vec::new(),
             Event::Want(cleared) => {
                 let l = cleared.launch();
                 // Neither a brain that runs nor a problem goes away by asking again.
@@ -397,6 +403,9 @@ fn watch<H: Host>(mut host: H, inbox: &Receiver<Event>, cancel: &AtomicBool, rep
                 None => continue,
             },
         };
+        if let Event::For(n) = event {
+            report(Status::For(n));
+        }
         let quit = matches!(event, Event::Quit);
         let mut effects = std::collections::VecDeque::from(machine.on(event));
         while let Some(effect) = effects.pop_front() {
@@ -681,9 +690,14 @@ mod tests {
             ends: ends.clone(),
             waits,
         };
-        let s = Supervisor::spawn(script(false), |_| ());
+        let (tell, reports) = mpsc::channel();
+        let s = Supervisor::spawn(script(false), move |status| tell.send(status).unwrap());
+        s.send(Event::For(7));
         s.send(Event::Want(cleared("ollama:a")));
         next("start ollama:a");
+        for want in [Status::For(7), Status::Starting, Status::Ready(ready(8765))] {
+            assert_eq!(reports.recv_timeout(Duration::from_secs(5)).unwrap(), want);
+        }
         s.send(Event::Changed(cleared("ollama:b")));
         next("gone");
         next("start ollama:b");
