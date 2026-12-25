@@ -152,21 +152,11 @@ pub fn parse(line: &str, size: (i64, i64)) -> Result<DrawLine, String> {
     if shape.needs_text() && said.is_none() {
         return Err(format!("{verb} needs text"));
     }
-    let mut drawing = Drawing {
-        shape,
-        place: match element {
-            Some(n) => Place::Element(n),
-            None => place(verb, shape, &numbers, size)?,
-        },
-        text: said,
-        id: None,
-        color: None,
-        icon: None,
-        width: None,
-        speed: None,
-        straight: false,
-        keep: false,
+    let place = match element {
+        Some(n) => Place::Element(n),
+        None => place(verb, shape, &numbers, size)?,
     };
+    let mut drawing = Drawing::new(shape, place, said);
     for word in words {
         option(verb, &mut drawing, word)?;
     }
@@ -321,18 +311,7 @@ mod tests {
     }
 
     fn plain(shape: Shape, place: Place) -> Drawing {
-        Drawing {
-            shape,
-            place,
-            text: None,
-            id: None,
-            color: None,
-            icon: None,
-            width: None,
-            speed: None,
-            straight: false,
-            keep: false,
-        }
+        Drawing::new(shape, place, None)
     }
 
     /// The cases of `everyShapeParses` in DrawTests.swift, as the brain sends them.

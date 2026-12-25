@@ -511,7 +511,8 @@ impl<C: Connect> Worker<C> {
                 E::Recipients(names) => Report::Recipients(names),
                 E::Sharing(what) => Report::Sharing(what),
                 E::Label(label) => Report::Status(label),
-                E::Said(text) => Report::Said(text),
+                // What the pointer on the screen points at is read here too.
+                E::Said(text) | E::Pointed(text) => Report::Said(text),
                 E::Result(r) => Report::Step(match r.ok {
                     true => Ok(()),
                     false => Err(r.error.unwrap_or_default()),

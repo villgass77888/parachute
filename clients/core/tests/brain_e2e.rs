@@ -427,7 +427,7 @@ fn open_driver_with(url: &str, name: &str, cfg: ClientConfig) -> (Driver<WsTrans
     };
     let (backends, h) = fakes::backends(cfg.scope.binding());
     let t = WsTransport::connect(url, Duration::from_secs(5)).unwrap();
-    let (d, events) = Driver::open(cfg, t, backends, hooks).unwrap();
+    let (d, events) = Driver::open(cfg, t, backends, None, hooks).unwrap();
     assert!(events.contains(&Event::Recipients(Vec::new())), "{events:?}");
     (d, h)
 }

@@ -6,7 +6,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input, Overlay, Pointed};
+use crate::draw::board::{Item, Rect, holds};
+use crate::draw::place::{Font, Screen, TextMeasure};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -223,6 +225,87 @@ pub struct FakeHandles {
     pub opens_during_grab: Rc<RefCell<Vec<[f64; 4]>>>,
     pub hidden: Rc<RefCell<Vec<Vec<[f64; 4]>>>>,
     pub idles: Rc<RefCell<u32>>,
+}
+
+/// Every letter is 7 points wide and every line 16 high.
+pub struct Fixed;
+impl TextMeasure for Fixed {
+    fn measure(&self, text: &str, _: Font, width: f64) -> (f64, f64) {
+        let fit = (width / 7.0) as usize;
+        let (mut wide, mut lines) = (0, 0);
+        for line in text.split('\n') {
+            let n = line.chars().count();
+            wide = wide.max(n.min(fit));
+            lines += n.div_ceil(fit).max(1);
+        }
+        (wide as f64 * 7.0, lines as f64 * 16.0)
+    }
+}
+
+/// What a [`FakeOverlay`] was told, in order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shown {
+    Item(Box<Item>),
+    Point((f64, f64)),
+    Remove(Vec<u64>),
+    Clear,
+}
+
+/// Handles to inspect a [`FakeOverlay`] after it is boxed.
+#[derive(Default, Clone)]
+pub struct OverlayHandles {
+    pub shown: Rc<RefCell<Vec<Shown>>>,
+    /// Where the target's windows can be seen. Default: everywhere.
+    pub visible: Rc<RefCell<Option<Vec<Rect>>>>,
+    pub screens: Rc<RefCell<Vec<Screen>>>,
+}
+
+/// Records what it is told to show, on one screen of 1280 by 800.
+pub struct FakeOverlay(OverlayHandles);
+
+impl Overlay for FakeOverlay {
+    fn screens(&self) -> Vec<Screen> {
+        self.0.screens.borrow().clone()
+    }
+    fn words(&self) -> &dyn TextMeasure {
+        &Fixed
+    }
+    fn show(&mut self, item: &Item) {
+        self.0.shown.borrow_mut().push(Shown::Item(Box::new(item.clone())));
+    }
+    fn point(&mut self, pointed: Pointed) {
+        self.0.shown.borrow_mut().push(Shown::Point(pointed.at));
+    }
+    fn remove(&mut self, keys: &[u64]) {
+        if !keys.is_empty() {
+            self.0.shown.borrow_mut().push(Shown::Remove(keys.to_vec()));
+        }
+    }
+    fn clear(&mut self) {
+        self.0.shown.borrow_mut().push(Shown::Clear);
+    }
+    fn over_target(&self, _: TargetBinding, [x, y, w, h]: Rect) -> bool {
+        let visible = self.0.visible.borrow();
+        let seen = |p| visible.as_ref().is_none_or(|v| v.iter().any(|r| holds(*r, p)));
+        [
+            (x, y),
+            (x + w, y),
+            (x, y + h),
+            (x + w, y + h),
+            (x + w / 2.0, y + h / 2.0),
+        ]
+        .into_iter()
+        .all(seen)
+    }
+}
+
+pub fn overlay() -> (Box<dyn Overlay>, OverlayHandles) {
+    let handles = OverlayHandles::default();
+    handles.screens.borrow_mut().push(Screen {
+        bounds: [0.0, 0.0, 1280.0, 800.0],
+        scale: 1.0,
+    });
+    (Box::new(FakeOverlay(handles.clone())), handles)
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that

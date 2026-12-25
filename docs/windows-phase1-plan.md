@@ -317,7 +317,7 @@ silently drops the Windows branches in core and the `platform` field.
    .venv\Scripts\python.exe scripts\ci\gate.py leaks
    .venv\Scripts\python.exe scripts\ci\gate.py conflicts
    ```
-   Baseline to hold: 609 Rust tests pass (since PR 18), clippy clean.
+   Baseline to hold: 615 Rust tests pass (since PR 19), clippy clean.
    - **Linux view** (needs yes C once: `rustup target add
      x86_64-unknown-linux-gnu --toolchain 1.98.1`). For every PR that
      touches `clients/core`, `clients/protocol`, `clients/linux` or the new
@@ -1100,6 +1100,8 @@ testable with a fixed-width fake.
 **Tests.** Port the geometry cases of the two Swift suites.
 
 ### PR 19: overlay seam and show path
+
+**Built**, in review. Results in the progress log.
 
 **Goal.** Core can hand `point` and the four older lines to an overlay. No
 capability or schema change yet.

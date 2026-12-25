@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use crate::backend::Backends;
+use crate::backend::{Backends, Overlay};
 use crate::confirm;
 use crate::consent::{Gate, Request};
 use crate::disclosure;
@@ -63,6 +63,9 @@ pub enum Event {
     /// What the brain is doing (`Thinking`, `Working`, `Listening`).
     Label(String),
     Said(String),
+    /// What the pointer on the screen points at, for a session that writes no
+    /// labels on the screen.
+    Pointed(String),
     Result(CommandResult),
     /// For a log, never for the brain. Typed text shows as its length.
     Log(String),
@@ -145,11 +148,13 @@ pub struct Driver<T: Transport> {
 
 impl<T: Transport> Driver<T> {
     /// Connect to a session: owner proof, who receives what, then the stored
-    /// consent. No frame and no text goes out here.
+    /// consent. No frame and no text goes out here. `overlay` draws on the
+    /// user's screen; without an owner token it is not used.
     pub fn open(
         cfg: ClientConfig,
         transport: T,
         backends: Backends,
+        overlay: Option<Box<dyn Overlay>>,
         hooks: Hooks,
     ) -> Result<(Self, Vec<Event>), OpenError> {
         let verified = cfg.owner_token.is_some();
@@ -157,6 +162,9 @@ impl<T: Transport> Driver<T> {
         let stop = Arc::new(AtomicBool::new(false));
         client.set_user_monitor(hooks.user_events);
         client.set_stop_flag(stop.clone());
+        if let Some(overlay) = overlay {
+            client.set_overlay(overlay);
+        }
         let created = client.start(CREATE_WAIT).map_err(OpenError::Failed)?;
         let mut recipients = disclosure::recipients(&created, &hooks.base_url);
         recipients.extend(disclosure::brain_recipient(&hooks.brain_url));
@@ -422,6 +430,7 @@ impl<T: Transport> Driver<T> {
         let Some(c) = &mut self.client else { return };
         events.extend(std::mem::take(&mut c.results).into_iter().map(Event::Result));
         events.extend(std::mem::take(&mut c.said).into_iter().map(Event::Said));
+        events.extend(std::mem::take(&mut c.pointed).into_iter().map(Event::Pointed));
         events.extend(std::mem::take(&mut c.confirms).into_iter().map(Event::Confirm));
         events.extend(std::mem::take(&mut c.labels).into_iter().map(Event::Label));
         let released = std::mem::take(&mut c.released);
@@ -531,7 +540,7 @@ mod tests {
             json!({"session": "s_1", "brain": "test", "provider": provider, "decider": "local", "stt": "off"}),
         );
         let (backends, h) = fakes::backends(cfg.scope.binding());
-        let opened = Driver::open(cfg, client_end, backends, hooks(path, user_events));
+        let opened = Driver::open(cfg, client_end, backends, None, hooks(path, user_events));
         (opened, brain, h)
     }
 

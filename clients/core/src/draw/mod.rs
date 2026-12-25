@@ -88,6 +88,24 @@ pub struct Drawing {
     pub keep: bool,
 }
 
+impl Drawing {
+    /// Without any option.
+    pub fn new(shape: Shape, place: Place, text: Option<String>) -> Self {
+        Drawing {
+            shape,
+            place,
+            text,
+            id: None,
+            color: None,
+            icon: None,
+            width: None,
+            speed: None,
+            straight: false,
+            keep: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DrawLine {
     Draw(Drawing),

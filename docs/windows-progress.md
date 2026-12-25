@@ -903,3 +903,27 @@ Branch `windows/p1-18-draw-layout`, on top of PR 17. Still nothing on screen.
 
 Ported: the geometry and answer cases of `DrawTests.swift`. Panels and Retina
 pixel snapping are the Mac's own and are not ported.
+
+---
+
+## Phase 1, PR 19: the overlay seam and the show path (25 December 2026)
+
+Branch `windows/p1-19-overlay-seam`, on top of PR 18. The app passes no overlay
+yet, so still nothing is on screen.
+
+- `backend.rs`: `trait Overlay` and a recording fake. The session owns the list of
+  drawings (`Board`); the overlay gets a copy of each and is told what to remove.
+  So there is no "which ids are showing" call: the session already knows.
+- The overlay also gives the list of monitors and measures text, because it is the
+  one who draws it.
+- `session/show.rs`: show lines run after the stopped check and before the acting
+  mode gate, and have no way to the input backend.
+- `run_element` and `point #N` share one live re-read (`live_element`).
+- `Client::set_overlay` ignores the overlay when there is no owner token.
+- `Client::pause_drawing` is here because the brief asks for its `point` test; the
+  command for it comes in PR 20.
+- The label of a `point` in a full-screen session is `Event::Pointed`; the app shows
+  it with the answers in the ask box.
+
+**Left for PR 20:** no drawing is checked against password fields or other windows
+yet. That must land before PR 21 gives the app a real overlay.
