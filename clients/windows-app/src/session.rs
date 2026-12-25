@@ -119,6 +119,7 @@ pub fn config(plan: &Plan, scope: CaptureScope, ready: &Ready) -> ClientConfig {
         confirmations: plan.confirm_risky,
         owner_token: ready.owner_token.as_ref().map(|t| t.expose().to_string()),
         hide_password_managers: plan.hide_password_managers,
+        follow_target_display: true,
         ..ClientConfig::new(CLIENT_NAME)
     }
 }
@@ -1106,6 +1107,7 @@ mod tests {
         let (plan, _) = plan(&Settings::default(), &Shared::default()).unwrap();
         let cfg = config(&plan, CaptureScope::FullScreen { display: 1 }, &ready(1));
         assert_eq!((cfg.mode, cfg.confirm), (Mode::DryRun, ConfirmPolicy::Ask));
+        assert!(cfg.follow_target_display);
         assert_eq!((cfg.confirm_wait, cfg.confirmations), (Duration::from_secs(3), true));
         let quiet = Plan {
             confirm_risky: false,

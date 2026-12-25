@@ -1911,11 +1911,64 @@ fn moving() -> (
         let inner = fakes::FakeCapture {
             owner: Some(APP),
             grabs: h.grabs.clone(),
+            displays: three_screens(),
             ..Default::default()
         };
         b.capture = Box::new(Window(inner, os.clone()));
     });
     (os, session)
+}
+
+#[test]
+fn with_one_app_shared_the_frames_follow_it_to_the_other_display() {
+    let (os, (mut c, mut brain, h, o)) = moving();
+    let frames = |c: &mut Client<MemTransport>, brain: &mut Brain| {
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        let meta = brain.expect("media.frame.meta");
+        (meta["display"].clone(), meta["region"].clone(), meta["seq"].clone())
+    };
+    c.cfg.follow_target_display = true;
+    one(&mut brain, &mut c, "box 100 300 50 50 @a keep");
+    o.shown.take();
+    // Mostly on the left one, which is higher than the main one.
+    os.set(Some([-700.0, -150.0]));
+    let (display, region, seq) = frames(&mut c, &mut brain);
+    assert_eq!((display, region[0].as_f64()), (json!(7), Some(-708.0)));
+    let removed = o.shown.take();
+    assert!(
+        matches!(&removed[..], [Shown::Remove(_)]),
+        "no drawing stays behind: {removed:?}"
+    );
+    while !brain.idle() {
+        brain.next();
+    }
+    // A point of the new frame is on the new display.
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "p", "line": "point 0 0", "frame_seq": seq, "mode": "guide"}]),
+    );
+    let shown = o.shown.take();
+    assert!(
+        matches!(shown[..], [Shown::Point((x, y))] if (x + 707.7).abs() < 0.1 && (y + 157.7).abs() < 0.1),
+        "{shown:?} {r:?}"
+    );
+
+    // Gone from every display: no frame, and never one of another display.
+    let grabs = *h.grabs.borrow();
+    for nowhere in [None, Some([5000.0, 5000.0])] {
+        os.set(nowhere);
+        assert!(!c.capture_once().unwrap());
+    }
+    assert_eq!(*h.grabs.borrow(), grabs);
+    os.set(Some([1400.0, 100.0]));
+    assert_eq!(frames(&mut c, &mut brain).0, json!(3));
+
+    // The programs without a window choose once.
+    c.cfg.follow_target_display = false;
+    os.set(Some([-700.0, -150.0]));
+    assert!(!c.capture_once().unwrap());
 }
 
 #[test]

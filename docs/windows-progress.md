@@ -1058,3 +1058,29 @@ the screens takes 0.35 ms.
 **Seen once:** `the_capture_border_is_there_only_while_a_task_runs` failed once in 13
 runs. Its message was overwritten by the next run and it did not come back. It reads one
 pixel at the top edge of the main screen, which other windows can change.
+
+---
+
+## Phase 1, PR 24: the shared app is followed to another screen (25 December 2026)
+
+Branch `windows/p1-24-displays-b`, on top of PR 23.
+
+- `ClientConfig.follow_target_display`, off by default and set only by the app: before
+  each frame the display becomes the one that shows most of the app's top window. With no
+  window on any display it stays as it was, so the frame is refused. The programs without
+  a window keep choosing once.
+- The app opens a session on the screen its app is on; it always said display 1 before,
+  so an app on the second screen was not seen at all.
+
+**Measured on this PC (two monitors, both at 100 %):** the fixture is moved from the
+first screen to the second and back in one session. Each time the click by element
+presses the button, the box is on all four sides of it, and the old box goes when the
+window moves. A background click by point presses the button on both screens with the
+fixture unaware, system aware and per-monitor aware.
+
+**Open, for the owner:** the same with one monitor at 125 or 150 percent. At 100 % the
+test cannot tell whether a click into a scaled window lands. Set the second monitor to
+150 % (Settings, System, Display, Scale) and run
+`a_background_click_by_point_lands_on_every_screen`. If "unaware" or "system" misses,
+`clients/windows/src/win/input.rs` needs the conversion the plan describes. Milestone 4
+is reached only after that.
