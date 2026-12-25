@@ -1,5 +1,5 @@
 //! The settings window: the model and the safety check, the saved keys, and
-//! what may be seen. What it offers and accepts is decided in
+//! what may be seen, when it asks, and how it starts. What it offers and accepts is decided in
 //! [`crate::models`]; this shows it and hands the result to the app.
 //!
 //! A key is only ever in the field it is pasted into, in a [`Secret`], and in
@@ -26,9 +26,10 @@ use super::paint::{self, Button, Look};
 use super::tray::Icon;
 use super::window::{self, Spec, Window};
 use crate::consent;
+use crate::hotkey;
 use crate::models::{CHECKS, Form, PROVIDERS, keys};
 use crate::secrets::{Secret, SecretStore};
-use crate::settings::{Capture, Settings};
+use crate::settings::{CONFIRM_WAIT_S, Capture, Settings};
 use crate::theme::Style;
 
 pub const SETTINGS_CLASS: PCWSTR = w!("ParachuteSettings");
@@ -60,19 +61,37 @@ pub const ONE_APP: i32 = 401;
 const APP: i32 = 402;
 const HIDE: i32 = 403;
 const FORGET: i32 = 404;
+pub const CONFIRM: i32 = 410;
+pub const WAIT: i32 = 411;
+pub const DRIVE: i32 = 412;
+pub const OPEN_KEY: i32 = 420;
+pub const STOP_KEY: i32 = 421;
+pub const SHORTCUTS: i32 = 422;
+const OWN_BRAIN: i32 = 423;
+const SIGN_IN: i32 = 424;
 
 /// A button was pressed: its id, and which drawing it was in. It is posted,
 /// because the answer destroys the very button that sent it.
 const PRESSED: u32 = WM_APP + 1;
+/// Only draw again.
+const NOTHING: i32 = 0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
     Model,
     Keys,
     Sharing,
+    Safety,
+    General,
 }
 
-const PAGES: [(Page, &str); 3] = [(Page::Model, "Model"), (Page::Keys, "Keys"), (Page::Sharing, "Sharing")];
+const PAGES: [(Page, &str); 5] = [
+    (Page::Model, "Model"),
+    (Page::Keys, "Keys"),
+    (Page::Sharing, "Sharing"),
+    (Page::Safety, "Safety"),
+    (Page::General, "General"),
+];
 
 /// What the window needs of the app.
 pub struct Host {
@@ -100,6 +119,8 @@ struct Open {
     /// "Delete all" was pressed once.
     sure: Cell<bool>,
     apps: RefCell<Vec<String>>,
+    /// Shortcuts that were not taken, as they were typed.
+    retyped: RefCell<Option<[String; 2]>>,
     /// What the last press led to; false: it went wrong.
     note: RefCell<Option<(bool, String)>>,
     drawn: Cell<u16>,
@@ -141,6 +162,7 @@ pub fn open(host: Host) -> Result<(), String> {
         entering: Cell::new(None),
         sure: Cell::new(false),
         apps: RefCell::default(),
+        retyped: RefCell::default(),
         note: RefCell::new(None),
         drawn: Cell::new(0),
         window,
@@ -241,6 +263,8 @@ impl Open {
             Page::Model => self.model_page(&mut rows),
             Page::Keys => self.keys_page(&mut rows),
             Page::Sharing => self.sharing_page(&mut rows),
+            Page::Safety => self.safety_page(&mut rows),
+            Page::General => self.general_page(&mut rows),
         }
         if let Some((fine, note)) = &*self.note.borrow() {
             rows.space(12);
@@ -445,6 +469,119 @@ impl Open {
         rows.space(32);
     }
 
+    /// A box to tick, and below it what that means.
+    fn choice(&self, rows: &mut Rows, label: &str, on: bool, id: i32, means: &str) {
+        let r = rows.rect(0, WIDTH, 26);
+        self.controls.check(rows.look, label, on, id, r, false);
+        rows.space(28);
+        let below = rows.rect(20, WIDTH, 0);
+        rows.y += self.controls.text(rows.look, Style::Muted, means, below);
+    }
+
+    fn safety_page(&self, rows: &mut Rows) {
+        let s = (self.host.settings)();
+        rows.text(Style::Heading, "Before a risky step");
+        rows.space(8);
+        self.choice(
+            rows,
+            "Ask me before risky steps",
+            s.confirm_risky,
+            CONFIRM,
+            "Such as sending, buying or deleting. When this is off, Parachute asks less often, but it still asks before \
+             the most serious ones.",
+        );
+        rows.space(16);
+        rows.label("Wait for my answer");
+        let waits: Vec<String> = CONFIRM_WAIT_S
+            .map(|n| {
+                if n == 1 {
+                    "1 second".into()
+                } else {
+                    format!("{n} seconds")
+                }
+            })
+            .collect();
+        let chosen = (s.confirm_wait_s - CONFIRM_WAIT_S.start()) as usize;
+        let r = rows.rect(148, 150, 32);
+        self.controls.list(rows.look, &waits, Some(chosen), WAIT, r);
+        rows.space(38);
+        rows.text(
+            Style::Muted,
+            "No answer in that time is a no. The countdown stops while your pointer is on the question.",
+        );
+        rows.space(26);
+        rows.text(Style::Heading, "Drive");
+        rows.space(8);
+        self.choice(
+            rows,
+            "Let Parachute use my mouse and keyboard",
+            false,
+            DRIVE,
+            "Not ready yet. Until then Parachute works in the background, in one app that you pick.",
+        );
+        self.controls.disable(DRIVE);
+        rows.space(4);
+    }
+
+    fn general_page(&self, rows: &mut Rows) {
+        let look = rows.look;
+        let s = (self.host.settings)();
+        rows.text(Style::Heading, "Shortcuts");
+        rows.space(8);
+        let stop = s.hotkey_stop.map(|k| k.to_string()).unwrap_or_default();
+        let [open, stop] = self.retyped.take().unwrap_or([s.hotkey_open.to_string(), stop]);
+        for (name, key, id) in [("Open Parachute", open, OPEN_KEY), ("Stop a task", stop, STOP_KEY)] {
+            rows.label(name);
+            let r = rows.rect(148, 220, 32);
+            self.controls.field(look, &key, id, r, false);
+            if id == STOP_KEY {
+                let mut r = rows.rect(0, 104, 32);
+                let width = r.right - r.left;
+                (r.left, r.right) = (rows.right - width, rows.right);
+                self.controls.button(look, Button::Main, "Save", SHORTCUTS, r);
+            }
+            rows.space(40);
+        }
+        rows.text(
+            Style::Muted,
+            "Write them like Ctrl+Alt+Space. The second one may stay empty: pressing Esc twice always stops.",
+        );
+        rows.space(22);
+        rows.text(Style::Heading, "Starting");
+        rows.space(8);
+        self.choice(
+            rows,
+            "Start Parachute when I sign in",
+            s.launch_at_login,
+            SIGN_IN,
+            "It waits next to the clock. Nothing runs and nothing is sent until you ask for something.",
+        );
+        rows.space(14);
+        self.choice(
+            rows,
+            "Let Parachute start its own brain",
+            s.auto_start_brain,
+            OWN_BRAIN,
+            "When this is off, it uses a brain that you started yourself, on port 8765. That brain decides who receives \
+             data, gets none of your saved keys, and can never drive.",
+        );
+        rows.space(4);
+    }
+
+    fn save_shortcuts(&self) {
+        let typed = [OPEN_KEY, STOP_KEY].map(|id| self.controls.typed(id));
+        let mut s = (self.host.settings)();
+        let result = hotkey::both(&typed[0], &typed[1]).and_then(|(open, stop)| {
+            (s.hotkey_open, s.hotkey_stop) = (open, stop);
+            (self.host.save)(s)
+        });
+        self.say(result.map(|()| "Saved.".into()));
+        if let Some((false, _)) = *self.note.borrow() {
+            // What was typed stays there to be put right.
+            self.retyped.replace(Some(typed));
+        }
+    }
+
     fn say(&self, result: Result<String, String>) {
         self.note.replace(Some(match result {
             Ok(said) => (true, said),
@@ -534,7 +671,10 @@ impl Open {
     }
 
     fn pressed(&self, id: i32) {
-        self.note.replace(None);
+        // What a tick led to is still to be read.
+        if id != NOTHING {
+            self.note.replace(None);
+        }
         match id {
             PROVIDER => {
                 if let Some(n) = self.controls.chosen(PROVIDER) {
@@ -543,10 +683,12 @@ impl Open {
             }
             CHECK => self.form.borrow_mut().check = self.controls.chosen(CHECK),
             APP => self.one_app(),
-            PAGE..=202 => {
+            PAGE..PROVIDER => {
                 self.leave_key();
                 self.sure.set(false);
-                self.page.set(PAGES[(id - PAGE) as usize].0);
+                if let Some((page, _)) = PAGES.get((id - PAGE) as usize) {
+                    self.page.set(*page);
+                }
                 self.form.replace(Form::new(&(self.host.settings)()));
             }
             SAVE => self.save_model(),
@@ -571,6 +713,12 @@ impl Open {
                 (self.host.keys_changed)();
                 self.say(result.map(|()| "All saved keys are deleted.".into()));
             }
+            WAIT => {
+                if let Some(n) = self.controls.chosen(WAIT) {
+                    self.change(|s| s.confirm_wait_s = CONFIRM_WAIT_S.start() + n as u64);
+                }
+            }
+            SHORTCUTS => self.save_shortcuts(),
             FORGET => {
                 let result = (self.host.forget)();
                 self.say(result.map(|()| "Forgotten. Parachute asks again before anything is sent.".into()));
@@ -594,7 +742,8 @@ impl Open {
             // Enter in a field.
             (MODEL | ADDRESS, 0) => self.post(SAVE),
             (ENTRY, 0) => self.post(ENTRY_SAVE),
-            (MODEL | ADDRESS | ENTRY, EN_SETFOCUS | EN_KILLFOCUS) => {
+            (OPEN_KEY | STOP_KEY, 0) => self.post(SHORTCUTS),
+            (MODEL | ADDRESS | ENTRY | OPEN_KEY | STOP_KEY, EN_SETFOCUS | EN_KILLFOCUS) => {
                 // The frame around it changes.
                 // SAFETY: our own window.
                 unsafe {
@@ -614,17 +763,22 @@ impl Open {
                 self.controls.set(WHO, &self.who(&form));
             }
             // Not while the user walks through an open list: when they chose.
-            (PROVIDER | CHECK | APP, CBN_SELENDOK) => self.post(id),
-            (PROVIDER | CHECK | APP, CBN_SELENDCANCEL) => self.post(0),
+            (PROVIDER | CHECK | APP | WAIT, CBN_SELENDOK) => self.post(id),
+            (PROVIDER | CHECK | APP | WAIT, CBN_SELENDCANCEL) => self.post(NOTHING),
             (SCREEN, BN_CLICKED) => {
                 self.change(|s| s.capture = Capture::Screen);
-                self.post(0);
+                self.post(NOTHING);
             }
             (ONE_APP, BN_CLICKED) => self.post(APP),
-            (HIDE, BN_CLICKED) => {
-                let hide = self.controls.checked(HIDE);
-                self.change(|s| s.hide_password_managers = hide);
-                self.post(0);
+            (HIDE | CONFIRM | OWN_BRAIN | SIGN_IN, BN_CLICKED) => {
+                let on = self.controls.checked(id);
+                self.change(|s| match id {
+                    HIDE => s.hide_password_managers = on,
+                    CONFIRM => s.confirm_risky = on,
+                    OWN_BRAIN => s.auto_start_brain = on,
+                    _ => s.launch_at_login = on,
+                });
+                self.post(NOTHING);
             }
             _ => {}
         }

@@ -45,6 +45,9 @@ Right-click the tray icon and choose Settings.
   again. Parachute does not try a key out when you save it.
 - **Sharing:** the full screen or one app, whether password managers are blacked
   out, and "Forget what I agreed to".
+- **Safety:** whether it asks before risky steps, and how long a question waits.
+- **General:** the shortcuts, starting at sign-in (off unless you turn it on), and
+  whether Parachute starts its own brain or uses one you started on port 8765.
 
 Settings are in `%APPDATA%\Parachute\settings.json`. A file that is damaged or
 from another version gives the safe defaults (dry-run, confirmations on, drive
@@ -138,6 +141,7 @@ OS. `src/win/` only calls Windows.
 | `models.rs` | the providers, their starting models, and the form that picks one |
 | `supervisor.rs`, `brain_log.rs` | when the brain starts, restarts and stops; its log |
 | `ask_box.rs`, `win/ask_box.rs` | what the ask box says and where it goes; its window |
+| `autostart.rs`, `win/autostart.rs` | starting at sign-in: one value under the user's Run key |
 | `pill.rs`, `win/pill.rs` | which click is a yes, and the window that asks |
 | `session.rs` | the session thread: when a session opens and closes, and what it reports |
 | `stage.rs` | a made-up brain, screen and hands, for `--self-test` and the tests |

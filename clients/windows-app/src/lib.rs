@@ -11,6 +11,7 @@
 
 pub mod args;
 pub mod ask_box;
+pub mod autostart;
 pub mod brain_log;
 pub mod consent;
 pub mod filter;

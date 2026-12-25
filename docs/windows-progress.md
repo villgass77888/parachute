@@ -790,3 +790,35 @@ and stays.
 injected, which is the very thing the rule refuses. The owner should press "Do it
 now" once. For the same reason someone who works over remote control, or with a
 tool that clicks for them, can only say no.
+
+---
+
+## Phase 1, PR 15: settings for safety and starting (25 December 2026)
+
+Branch `windows/p1-15-settings`, on top of PR 14.
+
+- **Safety:** ask before risky steps, how long a question waits (1 to 10 s), and
+  Drive, greyed out until PR 26.
+- **General:** both shortcuts, starting at sign-in, and whether Parachute starts
+  its own brain.
+- `autostart.rs` has the line for the user's Run key (`"<full path>" --tray`) and
+  what to do with it at the start of the app; `win/autostart.rs` reads and writes
+  that one value. New feature on the pinned `windows` crate:
+  `Win32_System_Registry`. No new crate.
+- The change table: asking and its wait open a new session; switching between the
+  app's own brain and another one stops everything.
+
+**Decided here:**
+- A shortcut counts only when Windows gives it. If another app has it, the old one
+  is taken back, nothing is saved, and what was typed stays there to be put right.
+  A shortcut that was already refused before does not block changing the other.
+- If the sign-in line is gone at the start of the app, someone removed it (Task
+  Manager, a cleaner), so the setting is turned off instead of writing it again. A
+  line with another path is rewritten, as the brief says.
+- A line longer than 260 characters is refused: Windows would not run it.
+
+**Tested on the real screen:** each control but the sign-in box counts at once;
+Drive can not be pressed; a shortcut another program holds, Esc and a bare F5 are
+refused while the old shortcut keeps working. The sign-in value is written, read
+and removed under a test key of its own; the real Run key was not touched, so a
+real sign-in is **not tested**.

@@ -14,26 +14,29 @@ use freefall_windows_app::secrets::{Secret, SecretStore};
 use freefall_windows_app::settings;
 use freefall_windows_app::win::ask_box::{ANSWER, FIELD, SEND, STATE, WHO};
 use freefall_windows_app::win::cred_manager::{self, CredManager};
-use freefall_windows_app::win::settings_window::{MODEL, ONE_APP, PAGE, PROVIDER, SAVE};
+use freefall_windows_app::win::settings_window::{
+    CONFIRM, DRIVE, MODEL, ONE_APP, OPEN_KEY, PAGE, PROVIDER, SAVE, SHORTCUTS, STOP_KEY, WAIT,
+};
 use freefall_windows_app::win::{PAGES_CLASS, SETTINGS_CLASS, TRAY_CLASS, WINDOW_CLASS, tray};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, RegisterHotKey,
-    SendInput, UnregisterHotKey, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_RIGHT, VK_UP,
+    HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, IsWindowEnabled, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
+    RegisterHotKey, SendInput, UnregisterHotKey, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_RIGHT, VK_UP,
 };
 use windows::Win32::UI::Shell::{
     NIM_DELETE, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CB_SETCURSEL, CBN_SELENDOK, CreateWindowExW, DispatchMessageW, FindWindowExW,
+    AllowSetForegroundWindow, BM_CLICK, CB_SETCURSEL, CBN_SELENDOK, CreateWindowExW, DispatchMessageW, FindWindowExW,
     FindWindowW, GetDlgItem, GetForegroundWindow, GetTitleBarInfo, GetWindowDisplayAffinity, GetWindowRect,
     GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, MSG, PBT_APMSUSPEND, PM_REMOVE,
     PeekMessageW, PostMessageW, RegisterWindowMessageW, SMTO_BLOCK, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SendMessageTimeoutW, SendMessageW, SetWindowPos, TITLEBARINFO, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CHAR, WM_CLOSE,
     WM_COMMAND, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_GETTEXT, WM_KEYDOWN, WM_KEYUP, WM_POWERBROADCAST,
-    WM_QUERYENDSESSION, WM_WTSSESSION_CHANGE, WS_BORDER, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WTS_SESSION_LOCK,
+    WM_QUERYENDSESSION, WM_SETTEXT, WM_WTSSESSION_CHANGE, WS_BORDER, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    WTS_SESSION_LOCK,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, w};
 
 #[path = "common/click.rs"]
 mod click;
@@ -495,6 +498,101 @@ fn a_new_company_is_asked_about_and_no_means_no() {
 }
 
 /// The whole way: the menu, the settings window, the file, the question.
+/// The settings window, opened from the menu.
+fn settings_window(app: &App) -> HWND {
+    // From below: Quit, Settings.
+    let from_menu = menu(app, app.window(TRAY_CLASS), POINT { x: 400, y: 400 });
+    for key in [VK_UP, VK_UP, VK_RETURN] {
+        post(from_menu, WM_KEYDOWN, key.0.into(), 0);
+        post(from_menu, WM_KEYUP, key.0.into(), 0);
+    }
+    until("the settings", || {
+        find(SETTINGS_CLASS, app.0.id()).filter(|w| visible(*w))
+    })
+}
+
+/// Starting at sign-in is not switched here: it would change this PC. Its
+/// parts are tested in `autostart.rs` and `win/autostart.rs`.
+#[test]
+fn the_safety_and_general_settings_count_at_once() {
+    if !real_desktop() {
+        return;
+    }
+    let file = || std::fs::read_to_string(settings::path(&app_data())).unwrap_or_default();
+    let taken = |key: &str| {
+        let key = Hotkey::parse(key).unwrap();
+        // SAFETY: a shortcut of this thread, given back at once.
+        unsafe {
+            let free = RegisterHotKey(None, 1, HOT_KEY_MODIFIERS(key.modifiers), key.vk.into()).is_ok();
+            let _ = UnregisterHotKey(None, 1);
+            !free
+        }
+    };
+    let (first, ours, second) = ("Ctrl+Alt+Shift+F11", "Ctrl+Alt+Shift+F9", "Ctrl+Alt+Shift+F10");
+    std::fs::create_dir_all(settings::path(&app_data()).parent().unwrap()).unwrap();
+    std::fs::write(
+        settings::path(&app_data()),
+        format!(r#"{{"version": 1, "hotkey_open": "{first}"}}"#),
+    )
+    .unwrap();
+    let app = App::start(&["--tray"]);
+    let window = settings_window(&app);
+    // A page is made anew after each choice.
+    let control = |id: i32| {
+        // SAFETY: a control of the program under test.
+        until("a control", || unsafe { GetDlgItem(Some(window), id) }.ok())
+    };
+    let page = |n: i32| post(window, WM_COMMAND, (PAGE + n) as usize, 0);
+
+    page(3);
+    // SAFETY: a control of the program under test.
+    let enabled = |id: i32| unsafe { IsWindowEnabled(control(id)) }.as_bool();
+    assert!(!enabled(DRIVE) && enabled(CONFIRM), "drive can not be switched on yet");
+    post(control(CONFIRM), BM_CLICK, 0, 0);
+    until("asking less in the file", || {
+        file().contains(r#""confirm_risky": false"#).then_some(())
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    // SAFETY: a message without pointers to the program under test.
+    unsafe { SendMessageW(control(WAIT), CB_SETCURSEL, Some(WPARAM(6)), None) };
+    post(window, WM_COMMAND, WAIT as usize | (CBN_SELENDOK as usize) << 16, 0);
+    until("seven seconds in the file", || {
+        file().contains(r#""confirm_wait_s": 7"#).then_some(())
+    });
+
+    page(4);
+    let type_in = |id: i32, text: &str| {
+        let text = HSTRING::from(text);
+        // SAFETY: Windows carries the text of WM_SETTEXT to the other process.
+        unsafe { SendMessageW(control(id), WM_SETTEXT, None, Some(LPARAM(text.as_ptr() as isize))) };
+    };
+    let save = || {
+        post(window, WM_COMMAND, SHORTCUTS as usize, 0);
+        std::thread::sleep(Duration::from_millis(400));
+    };
+    let key = Hotkey::parse(ours).unwrap();
+    // SAFETY: a shortcut of this thread, given back below.
+    unsafe { RegisterHotKey(None, 2, HOT_KEY_MODIFIERS(key.modifiers), key.vk.into()) }.unwrap();
+    for wrong in [ours, "Esc", "F5"] {
+        type_in(OPEN_KEY, wrong);
+        save();
+        assert!(file().contains(first) && taken(first), "{wrong}: the old one stays");
+        assert_eq!(says(control(OPEN_KEY)), wrong, "what was typed stays there");
+    }
+    type_in(OPEN_KEY, second);
+    type_in(STOP_KEY, first);
+    save();
+    assert!(file().contains(&format!(r#""hotkey_open": "{second}""#)), "{}", file());
+    assert!(taken(first) && taken(second), "both count at once");
+    type_in(STOP_KEY, "");
+    save();
+    assert!(file().contains(r#""hotkey_stop": null"#));
+    assert!(!taken(first), "given back");
+    // SAFETY: taken above.
+    let _ = unsafe { UnregisterHotKey(None, 2) };
+    assert!(file().contains(r#""launch_at_login": false"#));
+}
+
 #[test]
 fn a_model_picked_in_the_settings_is_saved_and_asked_about() {
     if !real_desktop() {
@@ -502,15 +600,7 @@ fn a_model_picked_in_the_settings_is_saved_and_asked_about() {
     }
     let file = || std::fs::read_to_string(settings::path(&app_data())).unwrap_or_default();
     let app = App::start(&["--tray"]);
-    // From below: Quit, Settings.
-    let from_menu = menu(&app, app.window(TRAY_CLASS), POINT { x: 400, y: 400 });
-    for key in [VK_UP, VK_UP, VK_RETURN] {
-        post(from_menu, WM_KEYDOWN, key.0.into(), 0);
-        post(from_menu, WM_KEYUP, key.0.into(), 0);
-    }
-    let window = until("the settings", || {
-        find(SETTINGS_CLASS, app.0.id()).filter(|w| visible(*w))
-    });
+    let window = settings_window(&app);
     assert!(excluded(window));
     // SAFETY: a control of the program under test.
     let control = |id: i32| unsafe { GetDlgItem(Some(window), id) }.unwrap();

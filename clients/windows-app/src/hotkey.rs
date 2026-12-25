@@ -64,6 +64,20 @@ pub const DEFAULT_OPEN: Hotkey = Hotkey {
     vk: 0x20,
 };
 
+/// Both shortcuts as the settings take them. The second may be left out.
+pub fn both(open: &str, stop: &str) -> Result<(Hotkey, Option<Hotkey>), String> {
+    let wrong = |name: &str, why: String| format!("{name}: {why}.");
+    let open = Hotkey::parse(open).map_err(|why| wrong("Open Parachute", why))?;
+    let stop = match stop.trim() {
+        "" => None,
+        stop => Some(Hotkey::parse(stop).map_err(|why| wrong("Stop a task", why))?),
+    };
+    if stop == Some(open) {
+        return Err(wrong("Stop a task", format!("{open} opens Parachute already")));
+    }
+    Ok((open, stop))
+}
+
 impl Hotkey {
     /// Read "Ctrl+Alt+Space", in any case. The error says what to change.
     pub fn parse(text: &str) -> Result<Hotkey, String> {
@@ -172,6 +186,21 @@ mod tests {
         ] {
             let e = Hotkey::parse(text).unwrap_err();
             assert!(e.contains(why), "{text}: {e}");
+        }
+    }
+
+    #[test]
+    fn both_shortcuts_are_read_together() {
+        let stop = Hotkey::parse("Ctrl+Alt+S").unwrap();
+        assert_eq!(both("ctrl+alt+space", " "), Ok((DEFAULT_OPEN, None)));
+        assert_eq!(both("Ctrl+Alt+Space", "ctrl+alt+s"), Ok((DEFAULT_OPEN, Some(stop))));
+        for (open, stop, why) in [
+            ("", "", "Open Parachute"),
+            ("Ctrl+Alt+Space", "Esc", "Stop a task: Esc is the stop key"),
+            ("Ctrl+Alt+Space", "alt+ctrl+space", "opens Parachute already"),
+        ] {
+            let e = both(open, stop).unwrap_err();
+            assert!(e.contains(why), "{e}");
         }
     }
 

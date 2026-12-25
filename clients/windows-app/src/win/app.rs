@@ -32,6 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use super::ask_box;
+use super::autostart::RunKey;
 use super::cred_manager::CredManager;
 use super::engine::{self, Engine};
 use super::pages;
@@ -39,6 +40,7 @@ use super::pill;
 use super::settings_window::{self, Host};
 use super::tray::{self, Icon};
 use super::window::{self, Spec, Window};
+use crate::autostart::{self, Fix};
 use crate::consent::{self, Consent};
 use crate::filter;
 use crate::hotkey::Hotkey;
@@ -220,7 +222,8 @@ pub fn run(open: bool) -> Result<(), String> {
         )
     };
     let app_data = std::env::var_os("APPDATA").ok_or("Windows names no folder for settings (APPDATA)")?;
-    let (store, settings, problem) = Store::open(settings::path(Path::new(&app_data)));
+    let (mut store, mut settings, problem) = Store::open(settings::path(Path::new(&app_data)));
+    mend_sign_in(&mut settings, &mut store);
     let key_set = hotkey(tray.hwnd, HOTKEY_OPEN, settings.hotkey_open);
     let stop_taken = settings
         .hotkey_stop
@@ -281,9 +284,7 @@ pub fn run(open: bool) -> Result<(), String> {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        for id in [HOTKEY_OPEN, HOTKEY_STOP] {
-            let _ = UnregisterHotKey(Some(app.tray.hwnd), id);
-        }
+        release_shortcuts(app.tray.hwnd);
         let _ = WTSUnRegisterSessionNotification(app.tray.hwnd);
     }
     tray::remove(app.tray.hwnd);
@@ -295,6 +296,52 @@ pub fn run(open: bool) -> Result<(), String> {
     // Before the windows go: their last messages must not come back here.
     APP.set(None);
     Ok(())
+}
+
+/// Let Windows start Parachute at sign-in, or no longer.
+fn at_sign_in(old: &Settings, new: &Settings) -> Result<(), String> {
+    if old.launch_at_login == new.launch_at_login {
+        return Ok(());
+    }
+    let run = RunKey::default();
+    match new.launch_at_login {
+        true => run.write(&this_program()?),
+        false => run.remove(),
+    }
+}
+
+fn this_program() -> Result<String, String> {
+    let program = std::env::current_exe().map_err(|e| format!("Windows does not say where Parachute is: {e}"))?;
+    autostart::line(&program)
+}
+
+/// The user may have moved Parachute, or removed the line themselves.
+fn mend_sign_in(settings: &mut Settings, store: &mut Store) {
+    let run = RunKey::default();
+    let Ok(line) = this_program() else { return };
+    match autostart::at_start(settings.launch_at_login, run.line().as_deref(), &line) {
+        Fix::Nothing => {}
+        Fix::Write(line) => {
+            let _ = run.write(&line);
+        }
+        Fix::TurnOff => {
+            settings.launch_at_login = false;
+            let _ = store.save(settings);
+        }
+    }
+}
+
+fn keys(s: &Settings) -> (Hotkey, Option<Hotkey>) {
+    (s.hotkey_open, s.hotkey_stop)
+}
+
+fn release_shortcuts(owner: HWND) {
+    for id in [HOTKEY_OPEN, HOTKEY_STOP] {
+        // SAFETY: a window of this thread.
+        unsafe {
+            let _ = UnregisterHotKey(Some(owner), id);
+        }
+    }
 }
 
 /// Take a shortcut for the whole desktop. False when another app has it.
@@ -392,6 +439,7 @@ impl App {
     fn setup(&self, s: &Settings) -> Result<Setup, String> {
         Ok(Setup {
             launch: supervisor::launch(s, &CredManager::default(), self.brain_folder.clone())?,
+            own_brain: s.auto_start_brain,
             mode: s.mode,
             capture: s.capture,
             private_app: s.private_app.clone(),
@@ -429,9 +477,6 @@ impl App {
         let Some(old) = self.setup.borrow().clone() else {
             return Change::Nothing;
         };
-        if new.auto_start_brain != self.shell.borrow().settings().auto_start_brain {
-            return Change::Ask;
-        }
         match self.setup(new) {
             Ok(new) => {
                 let accepted = self.consent.clear(new.launch.clone()).is_ok();
@@ -522,11 +567,53 @@ impl App {
 
     /// Keep new settings, then use them: never settings that were not kept.
     fn change(&self, new: Settings) -> Result<(), String> {
-        self.store.borrow_mut().save(&new)?;
+        let old = self.shell.borrow().settings().clone();
+        self.take_shortcuts(&old, &new)?;
+        let kept = at_sign_in(&old, &new).and_then(|()| self.store.borrow_mut().save(&new));
+        if let Err(why) = kept {
+            if keys(&old) != keys(&new) {
+                let open = self.register(&old).0;
+                self.shell.borrow_mut().open_key_registered(open);
+            }
+            let _ = at_sign_in(&new, &old);
+            return Err(why);
+        }
         let change = self.compare(&new);
         self.compared(&new, change);
         self.on(Event::SettingsChanged(Box::new(new), change));
         Ok(())
+    }
+
+    /// Take the shortcuts of `s` instead of those there are; which of the two worked.
+    fn register(&self, s: &Settings) -> (bool, bool) {
+        let owner = self.tray.hwnd;
+        release_shortcuts(owner);
+        let open = hotkey(owner, HOTKEY_OPEN, s.hotkey_open);
+        let stop = s.hotkey_stop.is_none_or(|stop| hotkey(owner, HOTKEY_STOP, stop));
+        (open, stop)
+    }
+
+    /// Swap the shortcuts of `old` for those of `new`. One that another app has
+    /// is refused, and the old ones are taken back.
+    fn take_shortcuts(&self, old: &Settings, new: &Settings) -> Result<(), String> {
+        if keys(old) == keys(new) {
+            return Ok(());
+        }
+        let (mut open, stop) = self.register(new);
+        // One that was not free before keeps nobody from changing the other.
+        let refused = if !open && new.hotkey_open != old.hotkey_open {
+            Some(new.hotkey_open)
+        } else {
+            new.hotkey_stop.filter(|_| !stop && new.hotkey_stop != old.hotkey_stop)
+        };
+        if refused.is_some() {
+            open = self.register(old).0;
+        }
+        self.shell.borrow_mut().open_key_registered(open);
+        match refused {
+            Some(key) => Err(format!("{key} is in use by another app; pick another one.")),
+            None => Ok(()),
+        }
     }
 
     /// Ask who may receive data. The answer comes back as an event.
