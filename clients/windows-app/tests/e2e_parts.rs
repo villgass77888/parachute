@@ -16,7 +16,7 @@ use std::time::Duration;
 use freefall_windows_app::glass::Icon;
 use freefall_windows_app::layout::{Dot, Field, Flow, Font, Ink, Kind, Page};
 use freefall_windows_app::win::controls::{Told, told};
-use freefall_windows_app::win::sheet::{STYLE, Sheet};
+use freefall_windows_app::win::sheet::{Form, STYLE, Sheet};
 use freefall_windows_app::win::window::{self, Spec};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -179,7 +179,12 @@ fn every_part_is_a_real_control_that_the_keyboard_and_the_pointer_use() {
         owner: None,
     })
     .unwrap();
-    let new = Rc::new(Sheet::new(window, 96, 28, 56).unwrap());
+    let form = Form {
+        radius: 28,
+        header: 56,
+        half: false,
+    };
+    let new = Rc::new(Sheet::new(window, 96, form).unwrap());
     SHEET.set(Some(new.clone()));
     let sheet = new;
     sheet.set(page(&sheet, false), true);

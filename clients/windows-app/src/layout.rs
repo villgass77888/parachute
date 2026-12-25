@@ -95,6 +95,8 @@ pub enum Kind {
     Tile(Icon, Tone),
     /// How many steps are reached, of how many.
     Dashes(u8, u8),
+    /// The time that is left, of 1000, along the bottom of the card.
+    Time(u16),
 
     // Read: a control that only holds the words, for screen readers.
     Text(Font, Ink),

@@ -1291,3 +1291,19 @@ app's own windows still have the old look; the next steps move them over one by 
 Left out: things that move (a soft change under the pointer, a sliding choice). Not tried:
 high contrast switched on for real, another scale than 100 %, Narrator itself, a graphics
 card that really goes away.
+
+---
+
+Phase 2, branch `windows/ui-05-question`: the question before a risky step has the glass
+look, the first window of the app that does. The rules of a yes are untouched (`pill.rs`).
+
+- It is painted before it is shown, and its clock starts after that. If the picture cannot
+  be made, or is lost while it asks, that is a no.
+- It appears softly in 0.12 s when Windows shows things that move. Nothing changes its
+  place, so the two buttons are where they are from the first moment.
+- Its name is now what it asks, so a screen reader can read it. A yes still needs a real
+  click, so somebody who cannot use a pointer can only say no, as before.
+- On the real desktop: a click by the agent, one by another program, posted messages, Enter
+  and Space are still no yes; it takes no keyboard; it is in no frame.
+
+Not tried: a graphics card that really goes away while it asks, and Narrator.

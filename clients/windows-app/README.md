@@ -187,7 +187,7 @@ OS. `src/win/` only calls Windows.
 | `supervisor.rs`, `brain_log.rs` | when the brain starts, restarts and stops; its log |
 | `ask_box.rs`, `win/ask_box.rs` | what the ask box says and where it goes; its window |
 | `autostart.rs`, `win/autostart.rs` | starting at sign-in: one value under the user's Run key |
-| `pill.rs`, `win/pill.rs` | which click is a yes, and the window that asks |
+| `pill.rs`, `win/pill.rs` | which click is a yes, and the window that asks. It is painted before it is shown; one that cannot be painted is a no |
 | `session.rs` | the session thread: when a session opens and closes, and what it reports |
 | `stage.rs` | a made-up brain, screen and hands, for `--self-test` and the tests |
 | `filter.rs` | which messages never reach a window: the agent's own input |
