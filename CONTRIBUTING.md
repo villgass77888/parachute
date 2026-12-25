@@ -72,14 +72,13 @@ in a test that makes many calls, share one loop (`asyncio.Runner`, as in
 
 ## How we review contributions
 
-Freefall can see your screen and act in your apps, and many people send
+Parachute can see your screen and act in your apps, and many people send
 changes, so every change goes through the same steps:
 
 - **Read by the maintainer.** Every change is reviewed by the maintainer
   before it lands (`.github/CODEOWNERS`).
-- **Outside pull requests are ported, not merged as they are** (since 15
-  December 2026; the first 16 were merged directly). When we take a change
-  from an outside pull request, we write it into our own tree with its
+- **Outside pull requests are ported, not merged as they are.** When we take
+  a change from an outside pull request, we write it into our own tree with its
   tests, name the pull request in the commit and add its author as a
   co-author (`Co-authored-by`), so you keep the credit.
 - **The merge gate.** `make ci` must pass: lint, every test (offline, no
@@ -89,7 +88,7 @@ changes, so every change goes through the same steps:
 - **The safety gate holds.** It asks before sending a
   message or email, deleting, purchases and payments, and entering
   credentials. No answer within 60 s means no, a client with no screen
-  answers no unless told otherwise, and Space or Return asks when Freefall
+  answers no unless told otherwise, and Space or Return asks when Parachute
   cannot tell what it would press. Quitting an app or closing a window or
   tab asks even with confirmations off. Details: [SECURITY.md](SECURITY.md).
 
