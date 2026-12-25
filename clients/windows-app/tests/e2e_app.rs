@@ -17,9 +17,9 @@ use freefall_windows_app::settings_page::Tab;
 use freefall_windows_app::win::ask_box::{ANSWER, CLOSE, FIELD, SEND, STATE, WHO};
 use freefall_windows_app::win::cred_manager::{self, CredManager};
 use freefall_windows_app::win::settings_window::{
-    CONFIRM, DRAW, DRIVE, DRIVE_NO, DRIVE_YES, ERASE, ERASE_SURE, LEARN, LEARN_YES, LIGHT, LOOK, MEMORY, MEMORY_YES,
-    MODEL, ONE_APP, OPEN_KEY, PAGE, PROVIDER, PROVIDER_ROW, SAVE, SCREEN_ROW, SENT, SHORTCUTS, STOP_KEY, WAIT_MORE,
-    WHICH_SCREEN,
+    ADD, BACK, CONFIRM, DELETE, DRAW, DRIVE, DRIVE_NO, DRIVE_YES, ENTRIES, ERASE, ERASE_SURE, FORGET_ONE, KEEP_ONE,
+    LEARN, LEARN_YES, LIGHT, LOOK, MEMORY, MEMORY_YES, MODEL, ONE_APP, OPEN_KEY, PAGE, PROVIDER, PROVIDER_ROW, SAVE,
+    SCREEN_ROW, SENT, SHORTCUTS, STOP_KEY, WAIT_MORE, WHICH_SCREEN, WORDS, WORDS_SAVE,
 };
 use freefall_windows_app::win::{PAGES_CLASS, SETTINGS_CLASS, TRAY_CLASS, WINDOW_CLASS, tray};
 use freefall_windows_app::{memory, seal};
@@ -1090,8 +1090,56 @@ fn memory_is_switched_on_used_and_forgotten() {
     assert!(text.contains("I use Edge, not Chrome"), "{text}");
     assert!(!text.contains("Firefox"), "that was before the yes: {text}");
 
+    // On a small screen the box lies over the settings.
+    post(main, WM_CLOSE, 0, 0);
+    // SAFETY: a window of the program under test.
+    until("the box to go", || {
+        (!unsafe { IsWindowVisible(main) }.as_bool()).then_some(())
+    });
     page();
     assert!(there(SENT), "the last requests took it along");
+    // The list: write one, and the agent's hand does nothing here.
+    let press = |id: i32| {
+        post(control(id), BM_CLICK, 0, 0);
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    press(ENTRIES);
+    press(ADD);
+    for unit in "I like short answers".encode_utf16() {
+        post(control(WORDS), WM_CHAR, unit.into(), 0);
+    }
+    until("the words", || {
+        (says(control(WORDS)) == "I like short answers").then_some(())
+    });
+    press(WORDS_SAVE);
+    until("it in the file", || {
+        kept().contains("I like short answers").then_some(())
+    });
+    topmost(window);
+    let mut r = RECT::default();
+    // SAFETY: a window of the program under test; a valid out pointer.
+    unsafe { GetWindowRect(control(DELETE), &mut r) }.unwrap();
+    let middle = POINT {
+        x: (r.left + r.right) / 2,
+        y: (r.top + r.bottom) / 2,
+    };
+    click(control(DELETE), middle, EXTRA_INFO, &mut || ());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!there(FORGET_ONE), "the agent's click");
+    // Each one, with its question.
+    let count = || {
+        let v: serde_json::Value = serde_json::from_str(&kept()).unwrap();
+        v["entries"].as_array().unwrap().len()
+    };
+    let before = count();
+    assert!(before > 1, "{before}");
+    press(DELETE);
+    assert_eq!(count(), before, "a question first");
+    press(KEEP_ONE);
+    press(DELETE);
+    press(FORGET_ONE);
+    until("one fewer", || (count() == before - 1).then_some(()));
+    press(BACK);
     post(control(ERASE), BM_CLICK, 0, 0);
     std::thread::sleep(Duration::from_millis(900));
     assert_ne!(kept(), "", "one press forgets nothing");

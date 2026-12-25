@@ -1170,6 +1170,15 @@ any button does nothing; exclude app removes that app's entries.
 
 **Must not change:** the file format of M1 (a format change needs version 2).
 
+**As built, first half (`windows/memory-4-entries`).** The list is a page of its
+own, not below the switches: the window shows parts instead of scrolling, and
+the list would have begun on the second part. The commands go straight from the
+window to the store, because both are on the UI thread; there is no
+`Command::Memory*`. Each carries the text that the user saw. A new entry gets
+its class from its words, so there is one "Add something". Left for the second
+half: excluding an app, erasing one class, pausing by hand, export, `stats`,
+`app_notes`.
+
 ---
 
 ### PR M4: learned shortcuts, lessons, scores

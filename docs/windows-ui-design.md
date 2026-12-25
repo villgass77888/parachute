@@ -284,6 +284,7 @@ the same in both fonts and were seen to draw in the mock on Windows 11.
 | Memory (bulb) | EA80 | Delete | E74D |
 | Shortcut (lightning) | E945 | Edit | E70F |
 | App (list) | E71D | Pin / pinned | E718 / E840 |
+| Person (about you) | E77B | | |
 | The question (warning triangle) | E7BA | Tick | E73E |
 
 The Parachute mark is `assets/parachute/parachute.svg`, drawn as Direct2D
@@ -1407,6 +1408,9 @@ through `window::create`), the warm light.
 
 With the voice plan's PR M3 (it owns the data and the commands of its
 section 4.9). This PR owns the page of 6.5.
+
+As built: the list of 6.5 is behind "Show" on the Memory page (see PR M3 in the
+plan). A lit pin and the word "Pinned" take the place of the chip.
 
 - Tests: pure layout with 0, 1 and 200 entries (scrolls, no overlap); the
   two-step "Forget everything" cannot be done with one press, and the

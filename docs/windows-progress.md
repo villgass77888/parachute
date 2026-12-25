@@ -1516,3 +1516,21 @@ switched on now. It is still off until the user says yes.**
 Not done yet: a switch for the per-app notes (`app_notes`), which comes with the page that
 shows them (PR M3). "Open the file" was not pressed in a test, because Notepad may add it to
 a window the user has open.
+
+---
+
+Phase 2, branch `windows/memory-4-entries`: the list of everything Parachute remembers.
+
+- A page of its own behind "Show" on the Memory page. Entries are in five groups with a
+  filter, the pinned ones first. Each says where it is from, when, and how often it was
+  used, or why it is not used now.
+- Change, pin, delete, add, and "Use it" for one that was paused or changed by another
+  program. What is typed goes through the same filter for passwords and keys.
+- Each press carries the text that was on the page. If the file says something else by then,
+  nothing is done: a yes is for what the user saw.
+- Delete asks in the row, and "Keep" is where Delete was, so a double click deletes nothing.
+- **On the real desktop:** with the real program an entry was written, one was deleted after
+  its question, and a click that carries the agent's mark did nothing.
+
+Not done yet: leaving out one app for good, the per-app notes, pausing an entry by hand, a
+copy of the file, and the numbers that show whether requests get faster.

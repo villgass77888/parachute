@@ -780,7 +780,11 @@ impl App {
                 tell(Event::Revoked);
                 Ok(())
             }),
-            memory: Box::new(|| app().map(|a| a.memory.borrow_mut().look()).unwrap_or_default()),
+            memory: Box::new(|| {
+                app()
+                    .map(|a| a.memory.borrow_mut().look(SystemTime::now()))
+                    .unwrap_or_default()
+            }),
             erase: Box::new(move || {
                 // A task that runs has a part of it, and so has its brain.
                 tell(Event::StopPressed);
@@ -789,6 +793,10 @@ impl App {
                 };
                 app.engine.end_session();
                 app.memory.borrow_mut().erase_all()
+            }),
+            act: Box::new(|act| match app() {
+                Some(app) => app.memory.borrow_mut().act(act, SystemTime::now()),
+                None => Err("Parachute is closing.".into()),
             }),
             open_file: Box::new(|| match app() {
                 Some(app) => read_in_notepad(&app.memory.borrow().path()),
