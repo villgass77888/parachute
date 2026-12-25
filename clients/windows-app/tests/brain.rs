@@ -16,6 +16,7 @@ use freefall_client_core::transport::WsTransport;
 use freefall_client_core::{Client, ClientConfig, disclosure, fakes};
 use freefall_windows::brain::{Launch, listening};
 use freefall_windows_app::brain_log::Log;
+use freefall_windows_app::consent::{self, Cleared, Consent};
 use freefall_windows_app::secrets::Secret;
 use freefall_windows_app::supervisor::{Event, Ready, RealHost, Status, Supervisor};
 
@@ -72,6 +73,13 @@ fn launch(planner: &str, folder: &Folder) -> Launch {
     }
 }
 
+/// The user accepted everyone in it.
+fn cleared(launch: Launch, folder: &Folder) -> Cleared {
+    let consent = Consent::new(consent::path(&folder.0));
+    consent.record(&launch.recipients()).unwrap();
+    consent.clear(launch).unwrap()
+}
+
 fn ready(heard: &Receiver<Status>) -> Ready {
     loop {
         match heard.recv_timeout(Duration::from_secs(90)).unwrap() {
@@ -120,7 +128,7 @@ fn the_brain_reports_the_companies_the_app_names() {
         (hosted, vec!["Anthropic", "OpenAI"]),
         (own_server, vec!["the Ollama server at box.example"]),
     ] {
-        s.send(Event::Want(launch.clone()));
+        s.send(Event::Want(cleared(launch.clone(), &folder)));
         let now = ready(&heard);
         assert_eq!(launch.recipients(), want);
         assert_eq!(recipients(&now, &launch), want, "{}", launch.planner);
@@ -146,11 +154,11 @@ fn a_brain_the_app_did_not_start_is_left_alone() {
     // Any port with a free one after it.
     let asked = free_addr();
     let (theirs, heard_theirs) = supervisor(python.clone(), asked, &folder);
-    theirs.send(Event::Want(launch("fake:demo", &folder)));
+    theirs.send(Event::Want(cleared(launch("fake:demo", &folder), &folder)));
     assert_eq!(addr(&ready(&heard_theirs)), asked);
 
     let (ours, heard) = supervisor(python, asked, &folder);
-    ours.send(Event::Want(launch("fake:demo", &folder)));
+    ours.send(Event::Want(cleared(launch("fake:demo", &folder), &folder)));
     let found = ready(&heard);
     assert_ne!(addr(&found), asked);
     assert!(found.notes[0].contains("did not start"), "{:?}", found.notes);
@@ -220,8 +228,9 @@ fn no_console_window_flashes_up() {
     let _ = unsafe { FreeConsole() };
     let folder = Folder::new("console");
     let (s, heard) = supervisor(python.clone(), free_addr(), &folder);
+    let demo = cleared(launch("fake:demo", &folder), &folder);
     let seen = flashes(|| {
-        s.send(Event::Want(launch("fake:demo", &folder)));
+        s.send(Event::Want(demo));
         ready(&heard);
     });
     assert!(s.quit(Duration::from_secs(10)));

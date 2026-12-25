@@ -317,7 +317,7 @@ silently drops the Windows branches in core and the `platform` field.
    .venv\Scripts\python.exe scripts\ci\gate.py leaks
    .venv\Scripts\python.exe scripts\ci\gate.py conflicts
    ```
-   Baseline to hold: 495 Rust tests pass (since PR 9), clippy clean.
+   Baseline to hold: 509 Rust tests pass (since PR 10), clippy clean.
    - **Linux view** (needs yes C once: `rustup target add
      x86_64-unknown-linux-gnu --toolchain 1.98.1`). For every PR that
      touches `clients/core`, `clients/protocol`, `clients/linux` or the new
@@ -853,6 +853,8 @@ brain that dies. A remote base URL in the settings is named as a recipient.
 token is fresh for every start and never logged.
 
 ### PR 10: first run and recipient consent
+
+**Built**, in review. Results in the progress log.
 
 **Goal.** Nothing is captured or sent before the user has seen who receives
 what and said yes, in a window instead of a terminal.

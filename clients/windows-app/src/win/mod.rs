@@ -3,6 +3,7 @@
 
 mod app;
 pub mod cred_manager;
+mod pages;
 mod paint;
 pub mod tray;
 pub mod window;
@@ -20,6 +21,7 @@ use crate::args::Start;
 /// and the tests find a running app by it.
 pub use app::TRAY_CLASS;
 pub use app::WINDOW_CLASS;
+pub use pages::PAGES_CLASS;
 
 pub fn run(start: Result<Start, String>) -> i32 {
     let start = match start {
@@ -27,6 +29,7 @@ pub fn run(start: Result<Start, String>) -> i32 {
             say(&crate::version_line());
             return 0;
         }
+        Ok(Start::SelfTest) => return crate::self_test::main(&mut say),
         Err(e) => {
             say(&e);
             return 2;

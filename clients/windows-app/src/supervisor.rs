@@ -18,6 +18,7 @@ use freefall_client_core::protocol::Mode;
 use freefall_windows::brain::{self, Launch, StartedBrain};
 
 use crate::brain_log::{Log, scrub};
+use crate::consent::Cleared;
 use crate::secrets::{Secret, SecretStore};
 use crate::settings::{Capture, Display, Settings};
 
@@ -27,11 +28,12 @@ const PROBE_WAIT: Duration = Duration::from_secs(1);
 /// How often a running brain is looked at.
 const WATCH: Duration = Duration::from_millis(250);
 
-/// What the brain is started with. Only the keys in use are read.
-pub fn launch(settings: &Settings, store: &dyn SecretStore, folder: PathBuf) -> Result<Launch, String> {
+/// What the brain is started with, still without its keys: enough to name who
+/// receives data.
+pub fn named(settings: &Settings, folder: PathBuf) -> Result<Launch, String> {
     let planner = settings.provider.clone().ok_or("Pick a model in Settings first.")?;
     let vendor = |spec: &str| spec.split(':').next().unwrap_or("").trim().to_ascii_lowercase();
-    let mut l = Launch {
+    Ok(Launch {
         planner,
         // "none" and "fake" would be no check at all: those are the one here too.
         decider: Some(settings.decider.clone())
@@ -40,7 +42,12 @@ pub fn launch(settings: &Settings, store: &dyn SecretStore, folder: PathBuf) -> 
         base_urls: settings.base_urls.clone(),
         keys: Default::default(),
         folder,
-    };
+    })
+}
+
+/// [`named`] with its keys. Only those in use are read.
+pub fn launch(settings: &Settings, store: &dyn SecretStore, folder: PathBuf) -> Result<Launch, String> {
+    let mut l = named(settings, folder)?;
     for spec in [Some(&l.planner), l.decider.as_ref(), l.stt.as_ref()]
         .into_iter()
         .flatten()
@@ -117,14 +124,18 @@ pub enum Status {
     Problem(String),
 }
 
+/// A brain is only ever asked for with a [`Cleared`] launch: the user has
+/// accepted everyone it can send to.
 #[derive(Debug, Clone)]
 pub enum Event {
     /// A session is wanted.
-    Want(Launch),
+    Want(Cleared),
     /// A session is wanted with the brain the user runs.
     WantTheirs,
     /// The settings changed; nothing is wanted for that alone.
-    Changed(Launch),
+    Changed(Cleared),
+    /// What runs is no longer what the user accepted: stop, and wait to be asked.
+    Revoked,
     Retry,
     Started(Result<Ready, String>),
     /// The brain ended by itself: why.
@@ -171,7 +182,8 @@ impl Machine {
     pub fn on(&mut self, event: Event) -> Vec<Effect> {
         let same = |m: &Machine, l: &Launch| m.launch.as_ref().is_some_and(|old| old.same_brain(l));
         match event {
-            Event::Want(l) => {
+            Event::Want(cleared) => {
+                let l = cleared.launch();
                 // Neither a brain that runs nor a problem goes away by asking again.
                 if same(self, &l) && (self.runs() || matches!(self.status, Some(Status::Problem(_)))) {
                     return vec![Effect::Report];
@@ -185,7 +197,11 @@ impl Machine {
                 self.status = Some(Status::Ready(Ready::theirs()));
                 [effects, vec![Effect::Report]].concat()
             }
-            Event::Changed(l) if self.launch.is_some() && !same(self, &l) => {
+            Event::Changed(cleared) => {
+                let l = cleared.launch();
+                if self.launch.is_none() || same(self, &l) {
+                    return Vec::new();
+                }
                 self.restarted = false;
                 if self.runs() {
                     return self.start(l);
@@ -194,7 +210,12 @@ impl Machine {
                 self.status = None;
                 vec![Effect::Report]
             }
-            Event::Changed(_) => Vec::new(),
+            Event::Revoked => {
+                let mut effects = if self.runs() { vec![Effect::Stop] } else { Vec::new() };
+                *self = Machine::default();
+                effects.push(Effect::Report);
+                effects
+            }
             Event::Retry => match (&self.status, self.launch.clone()) {
                 (Some(Status::Problem(_)), Some(l)) => {
                     self.restarted = false;
@@ -410,6 +431,10 @@ mod tests {
         launch(&s, &Fake::default(), PathBuf::from("folder")).unwrap()
     }
 
+    fn cleared(planner: &str) -> Cleared {
+        Cleared::for_tests(with(planner))
+    }
+
     fn ready(port: u16) -> Ready {
         Ready {
             url: format!("ws://127.0.0.1:{port}"),
@@ -421,7 +446,7 @@ mod tests {
     /// A machine whose brain runs `planner`.
     fn running(planner: &str) -> Machine {
         let mut m = Machine::default();
-        m.on(Event::Want(with(planner)));
+        m.on(Event::Want(cleared(planner)));
         m.on(Event::Started(Ok(ready(8765))));
         m
     }
@@ -498,13 +523,17 @@ mod tests {
     #[test]
     fn it_starts_when_a_session_is_wanted_and_only_then() {
         let mut m = Machine::default();
-        assert_eq!(m.on(Event::Changed(with("ollama:a"))), []);
+        assert_eq!(m.on(Event::Changed(cleared("ollama:a"))), []);
         assert_eq!(m.on(Event::Retry), []);
         assert_eq!(m.status(), Status::Off);
-        assert_eq!(m.on(Event::Want(with("ollama:a"))), started("ollama:a"));
+        assert_eq!(m.on(Event::Want(cleared("ollama:a"))), started("ollama:a"));
         assert_eq!(m.status(), Status::Starting);
         assert_eq!(m.on(Event::Started(Ok(ready(8765)))), [Effect::Report]);
-        assert_eq!(m.on(Event::Want(with("ollama:a"))), [Effect::Report], "it runs already");
+        assert_eq!(
+            m.on(Event::Want(cleared("ollama:a"))),
+            [Effect::Report],
+            "it runs already"
+        );
         assert_eq!(m.status(), Status::Ready(ready(8765)));
         assert_eq!(m.on(Event::Quit), [Effect::Stop]);
         assert_eq!(m.on(Event::Quit), []);
@@ -512,13 +541,22 @@ mod tests {
 
     #[test]
     fn a_new_model_stops_the_old_brain_before_the_new_one_starts() {
-        for event in [Event::Changed(with("ollama:b")), Event::Want(with("ollama:b"))] {
+        for event in [Event::Changed(cleared("ollama:b")), Event::Want(cleared("ollama:b"))] {
             let mut m = running("ollama:a");
             let effects = m.on(event);
             assert_eq!(effects[0], Effect::Stop);
             assert_eq!(effects[1..], started("ollama:b"));
         }
-        assert_eq!(running("ollama:a").on(Event::Changed(with("ollama:a"))), []);
+        assert_eq!(running("ollama:a").on(Event::Changed(cleared("ollama:a"))), []);
+    }
+
+    #[test]
+    fn a_yes_that_no_longer_covers_the_brain_stops_it_for_good() {
+        let mut m = running("ollama:a");
+        assert_eq!(m.on(Event::Revoked), [Effect::Stop, Effect::Report]);
+        assert_eq!(m.status(), Status::Off);
+        assert_eq!(m.on(Event::Retry), []);
+        assert_eq!(m.on(Event::Exited("late".into())), []);
     }
 
     #[test]
@@ -529,7 +567,7 @@ mod tests {
         assert_eq!(m.on(Event::Exited("boom again".into())), [Effect::Report]);
         assert_eq!(m.status(), Status::Problem("boom again".into()));
         assert_eq!(
-            m.on(Event::Want(with("ollama:a"))),
+            m.on(Event::Want(cleared("ollama:a"))),
             [Effect::Report],
             "Retry is the way"
         );
@@ -545,14 +583,14 @@ mod tests {
     #[test]
     fn a_brain_that_does_not_start_is_not_tried_again_by_itself() {
         let mut m = Machine::default();
-        m.on(Event::Want(with("ollama:a")));
+        m.on(Event::Want(cleared("ollama:a")));
         assert_eq!(m.on(Event::Started(Err("no python".into()))), [Effect::Report]);
         assert_eq!(m.status(), Status::Problem("no python".into()));
         assert_eq!(m.on(Event::Exited("late".into())), []);
         // Other settings may be the cure.
-        assert_eq!(m.on(Event::Changed(with("ollama:b"))), [Effect::Report]);
+        assert_eq!(m.on(Event::Changed(cleared("ollama:b"))), [Effect::Report]);
         assert_eq!(m.status(), Status::Off);
-        assert_eq!(m.on(Event::Want(with("ollama:b"))), started("ollama:b"));
+        assert_eq!(m.on(Event::Want(cleared("ollama:b"))), started("ollama:b"));
     }
 
     #[test]
@@ -563,7 +601,7 @@ mod tests {
         assert_eq!((r.owner_token, r.url), (None, "ws://127.0.0.1:8765/v1/session".into()));
         assert!(r.notes[0].contains("did not start"), "{:?}", r.notes);
         assert_eq!(m.on(Event::Exited("not ours".into())), []);
-        assert_eq!(m.on(Event::Want(with("ollama:a"))), started("ollama:a"));
+        assert_eq!(m.on(Event::Want(cleared("ollama:a"))), started("ollama:a"));
     }
 
     #[test]
@@ -619,9 +657,9 @@ mod tests {
             waits,
         };
         let s = Supervisor::spawn(script(false), |_| ());
-        s.send(Event::Want(with("ollama:a")));
+        s.send(Event::Want(cleared("ollama:a")));
         next("start ollama:a");
-        s.send(Event::Changed(with("ollama:b")));
+        s.send(Event::Changed(cleared("ollama:b")));
         next("gone");
         next("start ollama:b");
         ends.lock().unwrap().push("boom");
@@ -631,7 +669,7 @@ mod tests {
         next("gone");
 
         let s = Supervisor::spawn(script(true), |_| ());
-        s.send(Event::Want(with("ollama:c")));
+        s.send(Event::Want(cleared("ollama:c")));
         next("start ollama:c");
         assert!(s.quit(Duration::from_secs(5)), "a start under way is given up");
     }

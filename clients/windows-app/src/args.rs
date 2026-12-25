@@ -6,6 +6,8 @@ pub enum Start {
     Open,
     /// Into the tray only (at sign-in).
     Tray,
+    /// Check that nothing starts before the user's yes, and say so.
+    SelfTest,
     Version,
 }
 
@@ -15,9 +17,12 @@ pub fn parse(args: &[String]) -> Result<Start, String> {
         [one] => match one.as_str() {
             "--tray" => Ok(Start::Tray),
             "--version" => Ok(Start::Version),
-            other => Err(format!("unknown argument {other:?}; use --tray or --version")),
+            "--self-test" => Ok(Start::SelfTest),
+            other => Err(format!(
+                "unknown argument {other:?}; use --tray, --version or --self-test"
+            )),
         },
-        _ => Err("one argument at most: --tray or --version".into()),
+        _ => Err("one argument at most: --tray, --version or --self-test".into()),
     }
 }
 
@@ -31,6 +36,7 @@ mod tests {
         assert_eq!(p(&[]), Ok(Start::Open));
         assert_eq!(p(&["--tray"]), Ok(Start::Tray));
         assert_eq!(p(&["--version"]), Ok(Start::Version));
+        assert_eq!(p(&["--self-test"]), Ok(Start::SelfTest));
         for bad in [
             &["--text"][..],
             &["open notepad"],

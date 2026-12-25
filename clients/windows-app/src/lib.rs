@@ -11,10 +11,13 @@
 
 pub mod args;
 pub mod brain_log;
+pub mod consent;
 pub mod filter;
+pub mod first_run;
 pub mod hotkey;
 pub mod ico;
 pub mod secrets;
+pub mod self_test;
 pub mod settings;
 pub mod shell;
 pub mod supervisor;
@@ -67,6 +70,7 @@ fn run(start: Result<args::Start, String>) -> i32 {
             println!("{}", version_line());
             0
         }
+        Ok(args::Start::SelfTest) => self_test::main(&mut |line| println!("{line}")),
         Ok(_) => {
             eprintln!("Parachute's tray app runs on Windows only");
             1
