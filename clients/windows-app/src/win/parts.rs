@@ -227,6 +227,29 @@ impl Painter<'_> {
                 edge(at, g.line)?;
                 edge([x, y, w * all, h], solid(g.ember))
             }
+            Kind::Orb(open) => {
+                // A ring of light only while the microphone hears.
+                let ring = (w / 8.0).round();
+                let ball = [x + ring, y + ring, w - 2.0 * ring, h - 2.0 * ring];
+                let (fill, ink) = if *open {
+                    self.fill(Shape(at, w / 2.0), weaker(solid(g.ember), 18))?;
+                    (solid(g.ember), g.on_ember)
+                } else {
+                    (g.tile_plain, g.muted)
+                };
+                self.fill(Shape(ball, ball[2] / 2.0), fill)?;
+                self.icon(Icon::Microphone, 13.0, ball, solid(ink))
+            }
+            Kind::Bars(levels) => {
+                let step = layout::BAR_STEP as f32;
+                for (n, level) in levels.iter().enumerate() {
+                    // Silence is a row of dots.
+                    let high = 3.0 + (h - 3.0) * f32::from(*level) / 255.0;
+                    let bar = [x + n as f32 * step, y + (h - high) / 2.0, 3.0, high];
+                    self.fill(Shape(bar, 1.5), solid(g.ember_text))?;
+                }
+                Ok(())
+            }
             Kind::Text(font, ink) => self.text(&part.text, *font, Fit::Wrap, at, self.ink(*ink)),
             Kind::Middle(font, ink) => self.text(&part.text, *font, Fit::Centre, at, self.ink(*ink)),
             Kind::Sign(icon) => self.icon(*icon, 16.0, at, solid(g.primary)),

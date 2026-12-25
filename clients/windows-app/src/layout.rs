@@ -102,6 +102,11 @@ pub enum Kind {
     /// The time that is left, of 1000, along the bottom of the card.
     Time(u16),
 
+    /// The microphone: true while it is open.
+    Orb(bool),
+    /// How loud it was, the last moment at the right; each to 255.
+    Bars(Vec<u8>),
+
     /// An icon alone, before a line.
     Sign(Icon),
 
@@ -152,6 +157,9 @@ pub struct Field {
     pub room: i32,
 }
 
+/// Of the bars of a level: how wide one is with the space after it.
+pub const BAR_STEP: i32 = 6;
+
 /// Beside the text of an area, for its scroll thumb.
 pub const STRIP: i32 = 12;
 
@@ -178,6 +186,8 @@ impl Kind {
                 | Kind::Sign(_)
                 | Kind::Working
                 | Kind::Time(_)
+                | Kind::Orb(_)
+                | Kind::Bars(_)
         )
     }
 

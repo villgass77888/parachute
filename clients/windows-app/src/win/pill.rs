@@ -273,7 +273,7 @@ impl Open {
             }
         };
         let states = page.parts.iter().map(|p| state(p.id)).collect();
-        self.sheet.set_painted(page, states)
+        self.sheet.set_painted(page, states, false)
     }
 
     /// The same while it is on screen: a question that can no longer be read
