@@ -66,6 +66,8 @@ pub fn launch(settings: &Settings, store: &dyn SecretStore, folder: PathBuf) -> 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Setup {
     pub launch: Launch,
+    /// The app starts the brain itself.
+    pub own_brain: bool,
     pub mode: Mode,
     pub capture: Capture,
     pub private_app: Option<String>,
@@ -81,14 +83,16 @@ pub enum Change {
     Reconnect,
     /// Another brain, so a new session too.
     Restart,
-    /// Someone new would receive data: stop what runs and ask first.
+    /// Stop what runs, the brain too. Someone new would receive data, which is
+    /// asked first, or the brain would be somebody else's.
     Ask,
 }
 
 /// What `new` leads to. `accepted`: the user said yes to everyone in it.
 pub fn change(old: &Setup, new: &Setup, accepted: bool) -> Change {
     let app = |s: &Setup| s.private_app.clone().filter(|_| s.capture == Capture::App);
-    if !accepted {
+    if !accepted || old.own_brain != new.own_brain {
+        // Another brain altogether: the one that ran stops now.
         Change::Ask
     } else if !old.launch.same_brain(&new.launch) {
         Change::Restart
@@ -512,6 +516,7 @@ mod tests {
     fn a_changed_brain_restarts_and_a_changed_session_reconnects() {
         let old = Setup {
             launch: with("ollama:a"),
+            own_brain: true,
             mode: Mode::DryRun,
             capture: Capture::Screen,
             private_app: None,
@@ -533,6 +538,8 @@ mod tests {
         assert_eq!(after(&|s| s.capture = Capture::App), Change::Reconnect);
         assert_eq!(after(&|s| s.display = Display::Number(2)), Change::Reconnect);
         assert_eq!(after(&|s| s.confirm = (false, 3)), Change::Reconnect);
+        assert_eq!(after(&|s| s.confirm = (true, 4)), Change::Reconnect);
+        assert_eq!(after(&|s| s.own_brain = false), Change::Ask, "never the one that runs");
         let restart = |s: &mut Setup| {
             s.mode = Mode::Guide;
             s.launch = with("ollama:b");

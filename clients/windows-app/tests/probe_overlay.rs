@@ -52,13 +52,13 @@ use windows::Win32::UI::Controls::{COMBOBOXINFO, GetComboBoxInfo};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CB_SETCURSEL, CB_SHOWDROPDOWN, CBN_SELENDOK, DefWindowProcW, DispatchMessageW, FindWindowW, GetDlgItem,
-    GetForegroundWindow, GetWindowDisplayAffinity, GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId,
-    HWND_TOPMOST, IsWindowVisible, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SW_SHOWMAXIMIZED,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SendMessageW, SetLayeredWindowAttributes, SetWindowDisplayAffinity,
-    SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_EX_STYLE, WM_CHAR, WM_COMMAND, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_OVERLAPPEDWINDOW, WS_POPUP, WindowFromPoint,
+    CB_SETCURSEL, CB_SHOWDROPDOWN, CBN_SELENDOK, DefWindowProcW, DispatchMessageW, FindWindowW, GetCursorPos,
+    GetDlgItem, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowRect, GetWindowTextLengthW,
+    GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
+    SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SendMessageW, SetLayeredWindowAttributes,
+    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_EX_STYLE, WM_CHAR,
+    WM_COMMAND, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP, WindowFromPoint,
 };
 use windows::core::{Interface, w};
 
@@ -218,7 +218,8 @@ fn magenta(b: &mut Backends) -> f64 {
     magenta_in(b, BLOCK)
 }
 
-/// The same for the place `at` (left, top, width, height).
+/// The same for the place `at` (left, top, width, height), without a small
+/// square around the pointer: frames show the pointer, and it may rest there.
 fn magenta_in(b: &mut Backends, at: [i32; 4]) -> f64 {
     let display = b.capture.display_bounds(1).unwrap();
     let plan = privacy::plan_capture(&CaptureScope::FullScreen { display: 1 }, display, &[]).unwrap();
@@ -229,10 +230,17 @@ fn magenta_in(b: &mut Backends, at: [i32; 4]) -> f64 {
     let (rows, stride) = pixels(&frame);
     let scale = f64::from(frame.width) / display[2];
     let edge = |v: i32| (f64::from(v) * scale) as usize;
+    let mut pointer = POINT::default();
+    // SAFETY: a plain out structure.
+    unsafe { GetCursorPos(&mut pointer) }.unwrap();
+    let near = |v: usize, to: i32| (v as f64 / scale - f64::from(to)).abs() < 32.0;
     let (mut hits, mut all) = (0, 0);
     // A little inside, away from the block's edges.
     for y in edge(at[1] + 8)..edge(at[1] + at[3] - 8) {
         for x in edge(at[0] + 8)..edge(at[0] + at[2] - 8) {
+            if near(x, pointer.x) && near(y, pointer.y) {
+                continue;
+            }
             let p = &rows[y * stride + x * 3..][..3];
             all += 1;
             hits += usize::from(p[0] > 200 && p[1] < 60 && p[2] > 200);

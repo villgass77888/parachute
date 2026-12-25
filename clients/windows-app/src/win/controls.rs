@@ -10,7 +10,7 @@ use windows::Win32::UI::Controls::{
     COMBOBOXINFO, DRAWITEMSTRUCT, EM_SCROLLCARET, EM_SETLIMITTEXT, EM_SETSEL, GetComboBoxInfo, ODS_DISABLED, ODS_FLAGS,
     ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_RETURN, VK_SPACE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus, VK_RETURN, VK_SPACE};
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BM_SETDONTCLICK, BN_CLICKED, BN_DOUBLECLICKED, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON,
     BS_OWNERDRAW, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CB_SETITEMHEIGHT, CBS_DROPDOWNLIST, CS_DROPSHADOW,
@@ -315,6 +315,16 @@ impl Controls {
             }
         }
         self.set_checked(id, on);
+    }
+
+    /// Grey, and nothing to press.
+    pub fn disable(&self, id: i32) {
+        if let Some(hwnd) = self.get(id) {
+            // SAFETY: our own control.
+            unsafe {
+                let _ = EnableWindow(hwnd, false);
+            }
+        }
     }
 
     pub fn get(&self, id: i32) -> Option<HWND> {
