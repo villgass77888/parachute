@@ -67,8 +67,9 @@ pub enum Event {
     /// What the brain is doing (`Thinking`, `Working`, `Listening`).
     Label(String),
     Said(String),
-    /// What the pointer on the screen points at, for a session that writes no
-    /// labels on the screen.
+    /// Words that belong to a drawing but are read in the app's own window: a
+    /// written answer, and what the pointer points at when its label can not
+    /// be on the screen.
     Pointed(String),
     Result(CommandResult),
     /// For a log, never for the brain. Typed text shows as its length.

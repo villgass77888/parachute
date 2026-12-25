@@ -8,8 +8,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use freefall_client_core::driver::{Driver, Event, Hooks, OpenError};
-use freefall_client_core::fakes::{self, FakeHandles};
-use freefall_client_core::privacy::CaptureScope;
+use freefall_client_core::fakes::{self, FakeHandles, OverlayHandles, Shown};
+use freefall_client_core::owner;
+use freefall_client_core::privacy::{CaptureScope, TargetBinding};
 use freefall_client_core::protocol::{Mode, encode, ev};
 use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
 use freefall_windows::brain::Launch;
@@ -30,6 +31,7 @@ pub fn job(run: u64, mode: Mode) -> Job {
             hide_password_managers: true,
             confirm_risky: true,
             confirm_wait: freefall_client_core::confirm::WAIT,
+            draw: true,
         },
         names: Launch {
             planner: "fake:demo".into(),
@@ -45,6 +47,7 @@ pub fn job(run: u64, mode: Mode) -> Job {
 struct Opened {
     brain: MemTransport,
     screen: FakeHandles,
+    overlay: OverlayHandles,
     /// The brain has seen the end of the connection.
     closed: bool,
 }
@@ -56,6 +59,8 @@ struct Played {
     told_to_stop: Cell<bool>,
     /// The answers the brain got to its questions.
     replies: RefCell<Vec<(String, bool)>>,
+    /// What it heard about its drawings: `paused`, `cleared` and so on.
+    drawings: RefCell<Vec<String>>,
     provider: RefCell<Option<String>>,
     refuse: RefCell<Option<String>>,
     /// Requests that are not answered yet.
@@ -70,6 +75,16 @@ pub struct Stage(Rc<Played>);
 
 fn say(brain: &mut MemTransport, kind: &str, data: Value) {
     let _ = brain.send_text(encode(kind, Some("s_1"), 0.0, 1, &data));
+}
+
+fn prove(mut brain: MemTransport, token: &str, mut created: Value) -> MemTransport {
+    if let Ok(Some(Incoming::Text(create))) = brain.recv(Duration::from_secs(5)) {
+        let create: Value = serde_json::from_str(&create).unwrap_or_default();
+        let nonce = create["data"]["owner_nonce"].as_str().unwrap_or_default();
+        created["owner_proof"] = owner::proof(token, owner::Role::Brain, nonce).into();
+        say(&mut brain, ev::SESSION_CREATED, created);
+    }
+    brain
 }
 
 impl Stage {
@@ -132,6 +147,32 @@ impl Stage {
         self.0.replies.borrow().clone()
     }
 
+    pub fn heard_of_drawings(&self) -> Vec<String> {
+        self.read();
+        self.0.drawings.borrow().clone()
+    }
+
+    /// What the newest session was told to show.
+    pub fn shown(&self) -> Vec<Shown> {
+        let opened = self.0.opened.borrow();
+        opened
+            .last()
+            .map(|o| o.overlay.shown.borrow().clone())
+            .unwrap_or_default()
+    }
+
+    /// The brain sends these command lines, about the newest picture.
+    pub fn lines(&self, lines: &[&str]) {
+        if let Some(o) = self.0.opened.borrow_mut().last_mut() {
+            let frame = *o.screen.grabs.borrow();
+            let commands: Vec<Value> = lines
+                .iter()
+                .map(|l| json!({"cmd_id": l, "line": l, "frame_seq": frame}))
+                .collect();
+            say(&mut o.brain, ev::COMMANDS, json!({ "cmds": commands }));
+        }
+    }
+
     /// Runs once, while the next session is being opened.
     pub fn when_opening(&self, act: impl FnOnce() + 'static) {
         *self.0.when_opening.borrow_mut() = Some(Box::new(act));
@@ -166,6 +207,10 @@ impl Stage {
                         let id = v["data"]["confirm_id"].as_str().unwrap_or_default();
                         let yes = v["data"]["approved"] == json!(true);
                         self.0.replies.borrow_mut().push((id.into(), yes));
+                    }
+                    Some(ev::DRAW_EVENT) => {
+                        let kind = v["data"]["kind"].as_str().unwrap_or_default();
+                        self.0.drawings.borrow_mut().push(kind.into());
                     }
                     Some(ev::INPUT_NACK) => {
                         self.0.told_to_stop.set(true);
@@ -213,12 +258,28 @@ impl Connect for Stage {
     fn connect(&mut self, job: &Job, ready: &Ready) -> Result<(Driver<MemTransport>, Vec<Event>), OpenError> {
         let (ours, mut brain) = mem_pair();
         let provider = self.0.provider.borrow().clone().unwrap_or(job.names.planner.clone());
-        say(
-            &mut brain,
-            ev::SESSION_CREATED,
-            json!({"session": "s_1", "brain": "stage", "provider": provider, "decider": "local", "stt": "off"}),
-        );
-        let (backends, screen) = fakes::backends(None);
+        let created =
+            json!({"session": "s_1", "brain": "stage", "provider": provider, "decider": "local", "stt": "off"});
+        // A brain with a token proves it, once it has the client's nonce.
+        let token = ready.owner_token.as_ref().map(|t| t.expose().to_string());
+        let proves = match token {
+            Some(token) => Ok(std::thread::spawn(move || prove(brain, &token, created))),
+            None => {
+                say(&mut brain, ev::SESSION_CREATED, created);
+                Err(brain)
+            }
+        };
+        let (target, scope) = match &job.plan.scope {
+            Scope::App(name) => {
+                let binding = TargetBinding { pid: 41, start_time: 7 };
+                let name = name.clone();
+                let display = 1;
+                (Some(binding), CaptureScope::Private { display, binding, name })
+            }
+            Scope::Screen(display) => (None, CaptureScope::FullScreen { display: *display }),
+        };
+        let (backends, screen) = fakes::backends(target);
+        let (overlay, shows) = fakes::overlay();
         if let Some(act) = self.0.when_opening.borrow_mut().take() {
             act();
         }
@@ -230,7 +291,7 @@ impl Connect for Stage {
         ));
         let consent = folder.join("consent.json");
         Consent::new(consent.clone()).record(&[]).map_err(OpenError::Failed)?;
-        let cfg = session::config(&job.plan, CaptureScope::FullScreen { display: 1 }, ready);
+        let cfg = session::config(&job.plan, scope, ready);
         let hooks = Hooks {
             consent: Consent::gate(consent),
             brain_url: ready.url.clone(),
@@ -238,12 +299,19 @@ impl Connect for Stage {
             sharing: "the test screen".into(),
             user_events: Box::new(Vec::new),
         };
-        let opened = Driver::open(cfg, ours, backends, None, hooks);
+        let opened = Driver::open(cfg, ours, backends, job.plan.draw.then_some(overlay), hooks);
         let _ = std::fs::remove_dir_all(folder);
+        let brain = match proves {
+            Ok(thread) => thread
+                .join()
+                .map_err(|_| OpenError::Failed("the stage's brain fell over".into()))?,
+            Err(brain) => brain,
+        };
         if opened.is_ok() {
             self.0.opened.borrow_mut().push(Opened {
                 brain,
                 screen,
+                overlay: shows,
                 closed: false,
             });
         }

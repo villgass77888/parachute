@@ -411,6 +411,8 @@ impl App {
                 Effect::HideQuestion => pill::hide(),
                 Effect::Answer { id, approve, how } => self.engine.send(Msg::Answer { id, approve, how }),
                 Effect::Hold(on) => self.engine.send(Msg::Hold(on)),
+                Effect::ClearDrawings => self.engine.send(Msg::ClearDrawings),
+                Effect::PauseDrawing(on) => self.engine.send(Msg::PauseDrawing(on)),
                 Effect::StopTask(run) => self.engine.stop(run),
                 Effect::Release => self.engine.release(),
                 Effect::EndSession => self.engine.end_session(),
@@ -445,6 +447,8 @@ impl App {
             private_app: s.private_app.clone(),
             display: s.display,
             confirm: (s.confirm_risky, s.confirm_wait_s),
+            hide_password_managers: s.hide_password_managers,
+            draw: s.draw,
         })
     }
 

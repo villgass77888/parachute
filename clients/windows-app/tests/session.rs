@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use freefall_client_core::protocol::Mode;
 use freefall_windows::brain::{Launch, listening};
 use freefall_windows::keys::EXTRA_INFO;
+use freefall_windows::secret::Secret;
 use freefall_windows::win::{find_target, input};
 use freefall_windows_app::brain_log::Log;
 use freefall_windows_app::consent::Consent;
@@ -28,12 +29,13 @@ use freefall_windows_app::shell::{Effect, Event as Happened, Shell};
 use freefall_windows_app::supervisor::{self, ASKED, Event, Ready, RealHost, Status, Supervisor};
 use freefall_windows_app::win::ask_box::{self, FIELD, SEND};
 use freefall_windows_app::win::engine::{self, Engine, Real};
+use freefall_windows_app::win::overlay::OVERLAY_CLASS;
 use freefall_windows_app::win::pill::{self, PILL_CLASS};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_RETURN, VK_SPACE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, FindWindowW, GA_ROOT, GetAncestor, GetDlgItem, GetForegroundWindow, GetWindowRect,
+    DispatchMessageW, FindWindowExW, FindWindowW, GA_ROOT, GetAncestor, GetDlgItem, GetForegroundWindow, GetWindowRect,
     IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SendMessageW, SetWindowTextW, WM_COMMAND, WM_KEYDOWN,
     WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WindowFromPoint,
 };
@@ -138,8 +140,17 @@ fn scripted(folder: &Folder, script: &str) -> (Program, Ready) {
     slow(folder, script, 0)
 }
 
+/// The same, started by the app: it proves that, and so may draw.
+fn owned(folder: &Folder, script: &str) -> (Program, Ready) {
+    brain(folder, script, 0, Some("k".repeat(64)))
+}
+
 /// The same, thinking for `ms` before each answer.
 fn slow(folder: &Folder, script: &str, ms: u32) -> (Program, Ready) {
+    brain(folder, script, ms, None)
+}
+
+fn brain(folder: &Folder, script: &str, ms: u32, token: Option<String>) -> (Program, Ready) {
     let file = folder.0.join("script.txt");
     std::fs::write(&file, script).unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
@@ -150,15 +161,29 @@ fn slow(folder: &Folder, script: &str, ms: u32) -> (Program, Ready) {
             .arg(&folder.0)
             .current_dir(&root)
             .env("FREEFALL_FAKE_SCRIPT_FILE", file)
-            .env("FREEFALL_FAKE_TTFT_MS", ms.to_string()),
+            .env("FREEFALL_FAKE_TTFT_MS", ms.to_string())
+            .env_remove("FREEFALL_OWNER_TOKEN")
+            .envs(token.as_ref().map(|t| ("FREEFALL_OWNER_TOKEN", t))),
     );
     let port = p.line().trim().strip_prefix("PORT ").expect("a port").to_string();
     let ready = Ready {
         url: format!("ws://127.0.0.1:{port}/v1/session"),
-        owner_token: None,
+        owner_token: token.map(|t| Secret::new(t).unwrap()),
         notes: Vec::new(),
     };
     (p, ready)
+}
+
+/// The log of this process.
+static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn note(line: &str) {
+    println!("log: {line}");
+    LOG.lock().unwrap().push(line.into());
+}
+
+fn logged(what: &str) -> bool {
+    LOG.lock().unwrap().iter().any(|l| l.contains(what))
 }
 
 fn sessions(folder: &Folder) -> (Sessions, Receiver<Told>) {
@@ -166,11 +191,11 @@ fn sessions(folder: &Folder) -> (Sessions, Receiver<Told>) {
     let tell = Mutex::new(tell);
     let consent = folder.consent();
     let s = Sessions::spawn(
-        move || Real::new(consent),
+        move || Real::new(consent, Arc::new(note)),
         move |told| {
             let _ = tell.lock().unwrap().send(told);
         },
-        |line| println!("log: {line}"),
+        note,
     );
     (s, heard)
 }
@@ -199,6 +224,7 @@ fn background() -> Plan {
         hide_password_managers: true,
         confirm_risky: true,
         confirm_wait: Duration::from_secs(10),
+        draw: true,
     }
 }
 
@@ -454,6 +480,125 @@ fn esc_twice_stops_in_every_mode() {
     }
     assert!(fx.1.try_recv().is_err(), "nothing was pressed");
     assert!(sessions.quit(Duration::from_secs(5)));
+}
+
+/// The overlay's windows that are on screen now.
+fn drawn_on() -> usize {
+    let (mut seen, mut last) = (0, None);
+    // SAFETY: a static name; the handle comes from the call before.
+    while let Ok(h) = unsafe { FindWindowExW(None, last, OVERLAY_CLASS, None) } {
+        seen += usize::from(shown(h));
+        last = Some(h);
+    }
+    seen
+}
+
+/// Within two seconds.
+fn soon(what: &str, there: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !there() {
+        assert!(start.elapsed() < Duration::from_secs(2), "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Guide: it draws on the app and answers, and touches nothing. The drawing
+/// outlives the task until the user's Esc.
+#[test]
+fn guide_draws_on_the_app_answers_and_one_esc_clears_it() {
+    if !real_desktop() {
+        return;
+    }
+    let folder = Folder::new("guide");
+    let shield = Shield::start();
+    let fx = fixture();
+    let script = "box #3 \"Press this\" @b keep\nanswer \"Press **Press me**.\"\ndone \"shown\"\n";
+    let (_brain, ready) = owned(&folder, script);
+    let (sessions, heard) = sessions(&folder);
+    let inbox = sessions.inbox();
+    let say = |msg| inbox.send(msg).unwrap();
+    let guide = Plan {
+        mode: Mode::Guide,
+        ..background()
+    };
+    let ask = |run: u64, plan: &Plan| {
+        sessions.ask(job(run, plan.clone()));
+        say(Msg::Brain(Status::For(run)));
+        say(Msg::Brain(Status::Ready(ready.clone())));
+        let all = to_the_end(&heard, run);
+        println!("{run}: {all:?}");
+        assert!(all.last().is_some_and(Report::is_the_end));
+        all
+    };
+    let refused = |all: &[Report]| all.iter().any(|r| matches!(r, Report::Step(Err(_))));
+
+    let all = ask(1, &guide);
+    assert_eq!(all.last(), Some(&Report::Done), "{all:?}");
+    assert!(!refused(&all), "both were acknowledged: {all:?}");
+    assert!(all.contains(&Report::Said("Press Press me.".into())), "{all:?}");
+    soon("the box is on the screen", || drawn_on() == 1);
+    std::thread::sleep(Duration::from_millis(1800));
+    assert_eq!(drawn_on(), 1, "and stays there after the task");
+
+    shield.escape(0);
+    soon("one Esc clears it", || drawn_on() == 0);
+    soon("and the brain is told", || logged("drawings: Cleared by User"));
+
+    // Paused, the brain is refused, and nothing is on the screen.
+    say(Msg::PauseDrawing(true));
+    let all = ask(2, &guide);
+    assert!(refused(&all), "{all:?}");
+    assert_eq!(drawn_on(), 0);
+    say(Msg::PauseDrawing(false));
+    ask(3, &guide);
+    soon("it draws again", || drawn_on() == 1);
+    say(Msg::ClearDrawings);
+    soon("the menu clears it", || drawn_on() == 0);
+
+    // Switched off in the settings.
+    ask(
+        4,
+        &Plan {
+            draw: false,
+            ..guide.clone()
+        },
+    );
+    assert_eq!(drawn_on(), 0);
+    assert_eq!(input::since_posted(), None, "no input went out");
+    assert!(fx.1.try_recv().is_err(), "the window saw nothing");
+    assert!(sessions.quit(Duration::from_secs(5)));
+}
+
+/// With the full screen shared only the pointer is shown: which app a drawing
+/// would lie over is not known there.
+#[test]
+fn on_a_full_screen_it_only_points() {
+    if !real_desktop() {
+        return;
+    }
+    let folder = Folder::new("points");
+    let _fx = fixture();
+    let (_brain, ready) = owned(&folder, "point 300 200 \"Look here\"\ndone \"shown\"\n");
+    let (sessions, heard) = sessions(&folder);
+    let plan = Plan {
+        mode: Mode::Guide,
+        scope: Scope::Screen(1),
+        ..background()
+    };
+    sessions.ask(job(1, plan));
+    let inbox = sessions.inbox();
+    inbox.send(Msg::Brain(Status::For(1))).unwrap();
+    inbox.send(Msg::Brain(Status::Ready(ready))).unwrap();
+    let all = to_the_end(&heard, 1);
+    assert_eq!(all.last(), Some(&Report::Done), "{all:?}");
+    assert!(
+        all.contains(&Report::Said("Look here".into())),
+        "the label is for the ask box: {all:?}"
+    );
+    soon("the pointer is on the screen", || drawn_on() == 1);
+    assert_eq!(input::since_posted(), None, "and the user's own never moved");
+    assert!(sessions.quit(Duration::from_secs(5)));
+    soon("it goes with the session", || drawn_on() == 0);
 }
 
 /// The border Windows draws while it captures the main screen, as the colour

@@ -15,7 +15,7 @@ use freefall_windows_app::settings;
 use freefall_windows_app::win::ask_box::{ANSWER, FIELD, SEND, STATE, WHO};
 use freefall_windows_app::win::cred_manager::{self, CredManager};
 use freefall_windows_app::win::settings_window::{
-    CONFIRM, DRIVE, MODEL, ONE_APP, OPEN_KEY, PAGE, PROVIDER, SAVE, SHORTCUTS, STOP_KEY, WAIT,
+    CONFIRM, DRAW, DRIVE, MODEL, ONE_APP, OPEN_KEY, PAGE, PROVIDER, SAVE, SHORTCUTS, STOP_KEY, WAIT,
 };
 use freefall_windows_app::win::{PAGES_CLASS, SETTINGS_CLASS, TRAY_CLASS, WINDOW_CLASS, tray};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -551,6 +551,11 @@ fn the_safety_and_general_settings_count_at_once() {
     post(control(CONFIRM), BM_CLICK, 0, 0);
     until("asking less in the file", || {
         file().contains(r#""confirm_risky": false"#).then_some(())
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    post(control(DRAW), BM_CLICK, 0, 0);
+    until("no drawing in the file", || {
+        file().contains(r#""draw": false"#).then_some(())
     });
     std::thread::sleep(Duration::from_millis(300));
     // SAFETY: a message without pointers to the program under test.

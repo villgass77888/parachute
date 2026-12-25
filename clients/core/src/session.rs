@@ -231,7 +231,8 @@ pub struct Client<T: Transport> {
     screens: Vec<Screen>,
     /// When the drawings were last checked against the target.
     checked: Instant,
-    /// Labels of `point` lines that are read in the ask box, not on the screen.
+    /// Labels of `point` lines, and written answers, that are read in the ask
+    /// box and not on the screen.
     pub pointed: Vec<String>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,

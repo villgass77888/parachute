@@ -996,3 +996,33 @@ the session waits one second at most.
 
 **Not checked:** a monitor at 150 percent. Both are at 100 percent here, and changing
 that is the owner's. The sizes at 1.5 are covered by the tests on any OS only.
+
+---
+
+## Phase 1, PR 22: pointing and drawing switched on (25 December 2026)
+
+Branch `windows/p1-22-overlay-on`, on top of PR 21. This is milestone 3.
+
+- The app gives each session the overlay, when the setting `draw` is on. Off means no
+  overlay and no `draw` capability. The core still uses it only with a brain that
+  proves this app started it.
+- In a session about one app everything is drawn. With the full screen shared there is
+  only the pointer, and its label is read in the ask box.
+- A written answer (`answer "..."`) is read in the ask box, as plain text. The core
+  hands it on with `Event::Pointed`, which had the pointer's labels already.
+- The tray menu has "Clear drawings" and "Pause drawing". A pause holds for later
+  sessions too, until Parachute ends. Settings, Safety has a switch for all of it.
+- Changing `draw` or "Black out password managers" during a task now stops the task, as
+  the other settings do. The second one counted only from the next request before, so
+  somebody who switched it on during a task was not protected yet.
+
+**Measured on this PC:** Guide on the fixture draws a box on the button and answers; the
+brain gets both acknowledgements; the box stays after the task; one Esc clears it and
+the brain hears it; paused, the brain gets `draw_paused`; no input is posted. With the
+full screen only the pointer is shown. Also seen by eye on Character Map.
+
+**Not as in the brief:** Notepad was not used for the check by eye. It would have opened
+the owner's saved tabs. Character Map stands in for it.
+
+**The disk was full** during this work (0 bytes free), which broke one check run of
+PR 21. That run was thrown away and repeated.

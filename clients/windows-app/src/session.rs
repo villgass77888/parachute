@@ -59,6 +59,8 @@ pub struct Plan {
     pub confirm_risky: bool,
     /// How long a question waits for its answer.
     pub confirm_wait: Duration,
+    /// Off: nothing is shown on the screen, and the brain is not told it could.
+    pub draw: bool,
 }
 
 /// The plan of these settings, and what the user should know about it. An
@@ -93,6 +95,7 @@ pub fn plan(s: &Settings) -> Result<(Plan, Option<&'static str>), String> {
         hide_password_managers: s.hide_password_managers,
         confirm_risky: s.confirm_risky,
         confirm_wait: Duration::from_secs(s.confirm_wait_s),
+        draw: s.draw,
     };
     Ok((plan, (mode != s.mode).then_some(DEMO)))
 }
@@ -145,6 +148,10 @@ pub enum Msg {
     },
     /// The pointer is over the question, or no longer: the countdown waits.
     Hold(bool),
+    /// Take every drawing off the screen.
+    ClearDrawings,
+    /// Draw nothing until it is off again, in the next sessions too.
+    PauseDrawing(bool),
     /// Close the session, if one is open.
     End,
     Quit,
@@ -281,6 +288,8 @@ pub struct Worker<C: Connect> {
     noted: Option<Ready>,
     waiting: Option<Job>,
     live: Option<Live<C::Link>>,
+    /// The user turned drawing off for now.
+    paused: bool,
 }
 
 impl<C: Connect> Worker<C> {
@@ -295,6 +304,7 @@ impl<C: Connect> Worker<C> {
             noted: None,
             waiting: None,
             live: None,
+            paused: false,
         }
     }
 
@@ -321,6 +331,11 @@ impl<C: Connect> Worker<C> {
                 self.command(Command::AnswerConfirm { id, approve });
             }
             Msg::Hold(on) => self.command(Command::HoldConfirm(on)),
+            Msg::ClearDrawings => self.command(Command::ClearDrawings),
+            Msg::PauseDrawing(on) => {
+                self.paused = on;
+                self.command(Command::PauseDrawing(on));
+            }
             Msg::Quit => {
                 self.waiting = None;
                 self.end("Parachute is closing.");
@@ -430,6 +445,9 @@ impl<C: Connect> Worker<C> {
                     });
                     intro = Vec::new();
                     self.hear(events);
+                    if self.paused {
+                        self.command(Command::PauseDrawing(true));
+                    }
                 }
                 Err(OpenError::NeedsConsent(request)) => return self.say(job.run, Report::NeedsConsent(request)),
                 Err(OpenError::Failed(why)) => return self.say(job.run, Report::Failed(why)),
@@ -511,7 +529,7 @@ impl<C: Connect> Worker<C> {
                 E::Recipients(names) => Report::Recipients(names),
                 E::Sharing(what) => Report::Sharing(what),
                 E::Label(label) => Report::Status(label),
-                // What the pointer on the screen points at is read here too.
+                // What a drawing says beside the screen is read here too.
                 E::Said(text) | E::Pointed(text) => Report::Said(text),
                 E::Result(r) => Report::Step(match r.ok {
                     true => Ok(()),
@@ -671,6 +689,8 @@ impl Sessions {
 mod tests {
     use super::*;
     use crate::stage::{Stage, job};
+    use freefall_client_core::fakes::Shown;
+    use freefall_windows::secret::Secret;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -711,6 +731,94 @@ mod tests {
 
     fn ends(heard: &Heard) -> Vec<(u64, Report)> {
         heard.borrow().iter().filter(|(_, r)| r.is_the_end()).cloned().collect()
+    }
+
+    /// A session about one app, with a brain that proves the app started it.
+    fn drawing(w: &mut Worker<Stage>, run: u64, draw: bool) {
+        let mut job = job(run, Mode::Guide);
+        job.plan.scope = Scope::App("notepad".into());
+        job.plan.draw = draw;
+        w.stops.asked(run);
+        w.on(Msg::Ask(job));
+        w.on(Msg::Brain(Status::For(run)));
+        w.on(Msg::Brain(Status::Ready(Ready {
+            owner_token: Some(Secret::new("k".repeat(64)).unwrap()),
+            ..ready(1)
+        })));
+    }
+
+    #[test]
+    fn a_drawing_is_shown_and_an_answer_is_said() {
+        let stage = Stage::default();
+        stage.hold(true);
+        let (mut w, heard) = worker(&stage);
+        drawing(&mut w, 1, true);
+        turns(&mut w, &stage);
+        stage.lines(&["box 300 200 90 40 keep", "answer \"## Do this\\n- Press **Send**\""]);
+        turns(&mut w, &stage);
+        let shown = stage.shown();
+        assert!(matches!(&shown[..], [Shown::Item(_), Shown::Item(_)]), "{shown:?}");
+        let said = Report::Said("Do this\n\u{2022} Press Send".into());
+        assert!(heard.borrow().contains(&(1, said)), "{heard:?}");
+        assert_eq!(stage.posted(), 0);
+        // The user clears the screen: the brain hears it and the task goes on.
+        w.on(Msg::ClearDrawings);
+        assert_eq!(stage.shown().last(), Some(&Shown::Clear));
+        assert_eq!(stage.heard_of_drawings(), ["cleared"]);
+        assert!(ends(&heard).is_empty());
+    }
+
+    #[test]
+    fn a_pause_holds_for_the_next_sessions_too() {
+        let stage = Stage::default();
+        stage.hold(true);
+        let (mut w, heard) = worker(&stage);
+        w.on(Msg::PauseDrawing(true));
+        let refused = |heard: &Heard, run: u64| {
+            let of =
+                |(n, r): &(u64, Report)| *n == run && matches!(r, Report::Step(Err(e)) if e.contains("draw_paused"));
+            heard.borrow().iter().any(of)
+        };
+        for run in [1, 2] {
+            drawing(&mut w, run, true);
+            turns(&mut w, &stage);
+            assert_eq!(stage.opened() as u64, run);
+            stage.lines(&["box 300 200 90 40 keep"]);
+            turns(&mut w, &stage);
+            assert!(refused(&heard, run), "{heard:?}");
+            assert!(!stage.shown().iter().any(|s| matches!(s, Shown::Item(_))));
+            w.on(Msg::End);
+        }
+        assert_eq!(stage.heard_of_drawings(), ["paused", "paused"], "each session's brain");
+        drawing(&mut w, 3, true);
+        turns(&mut w, &stage);
+        w.on(Msg::PauseDrawing(false));
+        stage.lines(&["box 300 200 90 40 keep"]);
+        turns(&mut w, &stage);
+        assert!(matches!(stage.shown().last(), Some(Shown::Item(_))));
+        assert_eq!(stage.heard_of_drawings()[2..], ["paused", "resumed"]);
+    }
+
+    #[test]
+    fn with_drawing_switched_off_nothing_is_shown_or_offered() {
+        let stage = Stage::default();
+        stage.hold(true);
+        let (mut w, _heard) = worker(&stage);
+        drawing(&mut w, 1, false);
+        turns(&mut w, &stage);
+        stage.lines(&["box 300 200 90 40 keep", "point 300 200 \"here\""]);
+        turns(&mut w, &stage);
+        w.on(Msg::ClearDrawings);
+        assert!(stage.shown().is_empty() && stage.heard_of_drawings().is_empty());
+        // Switched on, the next request gets a session that draws.
+        w.stops.stop(1);
+        turns(&mut w, &stage);
+        drawing(&mut w, 2, true);
+        turns(&mut w, &stage);
+        assert_eq!(stage.opened(), 2);
+        stage.lines(&["box 300 200 90 40 keep"]);
+        turns(&mut w, &stage);
+        assert_eq!(stage.shown().len(), 1);
     }
 
     #[test]

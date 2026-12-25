@@ -64,6 +64,7 @@ const FORGET: i32 = 404;
 pub const CONFIRM: i32 = 410;
 pub const WAIT: i32 = 411;
 pub const DRIVE: i32 = 412;
+pub const DRAW: i32 = 413;
 pub const OPEN_KEY: i32 = 420;
 pub const STOP_KEY: i32 = 421;
 pub const SHORTCUTS: i32 = 422;
@@ -510,6 +511,17 @@ impl Open {
             "No answer in that time is a no. The countdown stops while your pointer is on the question.",
         );
         rows.space(26);
+        rows.text(Style::Heading, "On my screen");
+        rows.space(8);
+        self.choice(
+            rows,
+            "Let Parachute point and draw",
+            s.draw,
+            DRAW,
+            "It draws only over the app you share. Your own pointer never moves, and one Esc clears it all. With the full \
+             screen shared, it only points.",
+        );
+        rows.space(16);
         rows.text(Style::Heading, "Drive");
         rows.space(8);
         self.choice(
@@ -770,11 +782,12 @@ impl Open {
                 self.post(NOTHING);
             }
             (ONE_APP, BN_CLICKED) => self.post(APP),
-            (HIDE | CONFIRM | OWN_BRAIN | SIGN_IN, BN_CLICKED) => {
+            (HIDE | CONFIRM | DRAW | OWN_BRAIN | SIGN_IN, BN_CLICKED) => {
                 let on = self.controls.checked(id);
                 self.change(|s| match id {
                     HIDE => s.hide_password_managers = on,
                     CONFIRM => s.confirm_risky = on,
+                    DRAW => s.draw = on,
                     OWN_BRAIN => s.auto_start_brain = on,
                     _ => s.launch_at_login = on,
                 });
