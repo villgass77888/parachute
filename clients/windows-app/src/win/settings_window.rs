@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use freefall_client_core::disclosure::{Speech, speech_to};
+use freefall_client_core::memory::entry::app_name;
 use freefall_client_core::protocol::Mode;
 use freefall_windows::secret::wipe;
 use freefall_windows::win::capture;
@@ -549,6 +550,7 @@ impl Open {
                     Some((Over::Apps, _)) => Some(APP),
                     Some((Over::Sent, _)) => Some(SENT),
                     Some((Over::Entries, _)) => Some(ENTRIES),
+                    Some((Over::LeftOut, _)) => Some(LEFT_OUT),
                     _ => None,
                 };
                 self.row.take();
@@ -663,7 +665,7 @@ impl Open {
                 self.over.take();
                 focus = Some(WHICH_SCREEN);
             }
-            APP_ROW..PIN => {
+            APP_ROW..OUT_ROW => {
                 let app = self.apps.borrow().get(row(APP_ROW)).cloned();
                 self.over.take();
                 if app.is_some() {
@@ -804,6 +806,62 @@ impl Open {
                 self.show_over(Over::Entries);
                 focus = Some(BACK);
             }
+            LEFT_OUT => {
+                self.list_apps();
+                let left_out = (self.host.settings)().memory.not_in;
+                let mut apps = self.apps.borrow_mut();
+                let more = left_out
+                    .into_iter()
+                    .filter(|app| !apps.contains(app))
+                    .collect::<Vec<_>>();
+                apps.extend(more);
+                // One program is there once, however it is written.
+                let mut seen = Vec::new();
+                apps.retain(|app| {
+                    let name = app_name(app);
+                    let new = !seen.contains(&name);
+                    seen.push(name);
+                    new
+                });
+                drop(apps);
+                self.show_over(Over::LeftOut);
+                focus = Some(BACK);
+            }
+            OUT_ROW..PIN => {
+                let at = row(OUT_ROW);
+                let Some(app) = self.apps.borrow().get(at).cloned() else {
+                    return;
+                };
+                self.row.take();
+                let out = (self.host.settings)().memory.left_out(&app);
+                focus = Some(id);
+                if !out && self.memory.borrow().about(&app) > 0 {
+                    self.row.set(Some(Row::LeaveOut(at)));
+                    focus = Some(OUT_NO);
+                } else {
+                    self.change(|s| s.memory.leave_out(&app, !out));
+                }
+            }
+            OUT_NO => {
+                if let Some(Row::LeaveOut(at)) = self.row.take() {
+                    focus = Some(OUT_ROW + at as i32);
+                }
+            }
+            OUT_YES => {
+                let Some(Row::LeaveOut(at)) = self.row.take() else {
+                    return;
+                };
+                let Some(app) = self.apps.borrow().get(at).cloned() else {
+                    return;
+                };
+                // Nothing new comes before the old is gone.
+                self.change(|s| s.memory.leave_out(&app, true));
+                if (self.host.settings)().memory.left_out(&app) {
+                    let result = (self.host.act)(Act::ForgetApp(app.clone()));
+                    self.say(result.map(|()| format!("{app} is left out, and what was about it is deleted.")));
+                }
+                focus = Some(OUT_ROW + at as i32);
+            }
             GROUP..=GROUP_LAST => {
                 self.row.take();
                 self.group.set((row(GROUP)).checked_sub(1));
@@ -942,6 +1000,7 @@ impl Open {
         match over {
             _ if self.entering.get().is_some() => self.post(ENTRY_LEAVE),
             Some(Over::Entries) if self.row.get().is_some() => self.post(WORDS_LEAVE),
+            Some(Over::LeftOut) if self.row.get().is_some() => self.post(OUT_NO),
             Some(Over::Drive) => self.post(DRIVE_NO),
             Some(Over::Microphone(_)) => self.post(VOICE_NO),
             Some(Over::Memory(_)) => self.post(MEMORY_NO),

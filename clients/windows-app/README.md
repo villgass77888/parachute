@@ -120,6 +120,9 @@ before it goes on: "Use memory" sends a small part with your requests, and
 - "Show" next to what it remembers lists every entry by group. You can change,
   pin and delete each one, and add your own. An entry that is not used says
   why, and "Use it" brings it back.
+- "Apps left out" is for apps it should not learn in. When you share only such
+  an app, nothing from your memory goes along either. What it knew about the
+  app is deleted, after a question.
 - "Forget everything" deletes the file. It asks first, and a double click does
   not count as the answer.
 - The file is `%LOCALAPPDATA%\Parachute\memory\memory.json`. It is not

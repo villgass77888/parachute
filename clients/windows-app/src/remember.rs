@@ -5,6 +5,7 @@
 //! What is remembered is in [`crate::memory`].
 
 use freefall_client_core::disclosure::{self, Goes};
+use freefall_client_core::memory::entry::app_name;
 use freefall_client_core::memory::select::LONGEST;
 use serde_json::{Value, json};
 
@@ -24,6 +25,18 @@ pub struct Remember {
 }
 
 impl Remember {
+    /// Nothing is learned in this app, and nothing goes along there.
+    pub fn left_out(&self, app: &str) -> bool {
+        self.not_in.iter().any(|other| app_name(other) == app_name(app))
+    }
+
+    pub fn leave_out(&mut self, app: &str, on: bool) {
+        self.not_in.retain(|other| app_name(other) != app_name(app));
+        if on {
+            self.not_in.push(app.into());
+        }
+    }
+
     /// Where it goes with this model. None: nothing is sent.
     pub fn goes_to(&self, provider: Option<&str>, base_url: &dyn Fn(&str) -> Option<String>) -> Option<Goes> {
         let to = disclosure::planner_to(provider?, base_url);
