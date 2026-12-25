@@ -1592,3 +1592,19 @@ Phase 2, branch `windows/ui-12-listening`: the ask box shows that it listens.
   takes them now refuses to unless the window itself can be captured.
 
 **Not tried:** the real microphone. The level in the tests is made up.
+
+---
+
+Phase 2, branch `windows/memory-7-pause`: pause one entry, forget one group.
+
+- The question before an entry is deleted has a third answer, "Pause". It stays in the list and
+  is not used, also when the app learns the same again; only "Use it", or the user saying
+  or writing it anew, ends that.
+- With one group picked, the foot of the list has "Forget these". The question says how many and
+  whether something pinned is among them. Only what was on the page is deleted: what was
+  learned or changed since stays.
+- A question in the foot is now taken back by any other press, on the Keys page too.
+- **On the real desktop:** both, and a double click that forgets nothing.
+
+Left of M3: a copy of the file (it can be opened, so it can be copied), the numbers, and per-app
+notes.

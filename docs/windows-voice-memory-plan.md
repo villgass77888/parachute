@@ -1176,8 +1176,9 @@ the list would have begun on the second part. The commands go straight from the
 window to the store, because both are on the UI thread; there is no
 `Command::Memory*`. Each carries the text that the user saw. A new entry gets
 its class from its words, so there is one "Add something". Excluding an app
-came with `windows/memory-6-left-out`. Still left: erasing one class, pausing
-by hand, export, `stats`, `app_notes`.
+came with `windows/memory-6-left-out`; pausing by hand and erasing one group
+of the page (shortcuts and lessons are one) with `windows/memory-7-pause`.
+Still left: export, `stats`, `app_notes`.
 
 ---
 

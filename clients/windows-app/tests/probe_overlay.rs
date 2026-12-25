@@ -30,7 +30,7 @@ use freefall_client_core::protocol::Mode;
 use freefall_windows::win;
 use freefall_windows::winlist::RawWindow;
 use freefall_windows_app::ask_box::View;
-use freefall_windows_app::memory::{Act, Memories};
+use freefall_windows_app::memory::{Act, Do, Memories, group};
 use freefall_windows_app::pill::Question;
 use freefall_windows_app::secrets::{self, Secret, SecretStore};
 use freefall_windows_app::settings::Settings;
@@ -39,9 +39,9 @@ use freefall_windows_app::shell::Event;
 use freefall_windows_app::voice::Voice;
 use freefall_windows_app::win::mark::{self, MARK_CLASS};
 use freefall_windows_app::win::settings_window::{
-    self, BACK, DELETE_ALL, DELETE_NOT, DELETE_SURE, ENGINE, ENTRY, ENTRY_SAVE, ERASE, ERASE_NOT, ERASE_SURE, Host,
-    KEY_SET, LEARN, LEARN_YES, LEFT_OUT, MEMORY, MEMORY_NO, MEMORY_YES, MORE, ONE_APP, OUT_NO, OUT_ROW, OUT_YES, PAGE,
-    PROVIDER, PROVIDER_ROW, SAVE, VOICE, VOICE_NO, VOICE_YES,
+    self, BACK, CLEAR, CLEAR_SURE, DELETE, DELETE_ALL, DELETE_NOT, DELETE_SURE, ENGINE, ENTRIES, ENTRY, ENTRY_SAVE,
+    ERASE, ERASE_NOT, ERASE_SURE, GROUP, Host, KEY_SET, LEARN, LEARN_YES, LEFT_OUT, MEMORY, MEMORY_NO, MEMORY_YES,
+    MORE, ONE_APP, OUT_NO, OUT_ROW, OUT_YES, PAGE, PAUSE_ONE, PROVIDER, PROVIDER_ROW, SAVE, VOICE, VOICE_NO, VOICE_YES,
 };
 use freefall_windows_app::win::window::{self, Spec, Window};
 use freefall_windows_app::win::{PILL_CLASS, SETTINGS_CLASS, WINDOW_CLASS, ask_box, pill};
@@ -804,6 +804,28 @@ fn the_memory_page_asks_first_and_forgets_only_on_a_second_press() {
     click(row);
     assert!(out(), "nothing to delete, nothing to ask");
     assert_eq!(told.acts.borrow().len(), 1);
+    click(BACK);
+
+    // One thing is paused instead of deleted, and one group is forgotten.
+    let e = kept.entries()[0].clone();
+    told.memory.borrow_mut().entries = vec![e.clone()];
+    told.acts.borrow_mut().clear();
+    click(ENTRIES);
+    assert!(!there(CLEAR), "not all of them, from here");
+    click(DELETE);
+    click(PAUSE_ONE);
+    let (id, seen, what) = (e.id, e.text.clone(), Do::Pause);
+    assert_eq!(told.acts.take(), [Act::On { id, seen, what }]);
+    let shortcuts = GROUP + 1 + group(e.class) as i32;
+    click(shortcuts);
+    double(CLEAR, CLEAR_SURE);
+    assert_eq!(told.acts.take(), [], "the end of a double click");
+    click(shortcuts);
+    assert!(!there(CLEAR_SURE), "anything else takes the question back");
+    click(CLEAR);
+    wait();
+    click(CLEAR_SURE);
+    assert_eq!(told.acts.take(), [Act::ForgetThese(vec![(e.id, e.text)])]);
     click(BACK);
 
     double(ERASE, ERASE_SURE);
