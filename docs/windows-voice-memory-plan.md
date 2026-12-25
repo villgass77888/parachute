@@ -1204,6 +1204,14 @@ exists: the flag is plumbed now, always false).
 **Must not change:** rule M-1. If a brief step seems to need screen or
 model text, stop and ask.
 
+**As built (`windows/memory-5-learned`).** `driver::Event` had only results, so
+core has `Event::Did(Step)`: the kind, the mode, and the keys or one of five
+codes. Narrower than 4.4: Enter, Tab, arrows and the like count only with a
+key held; Shift, Ctrl+Alt and the right Alt with a character do not count,
+because they type; codes of safety rules are no lessons. A correction is kept
+in place of a `task` entry. `hands_free` is not plumbed: V4 adds it with its
+own test (T29). Wins, losses and demotion came with M2.
+
 ---
 
 ### PR V4: hands-free listening with the guard

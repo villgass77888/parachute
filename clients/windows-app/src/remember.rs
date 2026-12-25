@@ -118,8 +118,8 @@ pub fn question(to: &Goes) -> (&'static str, Vec<String>) {
 pub const LEARNING: (&str, [&str; 3]) = (
     "Let Parachute learn from your requests?",
     [
-        "It keeps what you ask and how that went, how you like things done, and what you tell it to remember. It learns \
-         only from your own words, never from what is on the screen or what a model writes.",
+        "It keeps what you ask and how it went, what you like, and which shortcuts and steps work in an app that you \
+         share alone. It keeps no text from the screen, none that it typed and none that a model writes.",
         "It does not keep a request that seems to hold a password, a key or a long number. If the one app you share is \
          a password manager, it learns nothing there.",
         "All of it is in one file on this computer. The file is not encrypted: you can read it, and so can programs \

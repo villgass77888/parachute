@@ -20,6 +20,7 @@ use crate::draw::board::Board;
 use crate::draw::place::Screen;
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
+use crate::memory::learn::Step;
 use crate::owner;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, AxNode, CaptureScope, FrameGuard, TargetBinding};
@@ -250,6 +251,8 @@ pub struct Client<T: Transport> {
     pub said: Vec<String>,
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
+    /// What was done, without any text of it, for the user's memory.
+    pub steps: Vec<Step>,
     /// Keys and buttons let go of on a stop, takeover, failed post or task end.
     pub released: Vec<String>,
     /// Questions for the user, opened and closed, in order.
@@ -299,6 +302,7 @@ impl<T: Transport> Client<T> {
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
+            steps: Vec::new(),
             released: Vec::new(),
             confirms: Vec::new(),
             last_state: None,
@@ -753,6 +757,8 @@ impl<T: Transport> Client<T> {
 
     fn execute(&mut self, c: &WireCommand) -> CommandResult {
         let outcome = self.run(c);
+        let why = outcome.as_ref().err().map(String::as_str);
+        self.steps.extend(Step::of(&c.line, self.cfg.mode, why));
         let at = self.now();
         match outcome {
             Ok(observed) => CommandResult {

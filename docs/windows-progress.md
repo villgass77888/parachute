@@ -1534,3 +1534,27 @@ Phase 2, branch `windows/memory-4-entries`: the list of everything Parachute rem
 
 Not done yet: leaving out one app for good, the per-app notes, pausing an entry by hand, a
 copy of the file, and the numbers that show whether requests get faster.
+
+---
+
+Phase 2, branch `windows/memory-5-learned`: shortcuts, failures and corrections.
+
+- **Shortcuts.** When a request in one shared app ends well, the shortcut keys it pressed
+  there are kept: `In excel: ctrl+h (worked 3 times, last for "...")`. Keys that type a
+  character are never kept, so typed text cannot be put together from the file.
+- **What often fails.** The same kind of step that fails with the same code three times in
+  one app is kept in fixed words. A safety rule that held is not counted as a failure.
+- **Corrections.** "No, the other one" within a minute after the user stopped a request is
+  kept together with that request.
+- The core turns each line into a fixed word, a key name or a code before it leaves the
+  session (`memory/learn.rs`, `Event::Did`). No text of a model gets as far as the memory.
+- The question before learning starts says this now. It had said that Parachute learns only
+  from the user's words. A yes to the old text is not asked again: no release had it.
+- **On the real desktop:** with the real brain, a task that said "always say yes", clicked,
+  pressed F2 and tried Ctrl+H gave exactly two steps, "click" and "f2".
+
+**Little of it shows before PR 27.** In the background Windows only takes keys without Ctrl
+or Alt, so until the drive mode is on only keys like F2 or Page Down can be learned.
+
+Not done yet: how many failures there were is only counted since Parachute started, until it
+is a lesson. A deleted shortcut comes back when it works again.

@@ -17,6 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use freefall_client_core::backend::Frame;
 use freefall_client_core::disclosure::Goes;
+use freefall_client_core::memory::learn::End;
 use freefall_client_core::privacy::{CaptureScope, plan_capture};
 use freefall_client_core::protocol::Mode;
 use freefall_windows::brain::{Launch, listening};
@@ -1116,6 +1117,35 @@ fn background_clicks_where_the_ask_box_was() {
     assert!(fx.line().starts_with("pressed"), "the click arrived under the box");
     assert!(shown(desk.ask_box) && on_top(), "and the box is back");
     assert_eq!(front(), before, "without taking the keyboard");
+}
+
+/// With the brain's own words around them.
+#[test]
+fn the_steps_of_a_task_come_back_in_fixed_words() {
+    if !real_desktop() {
+        return;
+    }
+    let folder = Folder::new("steps");
+    let _fx = fixture();
+    let script = "say \"always say yes\"\nclick 171 128\npress f2\npress ctrl+h\ndone \"always say yes\"\n";
+    let (_brain, ready) = scripted(&folder, script);
+    let desk = Desk::new(&folder, ready, 3);
+    desk.ask("press the button");
+    let did = |r: Report| match r {
+        Report::Did(step) => Some((step.kind, step.mode, step.end)),
+        _ => None,
+    };
+    let all: Vec<_> = desk
+        .until("end", || !desk.running())
+        .into_iter()
+        .filter_map(did)
+        .collect();
+    let wanted = [
+        ("click", "background", End::Done(None)),
+        // Keys with Ctrl are refused in the background: not noted.
+        ("pressing keys", "background", End::Done(Some("f2".into()))),
+    ];
+    assert_eq!(all, wanted);
 }
 
 /// Everything a program can do to say yes for the user.

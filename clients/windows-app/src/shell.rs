@@ -820,7 +820,7 @@ impl Shell {
                     return vec![Effect::HideQuestion];
                 }
             }
-            Report::Step(Ok(())) => {}
+            Report::Step(Ok(())) | Report::Did(_) => {}
             Report::Step(Err(why)) if why.contains(TAKEN_OVER) => p.notes.push(YOURS.into()),
             // Said once, however often the brain tries.
             Report::Step(Err(why)) if why.starts_with("draw_paused") => {

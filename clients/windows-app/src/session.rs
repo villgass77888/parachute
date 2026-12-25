@@ -17,6 +17,7 @@ use freefall_client_core::confirm;
 use freefall_client_core::consent::Request;
 use freefall_client_core::disclosure::{Goes, Speech};
 use freefall_client_core::driver::{self, Command, Driver, OpenError};
+use freefall_client_core::memory::learn::Step;
 use freefall_client_core::privacy::CaptureScope;
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::safety::ConfirmPolicy;
@@ -271,6 +272,8 @@ pub enum Report {
     },
     /// A step was done, or was not: why.
     Step(Result<(), String>),
+    /// What that step was, without any text of it, for the user's memory.
+    Did(Step),
     /// Someone is still to be accepted. Nothing was sent.
     NeedsConsent(Request),
     Done,
@@ -695,6 +698,7 @@ impl<C: Connect> Worker<C> {
                     true => Ok(()),
                     false => Err(r.error.unwrap_or_default()),
                 }),
+                E::Did(step) => Report::Did(step),
                 E::BrainError { message, .. } => Report::Note(message),
             };
             let Some(live) = &mut self.live else { return };
