@@ -2,10 +2,16 @@
 //! own with a message loop. Every event is passed on (CallNextHookEx); a copy
 //! goes to the session through a channel, via [`crate::hooks`]. Esc twice
 //! stops everything; other user input while the agent works takes over.
+//!
+//! One monitor per session: the hooks go in when it opens and come off when it
+//! closes, so nothing is read or queued in between. A monitor whose hooks are
+//! gone stays that way: the session stops, and the next one starts its own.
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use freefall_client_core::safety::UserEvent;
@@ -19,42 +25,88 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::hooks::{self, Pumped};
 
-static SINK: OnceLock<Mutex<Option<Sender<UserEvent>>>> = OnceLock::new();
-/// Set when GetMessageW fails on the hook thread (the hooks are gone).
-static LOST: AtomicBool = AtomicBool::new(false);
+/// What a hook thread shares with the session it watches for.
+struct Shared {
+    /// False once the hook thread's loop ended, for any reason, or the hooks
+    /// did not report the agent's own move. Never set again.
+    alive: AtomicBool,
+    /// Key or button presses and scrolls by the user (not the agent's own
+    /// tagged input). Drive mode reads it between typed characters to stop a
+    /// long line at once (`keys::TypingWatch`); the events still go to the
+    /// session, which decides Esc twice or a takeover.
+    user_input: AtomicU64,
+    /// The agent's own moves the hooks reported (`hooks::is_proof`).
+    proofs: AtomicU64,
+}
+
+impl Shared {
+    fn alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+}
+
+/// Clears `alive` when the hook thread ends, however it ends.
+struct Ended(Arc<Shared>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.alive.store(false, Ordering::SeqCst);
+    }
+}
+
+thread_local! {
+    /// On a hook thread, where its events go: Windows calls a low-level hook
+    /// on the thread that installed it.
+    static SINK: RefCell<Option<(Sender<UserEvent>, Arc<Shared>)>> = const { RefCell::new(None) };
+}
+
+/// The monitor of the open session, for the input backend.
+static CURRENT: Mutex<Option<Arc<Shared>>> = Mutex::new(None);
 static CLOCK: OnceLock<Instant> = OnceLock::new();
+
+fn current() -> MutexGuard<'static, Option<Arc<Shared>>> {
+    CURRENT.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn now() -> f64 {
     CLOCK.get_or_init(Instant::now).elapsed().as_secs_f64()
 }
 
-/// Key or button presses and scrolls by the user (not the agent's own
-/// tagged input), counted on the hook thread. Drive mode reads it between
-/// typed characters to stop a long line at once (`keys::TypingWatch`); the
-/// events still go to the session, which decides Esc twice or a takeover.
-static USER_INPUT: AtomicU64 = AtomicU64::new(0);
-
-/// The user-input count; `u64::MAX` once the hooks are lost (Esc twice can
-/// no longer be seen, so typing stops).
+/// The user-input count; `u64::MAX` when no live hooks watch (Esc twice cannot
+/// be seen, so typing stops).
 pub fn user_input_count() -> u64 {
-    if LOST.load(Ordering::SeqCst) {
-        return u64::MAX;
+    match current().as_ref() {
+        Some(s) if s.alive() => s.user_input.load(Ordering::SeqCst),
+        _ => u64::MAX,
     }
-    USER_INPUT.load(Ordering::SeqCst)
+}
+
+/// Drive mode, before its first input: `nudge` sends the agent's own move of
+/// zero distance, and the hooks must report it. When they do not, the session
+/// stops as when the hook thread dies.
+pub(super) fn prove(nudge: &mut dyn FnMut()) -> Result<(), String> {
+    let shared = current().clone();
+    if let Some(s) = shared.filter(|s| s.alive()) {
+        if hooks::prove(&|| s.proofs.load(Ordering::SeqCst), nudge, &mut std::thread::sleep) {
+            return Ok(());
+        }
+        s.alive.store(false, Ordering::SeqCst);
+    }
+    Err("interrupted: the input hooks are lost".into())
 }
 
 fn forward(e: Option<UserEvent>) {
-    if let Some(e) = &e
-        && hooks::counts_as_user_input(e)
-    {
-        USER_INPUT.fetch_add(1, Ordering::SeqCst);
-    }
-    if let (Some(e), Some(sink)) = (e, SINK.get())
-        && let Ok(guard) = sink.lock()
-        && let Some(tx) = guard.as_ref()
-    {
+    let Some(e) = e else { return };
+    SINK.with_borrow(|sink| {
+        let Some((tx, shared)) = sink else { return };
+        if hooks::counts_as_user_input(&e) {
+            shared.user_input.fetch_add(1, Ordering::SeqCst);
+        }
+        if hooks::is_proof(&e) {
+            shared.proofs.fetch_add(1, Ordering::SeqCst);
+        }
         let _ = tx.send(e);
-    }
+    });
 }
 
 unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -79,20 +131,33 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
 
 pub struct Monitor {
     rx: Receiver<UserEvent>,
+    shared: Arc<Shared>,
     thread: u32,
+    handle: Option<JoinHandle<()>>,
 }
 
 impl Monitor {
-    /// Install both hooks. One monitor per process.
+    /// Install both hooks. One live monitor per process: a second session
+    /// would leave it unclear whose input stops whom, so it is refused.
     pub fn start() -> Result<Monitor, String> {
+        let mut current = current();
+        if current.as_ref().is_some_and(|s| s.alive()) {
+            return Err("monitor: another session is still open".into());
+        }
+        let shared = Arc::new(Shared {
+            alive: AtomicBool::new(true),
+            user_input: AtomicU64::new(0),
+            proofs: AtomicU64::new(0),
+        });
         let (tx, rx) = channel();
-        let sink = SINK.get_or_init(|| Mutex::new(None));
-        *sink.lock().map_err(|_| "monitor: poisoned")? = Some(tx);
         now();
         let (ready_tx, ready_rx) = channel::<Result<u32, String>>();
-        std::thread::Builder::new()
+        let on_thread = shared.clone();
+        let handle = std::thread::Builder::new()
             .name("freefall-input-monitor".into())
             .spawn(move || {
+                let ended = Ended(on_thread.clone());
+                SINK.set(Some((tx, on_thread)));
                 // SAFETY: hooks are installed and removed on this thread, which
                 // runs the message loop they need.
                 unsafe {
@@ -112,22 +177,18 @@ impl Monitor {
                             return;
                         }
                     };
-                    let _ = ready_tx.send(Ok(GetCurrentThreadId()));
+                    // `start` gave up waiting: no session will read these hooks.
+                    let wanted = ready_tx.send(Ok(GetCurrentThreadId())).is_ok();
                     let mut msg = MSG::default();
-                    loop {
-                        match hooks::pumped(GetMessageW(&mut msg, None, 0, 0).0) {
-                            Pumped::Message => {
-                                let _ = TranslateMessage(&msg);
-                                DispatchMessageW(&msg);
-                            }
-                            Pumped::Quit => break,
-                            Pumped::Failed => {
-                                // Never spin on -1: end the loop and stop the session.
-                                LOST.store(true, Ordering::SeqCst);
-                                break;
-                            }
+                    if wanted {
+                        // WM_QUIT or an error ends it (never spin on -1): the
+                        // session stops, unless it closed already.
+                        while let Pumped::Message = hooks::pumped(GetMessageW(&mut msg, None, 0, 0).0) {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
                         }
                     }
+                    drop(ended);
                     let _ = UnhookWindowsHookEx(kb);
                     let _ = UnhookWindowsHookEx(ms);
                 }
@@ -136,30 +197,48 @@ impl Monitor {
         let thread = ready_rx
             .recv_timeout(Duration::from_secs(5))
             .map_err(|_| "monitor: hook thread did not start")??;
-        Ok(Monitor { rx, thread })
+        *current = Some(shared.clone());
+        Ok(Monitor {
+            rx,
+            shared,
+            thread,
+            handle: Some(handle),
+        })
     }
 
-    /// Everything the user did since the last call. If the hook thread died,
+    /// Everything the user did since the last call. If the hooks are gone,
     /// Esc twice can no longer be seen: report it as pressed (fail-safe).
     pub fn drain(&self) -> Vec<UserEvent> {
+        let alive = self.shared.alive();
         let mut events: Vec<UserEvent> = self.rx.try_iter().collect();
-        if LOST.swap(false, Ordering::SeqCst) {
+        if !alive {
             events.extend(hooks::hooks_lost(now()));
         }
         events
     }
+
+    /// The hook thread's id (a test ends its loop with it).
+    pub fn thread(&self) -> u32 {
+        self.thread
+    }
 }
 
 impl Drop for Monitor {
+    /// The hooks are off when this returns.
     fn drop(&mut self) {
-        if let Some(sink) = SINK.get()
-            && let Ok(mut g) = sink.lock()
-        {
-            *g = None;
+        let mut current = current();
+        if current.as_ref().is_some_and(|s| Arc::ptr_eq(s, &self.shared)) {
+            *current = None;
         }
+        drop(current);
+        let Some(handle) = self.handle.take() else { return };
+        // A thread that ended by itself needs no message. While `handle` is
+        // open its id is not given to another thread.
         // SAFETY: ends the hook thread's message loop; it unhooks itself.
-        unsafe {
-            let _ = PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0));
+        let asked =
+            !handle.is_finished() && unsafe { PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok();
+        if asked || handle.is_finished() {
+            let _ = handle.join();
         }
     }
 }

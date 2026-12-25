@@ -16,16 +16,28 @@ use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{Accessibility, AxAction, Capture, Frame};
 use freefall_client_core::privacy::{self, AxNode, CapturePlan, CaptureScope, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::{AxElement, BrainEvent, DisplayInfo, Mode};
-use freefall_client_core::safety::{Decision, InputArbiter};
+use freefall_client_core::safety::{Decision, InputArbiter, UserEvent, UserEventKind};
 use freefall_client_core::transport::WsTransport;
 use freefall_client_core::{Client, ClientConfig};
+use freefall_windows::hooks::WM_KEYDOWN;
 use freefall_windows::{CLIENT_NAME, win};
+use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_ESCAPE,
+    VK_F24,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PostThreadMessageW,
+    SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_QUIT,
+};
 
 const SECRET: &str = "fixture-secret-7f3a";
 
@@ -337,42 +349,21 @@ fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
     if !enabled() {
         return;
     }
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_ESCAPE,
-    };
+    let shield = Shield::start();
     let monitor = win::monitor::Monitor::start().unwrap();
-    let esc = |extra: usize| {
-        let key = |flags| INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VK_ESCAPE,
-                    wScan: 0,
-                    dwFlags: flags,
-                    time: 0,
-                    dwExtraInfo: extra,
-                },
-            },
-        };
-        let inputs = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
-        // SAFETY: two initialized keyboard records.
-        unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
-        std::thread::sleep(Duration::from_millis(50));
-    };
     // The agent's own Esc (tagged) twice: ignored.
-    esc(freefall_windows::keys::EXTRA_INFO);
-    esc(freefall_windows::keys::EXTRA_INFO);
+    shield.escape(freefall_windows::keys::EXTRA_INFO);
+    shield.escape(freefall_windows::keys::EXTRA_INFO);
     std::thread::sleep(Duration::from_millis(200));
     let mut a = InputArbiter::new();
-    let decisions: Vec<Decision> = monitor.drain().into_iter().map(|e| a.observe(e, true)).collect();
+    let decisions: Vec<Decision> = key_events(monitor.drain())
+        .into_iter()
+        .map(|e| a.observe(e, true))
+        .collect();
     assert!(!decisions.is_empty(), "the hooks saw nothing");
     assert!(decisions.iter().all(|d| *d == Decision::Ignore), "{decisions:?}");
     // The same keys untagged (as if the user pressed them): Esc twice stops everything.
-    esc(0);
-    esc(0);
-    std::thread::sleep(Duration::from_millis(200));
-    let decisions: Vec<Decision> = monitor.drain().into_iter().map(|e| a.observe(e, true)).collect();
-    assert!(decisions.contains(&Decision::KillAll), "{decisions:?}");
+    escape_twice_stops(&shield, &mut || monitor.drain());
 }
 
 /// Drive mode is not reachable from the binary yet (runner.rs refuses it);
@@ -395,7 +386,8 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
         }
     };
     assert_eq!(target.pid, fx.pid);
-    let mut b = win::backends(Some(target), false).unwrap();
+    let runtime = win::Runtime::new().unwrap();
+    let (mut b, _hooks) = runtime.session(Some(target), false).unwrap();
     // SAFETY: reads key state only.
     let lshift_down = || unsafe { GetAsyncKeyState(0xA0) } < 0;
 
@@ -416,6 +408,15 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     assert!(!lshift_down(), "shift is up again");
     assert!(b.input.held().is_empty());
 
+    // The emergency release works from another thread, once.
+    b.input.post(&hold, Mode::Drive, None).unwrap();
+    assert!(lshift_down());
+    let released = std::thread::spawn(win::input::emergency_release).join().unwrap();
+    assert_eq!(released, Ok(1));
+    assert!(!lshift_down(), "shift is up again");
+    assert_eq!(win::input::emergency_release(), Ok(0), "nothing is left to release");
+    b.input.release_all().unwrap();
+
     // Private mode drive: a point far outside the fixture's window is refused
     // before anything is sent (the fixture sits at 120,120, 440x200).
     let away = [
@@ -431,4 +432,334 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
             .contains("off_target_window")
     );
     assert!(b.input.held().is_empty(), "nothing went down");
+}
+
+/// Injected Esc presses the shield below kept from every app.
+static SHIELDED: AtomicU32 = AtomicU32::new(0);
+
+unsafe extern "system" fn shield(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // SAFETY: for HC_ACTION, lparam points to a KBDLLHOOKSTRUCT.
+        let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        let ours = [VK_ESCAPE.0 as u32, VK_F24.0 as u32].contains(&k.vkCode);
+        if ours && k.flags.contains(LLKHF_INJECTED) {
+            if wparam.0 as u32 == WM_KEYDOWN {
+                SHIELDED.fetch_add(1, Ordering::SeqCst);
+            }
+            return LRESULT(1);
+        }
+    }
+    // SAFETY: every other key is passed on.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Keeps the test's own Esc presses from the app in front: Esc cancels things
+/// in most apps, also in the one that started this test. Windows calls the
+/// newest hook first, so a monitor started after the shield still sees them.
+struct Shield {
+    thread: u32,
+}
+
+impl Shield {
+    fn start() -> Shield {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            // SAFETY: the hook is installed and removed on this thread, which
+            // runs the message loop it needs.
+            unsafe {
+                let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(shield), None, 0).expect("the shield's hook");
+                tx.send(GetCurrentThreadId()).unwrap();
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, None, 0, 0).0 > 0 {}
+                let _ = UnhookWindowsHookEx(hook);
+            }
+        });
+        let shield = Shield {
+            thread: rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the shield did not start"),
+        };
+        // Prove it with a key no app uses before any Esc is sent.
+        shield.press(VK_F24, 0);
+        shield
+    }
+
+    /// Press and release `key` with `extra` as its dwExtraInfo (0: as the user).
+    fn press(&self, key: VIRTUAL_KEY, extra: usize) {
+        let before = SHIELDED.load(Ordering::SeqCst);
+        let record = |flags| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: key,
+                    wScan: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: extra,
+                },
+            },
+        };
+        let inputs = [record(KEYBD_EVENT_FLAGS(0)), record(KEYEVENTF_KEYUP)];
+        // SAFETY: two initialized keyboard records.
+        unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(SHIELDED.load(Ordering::SeqCst), before + 1, "the shield missed a key");
+    }
+
+    fn escape(&self, extra: usize) {
+        self.press(VK_ESCAPE, extra);
+    }
+}
+
+impl Drop for Shield {
+    fn drop(&mut self) {
+        // SAFETY: ends the shield thread's message loop; it unhooks itself.
+        unsafe {
+            let _ = PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn fixture_target(fx: &Fixture) -> TargetBinding {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let target = loop {
+        match win::find_target("freefall-fixture") {
+            Ok(t) => break t,
+            Err(e) if Instant::now() > deadline => panic!("{e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    assert_eq!(target.pid, fx.pid);
+    target
+}
+
+fn key_events(events: Vec<UserEvent>) -> Vec<UserEvent> {
+    // Keys only: someone may bump the mouse while the test runs.
+    let key = |e: &UserEvent| matches!(e.kind, UserEventKind::KeyDown { .. } | UserEventKind::KeyUp);
+    events.into_iter().filter(key).collect()
+}
+
+/// Esc twice, as the user, stops a session with these hooks.
+fn escape_twice_stops(shield: &Shield, events: &mut dyn FnMut() -> Vec<UserEvent>) {
+    shield.escape(0);
+    shield.escape(0);
+    std::thread::sleep(Duration::from_millis(200));
+    let mut a = InputArbiter::new();
+    let decisions: Vec<Decision> = key_events(events()).into_iter().map(|e| a.observe(e, true)).collect();
+    assert!(decisions.contains(&Decision::KillAll), "{decisions:?}");
+}
+
+/// What one session does with the real backends: a full-screen frame, a frame
+/// and the tree of the bound app, and Esc twice through the hooks.
+fn session(name: &str, target: TargetBinding, shield: &Shield) {
+    eprintln!("{name}: open");
+    // While no session is open, nothing is seen or kept.
+    shield.escape(0);
+    let runtime = win::Runtime::new().unwrap();
+    let (mut b, mut events) = runtime.session(Some(target), true).unwrap();
+    assert_eq!(key_events(events()), [], "{name}: a key from before this session");
+    let bounds = b.capture.display_bounds(1).unwrap();
+    let full = privacy::plan_capture(&CaptureScope::FullScreen { display: 1 }, bounds, &[]).unwrap();
+    for turn in ["full screen", "full screen after a rest"] {
+        eprintln!("{name}: {turn}");
+        let f = b.capture.grab(1, &full).unwrap();
+        assert_eq!(&f.jpeg[..2], &[0xFF, 0xD8]);
+        b.capture.idle();
+    }
+    eprintln!("{name}: bound app");
+    let scope = CaptureScope::Private {
+        display: 1,
+        binding: target,
+        name: "freefall-fixture".into(),
+    };
+    let plan = privacy::plan_capture(&scope, bounds, &b.capture.windows()).unwrap();
+    let f = b.capture.grab(1, &plan).unwrap();
+    assert_eq!(f.owner, Some(target));
+    let tree = b.ax.tree(target, plan.region, [f.width, f.height]).unwrap();
+    let (table, _) = privacy::element_table(&tree, target, [f.width, f.height]);
+    assert!(
+        table.iter().any(|e| e.title.as_deref() == Some("Press me")),
+        "{name}: {table:?}"
+    );
+    eprintln!("{name}: Esc twice");
+    escape_twice_stops(shield, &mut events);
+}
+
+/// A tray app runs many sessions in one process.
+#[test]
+fn many_sessions_on_one_thread() {
+    if !enabled() {
+        return;
+    }
+    let fx = fixture();
+    let target = fixture_target(&fx);
+    let shield = Shield::start();
+    for name in ["first", "second", "third"] {
+        session(name, target, &shield);
+    }
+}
+
+/// Between two sessions no thread of ours is in the COM apartment. Without
+/// `win::init` keeping it, the process crashed in the pause after the first.
+#[test]
+fn many_sessions_on_successive_threads() {
+    if !enabled() {
+        return;
+    }
+    let fx = fixture();
+    let target = fixture_target(&fx);
+    let shield = Shield::start();
+    std::thread::scope(|s| {
+        for name in ["first", "second", "third"] {
+            let shield = &shield;
+            s.spawn(move || session(name, target, shield)).join().unwrap();
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
+}
+
+/// The hook thread's loop ends (as when Windows fails it): the session stops,
+/// typing stops, and the next session gets hooks of its own.
+#[test]
+fn dead_hooks_stop_the_session_and_the_next_one_gets_new_hooks() {
+    if !enabled() {
+        return;
+    }
+    use win::monitor::{Monitor, user_input_count};
+    let shield = Shield::start();
+    assert_eq!(user_input_count(), u64::MAX, "no hooks yet");
+    let first = Monitor::start().unwrap();
+    assert_ne!(user_input_count(), u64::MAX);
+    assert!(Monitor::start().is_err(), "one session at a time");
+    // SAFETY: a plain message to the hook thread's own loop.
+    unsafe { PostThreadMessageW(first.thread(), WM_QUIT, WPARAM(0), LPARAM(0)) }.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while user_input_count() != u64::MAX {
+        assert!(Instant::now() < deadline, "the dead hooks were not noticed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..2 {
+        let mut a = InputArbiter::new();
+        let d: Vec<Decision> = first.drain().into_iter().map(|e| a.observe(e, false)).collect();
+        assert_eq!(d.last(), Some(&Decision::KillAll), "lost hooks stay lost");
+    }
+    // The old monitor may still be there when the next session opens.
+    let second = Monitor::start().unwrap();
+    drop(first);
+    assert_ne!(
+        user_input_count(),
+        u64::MAX,
+        "the first took the second's hooks with it"
+    );
+    escape_twice_stops(&shield, &mut || second.drain());
+}
+
+/// Before the first drive input the hooks must report the agent's own move,
+/// which leaves the pointer where it is.
+#[test]
+fn drive_input_waits_for_live_hooks() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::plan::PlannedEvent;
+    use win::monitor::{Monitor, user_input_count};
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    win::init().unwrap();
+    // SAFETY: plain reads.
+    let lshift_down = || unsafe { GetAsyncKeyState(0xA0) } < 0;
+    let pointer = || {
+        let mut p = POINT::default();
+        unsafe { GetCursorPos(&mut p) }.unwrap();
+        (p.x, p.y)
+    };
+    let hold = [PlannedEvent::KeyDown { key: "shift".into() }];
+    let nothing = [PlannedEvent::Sleep { ms: 1 }];
+
+    let mut b = win::backends(None, false).unwrap();
+    let e = b.input.post(&hold, Mode::Drive, None).unwrap_err();
+    assert!(e.contains("hooks are lost"), "{e}");
+    assert!(!lshift_down(), "nothing was pressed");
+
+    let monitor = Monitor::start().unwrap();
+    // Someone may bump the mouse meanwhile: one quiet try is enough.
+    let quiet = (0..20).any(|_| {
+        let mut b = win::backends(None, false).unwrap();
+        let before = pointer();
+        let start = Instant::now();
+        b.input.post(&nothing, Mode::Drive, None).unwrap();
+        eprintln!("the hooks answered in {:?}", start.elapsed());
+        pointer() == before
+    });
+    assert!(quiet, "the proof moved the pointer");
+
+    // SAFETY: a plain message to the hook thread's own loop.
+    unsafe { PostThreadMessageW(monitor.thread(), WM_QUIT, WPARAM(0), LPARAM(0)) }.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while user_input_count() != u64::MAX {
+        assert!(Instant::now() < deadline, "the dead hooks were not noticed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut b = win::backends(None, false).unwrap();
+    assert!(b.input.post(&hold, Mode::Drive, None).is_err());
+    assert!(!lshift_down(), "nothing was pressed");
+}
+
+/// This process stands in for Parachute: it is never the target, and no input
+/// reaches its window.
+#[test]
+fn parachute_never_acts_on_its_own_windows() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::lines::Button;
+    use freefall_client_core::plan::PlannedEvent;
+    use freefall_windows::keys::OWN_WINDOW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    };
+    use windows::core::w;
+    let runtime = win::Runtime::new().unwrap();
+    let fx = fixture();
+    let target = fixture_target(&fx);
+    // SAFETY: a plain window of a system class, destroyed below.
+    let own = unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            w!("EDIT"),
+            w!("own"),
+            WS_POPUP | WS_VISIBLE,
+            700,
+            300,
+            200,
+            100,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+    .unwrap();
+    let me = std::env::current_exe().unwrap();
+    let e = win::find_target(me.file_stem().unwrap().to_str().unwrap()).unwrap_err();
+    assert!(e.contains("cannot share Parachute itself"), "{e}");
+
+    let (mut b, _hooks) = runtime.session(Some(target), false).unwrap();
+    let click = [
+        PlannedEvent::MouseMove { x: 800.0, y: 350.0 },
+        PlannedEvent::MouseDown { button: Button::Left },
+        PlannedEvent::MouseUp { button: Button::Left },
+    ];
+    for (mode, target) in [
+        (Mode::Drive, None),
+        (Mode::Drive, Some(target)),
+        (Mode::Background, Some(target)),
+    ] {
+        let refused = b.input.post(&click, mode, target);
+        assert_eq!(refused, Err(OWN_WINDOW.to_string()), "{mode:?} {target:?}");
+    }
+    assert!(b.input.held().is_empty());
+    // SAFETY: the window made above, on this thread.
+    unsafe { DestroyWindow(own) }.unwrap();
 }

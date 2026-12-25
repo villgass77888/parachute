@@ -264,9 +264,16 @@ pub fn find_target(
 /// The executable that hosts console programs on Windows 11 (public #919).
 const TERMINAL: &str = "WindowsTerminal";
 
-/// Names Private mode never binds, whatever is on screen: each one draws
-/// windows that belong to other programs.
+/// Parachute's own programs: the app and the headless client.
+const OWN_IMAGES: [&str; 2] = ["parachute-app", "freefall-windows"];
+const OWN_WINDOW: &str = "Private mode cannot share Parachute itself. Name the app to work in";
+
+/// Names Private mode never binds, whatever is on screen: Parachute itself,
+/// and programs that draw windows belonging to other programs.
 fn refusal(name: &str) -> Option<String> {
+    if OWN_IMAGES.iter().any(|own| exe_matches(name, own)) {
+        return Some(OWN_WINDOW.to_string());
+    }
     // Windows Terminal holds many tabs, each running its own program, so
     // binding it could show or type into the wrong tab (public #919).
     if exe_matches(name, TERMINAL) {
@@ -301,10 +308,12 @@ const MAX_TITLE: usize = 60;
 /// error lists the visible top-level windows that were considered (title,
 /// process file name, and why each does not count), so a user can report
 /// what Freefall saw (public #1240, #863). `title` reads a window's title
-/// (GetWindowTextW); it is only called on that failure path.
+/// (GetWindowTextW); it is only called on that failure path. `me` is this
+/// process: it is never the target, whatever its file is called.
 pub fn find_target_in(
     raws: &[RawWindow],
     name: &str,
+    me: u32,
     start_time: &dyn Fn(u32) -> Option<u64>,
     image: &dyn Fn(u32) -> Option<String>,
     title: &dyn Fn(isize) -> String,
@@ -312,7 +321,11 @@ pub fn find_target_in(
     if let Some(refused) = refusal(name) {
         return Err(refused);
     }
-    find_target(&window_infos(raws, start_time), name, image).map_err(|missing| {
+    let found = find_target(&window_infos(raws, start_time), name, image);
+    if found.as_ref().is_ok_and(|t| t.pid == me) {
+        return Err(OWN_WINDOW.into());
+    }
+    found.map_err(|missing| {
         let lines = considered(raws, start_time, image, title);
         if lines.is_empty() {
             return format!("{missing}. No visible window was found at all");
@@ -384,6 +397,9 @@ mod tests {
             ..Default::default()
         }
     }
+
+    /// This process, in tests: no window below is its own.
+    const ME: u32 = 4242;
 
     #[test]
     fn password_manager_windows_are_listed_by_image_and_title() {
@@ -611,7 +627,7 @@ mod tests {
         let raws = store_desktop();
         let start = |pid: u32| Some(pid as u64 * 10);
         let notitle = |_| String::new();
-        let notepad = find_target_in(&raws, "Notepad", &start, &store_image, &notitle).unwrap();
+        let notepad = find_target_in(&raws, "Notepad", ME, &start, &store_image, &notitle).unwrap();
         assert_eq!(
             notepad,
             TargetBinding {
@@ -626,10 +642,29 @@ mod tests {
         let list = window_infos(&raws, &start);
         let shared: Vec<isize> = paint_order(&list, notepad).iter().map(|(h, _)| *h).collect();
         assert_eq!(shared, vec![1]);
-        let calculator = find_target_in(&raws, "calculatorapp.exe", &start, &store_image, &notitle).unwrap();
+        let calculator = find_target_in(&raws, "calculatorapp.exe", ME, &start, &store_image, &notitle).unwrap();
         assert_eq!(calculator.pid, 43);
         let shared: Vec<isize> = paint_order(&list, calculator).iter().map(|(h, _)| *h).collect();
         assert_eq!(shared, vec![2]);
+    }
+
+    #[test]
+    fn parachute_itself_is_never_bound() {
+        let raws = store_desktop();
+        let start = |pid: u32| Some(pid as u64);
+        let none = |_| String::new();
+        // By name, on screen or not.
+        for name in ["parachute-app", "Parachute-App.exe", r"C:\x\freefall-windows.exe"] {
+            let e = find_target_in(&raws, name, ME, &start, &store_image, &none).unwrap_err();
+            assert_eq!(e, OWN_WINDOW, "{name}");
+            assert_eq!(find_target(&[], name, &store_image).unwrap_err(), OWN_WINDOW, "{name}");
+        }
+        // By process, whatever the file is called: here this process is pid 42.
+        assert_eq!(
+            find_target_in(&raws, "Notepad", 42, &start, &store_image, &none).unwrap_err(),
+            OWN_WINDOW
+        );
+        assert!(find_target_in(&raws, "Notepad", ME, &start, &store_image, &none).is_ok());
     }
 
     #[test]
@@ -644,7 +679,7 @@ mod tests {
             "applicationframehost.EXE",
             r"C:\Windows\System32\ApplicationFrameHost.exe",
         ] {
-            let e = find_target_in(&raws, name, &start, &store_image, &|_| String::new()).unwrap_err();
+            let e = find_target_in(&raws, name, ME, &start, &store_image, &|_| String::new()).unwrap_err();
             assert!(e.contains("cannot share ApplicationFrameHost"), "{name}: {e}");
             assert!(!e.contains("Windows considered"), "a refusal lists nothing: {e}");
             let e = find_target(&window_infos(&raws, &start), name, &store_image).unwrap_err();
@@ -670,7 +705,7 @@ mod tests {
             8 => "x".repeat(100),
             _ => format!("window {h}"),
         };
-        let e = find_target_in(&raws, "Word", &start, &store_image, &title).unwrap_err();
+        let e = find_target_in(&raws, "Word", ME, &start, &store_image, &title).unwrap_err();
         assert!(
             e.starts_with("no visible window of an app named \"Word\"; start it first."),
             "{e}"
@@ -696,10 +731,10 @@ mod tests {
         assert!(!e.contains("WindowsApps"), "file names only, never folders: {e}");
         // Long lists are cut.
         let many: Vec<RawWindow> = (1..=50).map(|h| raw(h, 9, [0, 0, 1, 1])).collect();
-        let e = find_target_in(&many, "Word", &start, &|_| None, &|_| String::new()).unwrap_err();
+        let e = find_target_in(&many, "Word", ME, &start, &|_| None, &|_| String::new()).unwrap_err();
         assert_eq!(e.lines().count(), 1 + MAX_CONSIDERED + 1, "{e}");
         assert!(e.ends_with("  … and 10 more"), "{e}");
-        let e = find_target_in(&[], "Word", &start, &store_image, &title).unwrap_err();
+        let e = find_target_in(&[], "Word", ME, &start, &store_image, &title).unwrap_err();
         assert!(e.ends_with("No visible window was found at all"), "{e}");
     }
 

@@ -428,3 +428,38 @@ only a yes sends the key.
 
 The tests that let the brain act now take turns: it allows one acting agent
 per user, so two at once refuse each other.
+
+---
+
+## Phase 1, PR 5: many sessions, safer hooks (25 December 2026)
+
+Branch `windows/p1-05-windows-runtime`, on top of PR 4.
+
+**The cause of the crash.** Two sessions on one thread always worked. On a
+thread that ends, the process crashed within half a second, 4 runs of 4,
+before any second session started: COM tears its apartment down after the last
+thread in it ends, and Windows' screen capture does not survive that. With
+`CoIncrementMTAUsage` held for the life of the process, two runs of 8
+sessions, each on its own thread, went through. `win::init` now holds it, and checks that the thread really is
+per-monitor DPI aware (v2).
+
+- `win::Runtime` opens each session with its own backends and hooks.
+- Hooks belong to one session. Dead hooks stay dead: the session stops, and the
+  next gets new ones or does not open. A second session cannot open while one
+  runs; before, it would have taken the first one's Esc away without a word.
+- Before the first drive input the hooks must report the agent's own move of
+  zero distance within 200 ms. The plan's relative move by zero is never
+  reported (0 of 20). An absolute move to the pixel the pointer is on is
+  (20 of 20, 2 ms at most, the pointer stays).
+- Parachute's own windows are never the target and never get input.
+- `emergency_release` lets go of held keys and buttons from any thread.
+- `WinCapture::idle` closes the capture, and with it the yellow border.
+
+**Checks:** 6 new unit tests and 5 new tests on the real desktop (9 there now, one
+process each, all pass). Not tested on the desktop: keys while a Parachute
+window has the focus (unit test only).
+
+The desktop tests press Esc as the user would. The first version sent it to the
+app in front, which was the one running the tests, and stopped the work. They
+now swallow their own key presses after the hooks have seen them, so no app
+gets them.

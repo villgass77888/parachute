@@ -4,9 +4,10 @@
 //! and a failed window capture means no frame (never a fallback to the
 //! monitor). D3D11 staging readback, then JPEG through WIC.
 //!
-//! Capture sessions stay open between frames, so Windows keeps its yellow
-//! capture border around what is being shared for the whole run: the
-//! system's own live indicator, next to the client's disclosure line.
+//! Capture sessions stay open between the frames of a request, so Windows
+//! keeps its yellow capture border around what is being shared: the system's
+//! own live indicator, next to the client's disclosure line. Between requests
+//! ([`Capture::idle`]) they are closed and the border is gone.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -451,5 +452,9 @@ impl Capture for WinCapture {
 
     fn password_manager_windows(&self) -> Vec<[f64; 4]> {
         probe::password_manager_windows()
+    }
+
+    fn idle(&mut self) {
+        self.streams.clear();
     }
 }

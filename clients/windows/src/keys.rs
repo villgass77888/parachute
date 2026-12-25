@@ -340,25 +340,73 @@ pub fn require_on_target(
     on_target: &dyn Fn(f64, f64) -> bool,
     keys_on_target: bool,
 ) -> Result<(), String> {
+    let point = "off_target_window";
+    let keys = "off_target_window: the target app is not in front";
+    require(events, cursor, on_target, point, keys_on_target, keys)
+}
+
+/// Why input for one of Parachute's own windows is refused.
+pub const OWN_WINDOW: &str = "off_target_window: a Parachute window";
+
+/// Drive never clicks, scrolls or types into Parachute itself, bound or full
+/// screen: `own_at` says whether the window at a point is this process's,
+/// `own_in_front` whether the one that gets keys is. Checked as
+/// [`require_on_target`] is.
+pub fn refuse_own_windows(
+    events: &[PlannedEvent],
+    cursor: (f64, f64),
+    own_at: &dyn Fn(f64, f64) -> bool,
+    own_in_front: bool,
+) -> Result<(), String> {
+    require(
+        events,
+        cursor,
+        &|x, y| !own_at(x, y),
+        OWN_WINDOW,
+        !own_in_front,
+        OWN_WINDOW,
+    )
+}
+
+fn require(
+    events: &[PlannedEvent],
+    cursor: (f64, f64),
+    point_ok: &dyn Fn(f64, f64) -> bool,
+    bad_point: &str,
+    keys_ok: bool,
+    bad_keys: &str,
+) -> Result<(), String> {
     let mut at = cursor;
     for e in events {
         match e {
             PlannedEvent::MouseMove { x, y } => {
                 at = (*x, *y);
-                if !on_target(*x, *y) {
-                    return Err("off_target_window".into());
+                if !point_ok(*x, *y) {
+                    return Err(bad_point.into());
                 }
             }
-            PlannedEvent::MouseDown { .. } | PlannedEvent::Scroll { .. } if !on_target(at.0, at.1) => {
-                return Err("off_target_window".into());
+            PlannedEvent::MouseDown { .. } | PlannedEvent::Scroll { .. } if !point_ok(at.0, at.1) => {
+                return Err(bad_point.into());
             }
-            PlannedEvent::KeyDown { .. } | PlannedEvent::Unicode { .. } if !keys_on_target => {
-                return Err("off_target_window: the target app is not in front".into());
+            PlannedEvent::KeyDown { .. } | PlannedEvent::Unicode { .. } if !keys_ok => {
+                return Err(bad_keys.into());
             }
             _ => {}
         }
     }
     Ok(())
+}
+
+/// The move of zero distance that proves the hooks are alive
+/// (`hooks::prove`): to the pixel the pointer is on. Windows does not call the
+/// hooks for a relative move by nothing (measured on build 26300).
+pub fn move_to_itself(cursor: (f64, f64), screen: VirtualScreen) -> Result<Record, String> {
+    Ok(Record::Mouse {
+        dx: absolute(cursor.0, screen[0], screen[2])?,
+        dy: absolute(cursor.1, screen[1], screen[3])?,
+        data: 0,
+        flags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+    })
 }
 
 /// Drive mode, pure. Plans every event's records first (an unknown key
@@ -484,44 +532,102 @@ fn records_each(events: &[PlannedEvent], screen: VirtualScreen, layout: &dyn Fn(
 
 /// Key-up and button-up records for what a cut-short prefix left down.
 fn ups_for(prefix: &[Record]) -> Vec<Record> {
-    let mut down: Vec<Record> = Vec::new();
-    for r in prefix {
-        match *r {
-            Record::Key { vk, scan, flags } if flags & KEYEVENTF_KEYUP == 0 => {
-                down.push(Record::Key { vk, scan, flags })
-            }
-            Record::Key { vk, scan, .. } => {
-                down.retain(|d| !matches!(*d, Record::Key { vk: v, scan: s, .. } if v == vk && s == scan))
-            }
-            Record::Mouse { flags, .. } => {
-                for (dn, up) in [(0x0002, 0x0004), (0x0008, 0x0010), (0x0020, 0x0040)] {
-                    if flags & dn != 0 {
-                        down.push(Record::Mouse {
-                            dx: 0,
-                            dy: 0,
-                            data: 0,
-                            flags: up,
-                        });
-                    }
-                    if flags & up != 0 {
-                        down.retain(|d| !matches!(*d, Record::Mouse { flags: f, .. } if f == up));
-                    }
-                }
-            }
-            Record::Sleep { .. } => {}
+    let mut down = Down::new();
+    down.apply(prefix);
+    down.ups()
+}
+
+/// What the records Windows accepted left down, kept record by record: it is
+/// right at every moment, also in the middle of a batch, and needs no
+/// keyboard layout to let go.
+#[derive(Debug, Default)]
+pub struct Down {
+    /// Keys as they went down, buttons as the record that lets go of them.
+    down: Vec<Record>,
+    /// The last move to a point, and the one before the first held button.
+    moved: Option<Record>,
+    pressed_at: Option<Record>,
+}
+
+const BUTTONS: [(u32, u32); 3] = [(0x0002, 0x0004), (0x0008, 0x0010), (0x0020, 0x0040)];
+
+impl Down {
+    pub const fn new() -> Self {
+        Down {
+            down: Vec::new(),
+            moved: None,
+            pressed_at: None,
         }
     }
-    down.into_iter()
-        .rev()
-        .map(|r| match r {
-            Record::Key { vk, scan, flags } => Record::Key {
-                vk,
-                scan,
-                flags: flags | KEYEVENTF_KEYUP,
-            },
-            other => other,
-        })
-        .collect()
+
+    fn hold(&mut self, r: Record) {
+        if !self.down.contains(&r) {
+            self.down.push(r);
+        }
+    }
+
+    fn button_held(&self) -> bool {
+        self.down.iter().any(|r| matches!(r, Record::Mouse { .. }))
+    }
+
+    pub fn apply(&mut self, accepted: &[Record]) {
+        for r in accepted {
+            match *r {
+                Record::Key { vk, scan, flags } if flags & KEYEVENTF_KEYUP == 0 => {
+                    self.hold(Record::Key { vk, scan, flags })
+                }
+                Record::Key { vk, scan, .. } => self
+                    .down
+                    .retain(|d| !matches!(*d, Record::Key { vk: v, scan: s, .. } if v == vk && s == scan)),
+                Record::Mouse { flags, .. } => {
+                    if flags & MOUSEEVENTF_ABSOLUTE != 0 {
+                        self.moved = Some(r.clone());
+                    }
+                    for (dn, up) in BUTTONS {
+                        if flags & dn != 0 {
+                            if !self.button_held() {
+                                self.pressed_at = self.moved.clone();
+                            }
+                            self.hold(Record::Mouse {
+                                dx: 0,
+                                dy: 0,
+                                data: 0,
+                                flags: up,
+                            });
+                        }
+                        if flags & up != 0 {
+                            self.down
+                                .retain(|d| !matches!(*d, Record::Mouse { flags: f, .. } if f == up));
+                        }
+                    }
+                }
+                Record::Sleep { .. } => {}
+            }
+        }
+    }
+
+    fn ups(&self) -> Vec<Record> {
+        self.down
+            .iter()
+            .rev()
+            .map(|r| match *r {
+                Record::Key { vk, scan, flags } => Record::Key {
+                    vk,
+                    scan,
+                    flags: flags | KEYEVENTF_KEYUP,
+                },
+                ref other => other.clone(),
+            })
+            .collect()
+    }
+
+    /// Records that let go of everything, newest first. A held button first
+    /// goes back to where it went down, as on every stop
+    /// (`Held::let_go_events`).
+    pub fn let_go(&self) -> Vec<Record> {
+        let back = self.pressed_at.clone().filter(|_| self.button_held());
+        back.into_iter().chain(self.ups()).collect()
+    }
 }
 
 /// A VkKeyScanExW result for `c` (low byte the virtual key, high byte the
@@ -1446,5 +1552,81 @@ mod tests {
                 unit(b'c', KEYEVENTF_KEYUP),
             ]
         );
+    }
+    #[test]
+    fn drive_never_touches_parachutes_own_windows() {
+        let own = |x: f64, _y: f64| x >= 500.0; // the ask box covers x >= 500
+        let click = |x| {
+            [
+                PlannedEvent::MouseMove { x, y: 10.0 },
+                PlannedEvent::MouseDown { button: Button::Left },
+            ]
+        };
+        let refused = Err(OWN_WINDOW.to_string());
+        assert!(OWN_WINDOW.starts_with("off_target_window"), "the brain knows this code");
+        assert_eq!(refuse_own_windows(&click(100.0), (900.0, 0.0), &own, false), Ok(()));
+        assert_eq!(refuse_own_windows(&click(800.0), (100.0, 0.0), &own, false), refused);
+        // A press or a scroll where the pointer already is.
+        let scroll = [PlannedEvent::Scroll { dx: 0, dy: 1 }];
+        assert_eq!(refuse_own_windows(&scroll, (900.0, 0.0), &own, false), refused);
+        assert_eq!(refuse_own_windows(&scroll, (100.0, 0.0), &own, false), Ok(()));
+        // Keys while one of them is in front; letting go always works.
+        for keys in [
+            PlannedEvent::Unicode { text: "y".into() },
+            PlannedEvent::KeyDown { key: "return".into() },
+        ] {
+            assert_eq!(
+                refuse_own_windows(std::slice::from_ref(&keys), (0.0, 0.0), &own, true),
+                refused
+            );
+            assert_eq!(refuse_own_windows(&[keys], (0.0, 0.0), &own, false), Ok(()));
+        }
+        let up = [
+            PlannedEvent::KeyUp { key: "shift".into() },
+            PlannedEvent::MouseUp { button: Button::Left },
+        ];
+        assert_eq!(refuse_own_windows(&up, (900.0, 0.0), &own, true), Ok(()));
+    }
+
+    #[test]
+    fn the_proof_moves_the_pointer_to_where_it_is() {
+        let at = PlannedEvent::MouseMove { x: 700.0, y: 20.0 };
+        assert_eq!(
+            records(&[at], SCREEN).unwrap(),
+            [move_to_itself((700.0, 20.0), SCREEN).unwrap()]
+        );
+        assert!(move_to_itself((-5000.0, 20.0), SCREEN).is_err());
+    }
+
+    #[test]
+    fn what_is_down_is_known_after_every_record() {
+        let key = |vk, flags| Record::Key { vk, scan: 0, flags };
+        let mouse = |dx, flags| Record::Mouse {
+            dx,
+            dy: 0,
+            data: 0,
+            flags,
+        };
+        let to = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
+        let mut d = Down::new();
+        assert!(d.let_go().is_empty());
+        // Shift down, a drag from 10 to 90, a second Shift down (a repeat).
+        d.apply(&[key(0xA0, 0), mouse(10, to), mouse(0, 0x0002)]);
+        d.apply(&[mouse(90, to), key(0xA0, 0)]);
+        assert_eq!(
+            d.let_go(),
+            [mouse(10, to), mouse(0, 0x0004), key(0xA0, KEYEVENTF_KEYUP)],
+            "back to where the drag began, then up, newest first"
+        );
+        // The button is up: the pointer stays where it is.
+        d.apply(&[mouse(0, 0x0004)]);
+        assert_eq!(d.let_go(), [key(0xA0, KEYEVENTF_KEYUP)]);
+        // Sending the release itself empties the record.
+        let release = d.let_go();
+        d.apply(&release);
+        assert!(d.let_go().is_empty());
+        // Typed characters go down and up.
+        d.apply(&records(&[PlannedEvent::Unicode { text: "a\n".into() }], SCREEN).unwrap());
+        assert!(d.let_go().is_empty());
     }
 }
