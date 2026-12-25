@@ -1,7 +1,7 @@
 """Check the built Windows MSI and its client before anyone installs them. Stdlib only.
 
-    python3 scripts/ci/check_msi.py tables <Freefall-x.y.z-x64.msi>
-    python3 scripts/ci/check_msi.py imports <freefall-windows.exe>
+    python3 scripts/ci/check_msi.py tables <Parachute-x.y.z-x64.msi>
+    python3 scripts/ci/check_msi.py imports <freefall-windows.exe or parachute-app.exe>
 
 The v0.2.0 MSI installed no launcher (no freefall.cmd, no bin\\freefall-brain.cmd),
 no Start menu entry, and showed no setup pages: a progress bar that closed
@@ -11,16 +11,17 @@ clean Windows does not have.
 
 `tables` reads the MSI's own database, so it sees what the package ships, not
 what the sources say. It fails unless the package has:
-  - the launchers, the client, the brain's python.exe and LICENSE.txt, at
-    their paths under the install folder;
-  - the Start menu entry "Parachute" running freefall.cmd;
+  - the app, the launchers, the client, the brain's python.exe and
+    LICENSE.txt, at their paths under the install folder;
+  - the Start menu entries: "Parachute" running the app, with an icon, and
+    "Parachute (terminal)" running freefall.cmd;
   - bin\\ added to PATH;
   - the setup pages (license, progress, a last page naming the folder);
   - the upgrade code of every earlier release, so it upgrades in place.
 On Windows it reads the MSI through msi.dll; elsewhere through msiinfo
 (msitools).
 
-`imports` reads the client's PE import tables and fails when it needs a
+`imports` reads a program's PE import tables and fails when it needs a
 Visual C++ runtime DLL (vcruntime, msvcp, ...), which only ships with
 Windows as a separately installed redistributable.
 """
@@ -41,9 +42,12 @@ REQUIRED_FILES = (
     "freefall-brain.cmd",
     "bin\\freefall-brain.cmd",
     "bin\\freefall-windows.exe",
+    "bin\\parachute-app.exe",
     "brain\\python\\python.exe",
     "LICENSE.txt",
 )
+# Start menu entry -> the file it runs.
+SHORTCUTS = {"Parachute": "bin\\parachute-app.exe", "Parachute (terminal)": "freefall.cmd"}
 # WixUI_Minimal: the license page first, then progress, then the last page.
 REQUIRED_DIALOGS = ("WelcomeEulaDlg", "ProgressDlg", "ExitDialog")
 # The tables the check reads. Only these are read: others, such as WixUI's
@@ -200,17 +204,20 @@ def problems(tables: dict[str, Table]) -> list[str]:
     if "Shortcut" not in tables:
         out.append("no Shortcut table: no Start menu entry")
     else:
-        launcher = shipped.get("freefall.cmd")
-        targets = {"[installfolder]freefall.cmd"} | ({f"[#{launcher}]".lower()} if launcher else set())
-        entry = [
-            s
-            for s in tables["Shortcut"]
-            if s.get("Directory_") == "ProgramMenuFolder"
-            and _long(s.get("Name", "")) == "Parachute"
-            and s.get("Target", "").lower() in targets
-        ]
-        if not entry:
-            out.append("Shortcut table: no Start menu entry Parachute running freefall.cmd")
+        for name, file in SHORTCUTS.items():
+            key = shipped.get(file.lower())
+            targets = {f"[installfolder]{file}".lower()} | ({f"[#{key}]".lower()} if key else set())
+            entry = [
+                s
+                for s in tables["Shortcut"]
+                if s.get("Directory_") == "ProgramMenuFolder"
+                and _long(s.get("Name", "")) == name
+                and s.get("Target", "").lower() in targets
+            ]
+            if not entry:
+                out.append(f"Shortcut table: no Start menu entry {name} running {file}")
+            elif not all(s.get("Icon_") for s in entry):
+                out.append(f"Shortcut table: the Start menu entry {name} has no icon")
 
     if not any(
         re.fullmatch(r"[=+!*-]*PATH", e.get("Name", ""), re.IGNORECASE) and "[INSTALLFOLDER]bin" in e.get("Value", "")
@@ -239,7 +246,7 @@ def problems(tables: dict[str, Table]) -> list[str]:
     return out
 
 
-# --- what the client imports --------------------------------------------------
+# --- what a program imports --------------------------------------------------
 
 
 def pe_imports(data: bytes) -> list[str]:
@@ -299,7 +306,7 @@ def main(argv: list[str]) -> int:
         what = f"{target.name}: the package"
     else:
         found = [f"needs {n}, which a clean Windows does not have" for n in runtime_imports(target.read_bytes())]
-        what = f"{target.name}: the client"
+        what = f"{target.name}: the program"
     for p in found:
         print(f"{what}: {p}", file=sys.stderr)
     if not found:

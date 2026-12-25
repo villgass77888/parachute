@@ -127,18 +127,23 @@ jobs:
           FREEFALL_WINDOWS_E2E: "1"
         # One process per test: they share one desktop, and each reads the hooks
         # and the DPI state of a fresh process. The tests that open many
-        # sessions in one process do so themselves.
+        # sessions in one process do so themselves. The runner has one screen:
+        # tests that need two say "skipped: one screen", and mixed scaling is
+        # only checked by hand (docs/windows-phase1-plan.md, section 6).
+        # Every test runs, and all that failed are named at the end.
         run: |
-          for suite in "freefall-windows e2e_windows" "freefall-windows-app e2e_app" "freefall-windows-app probe_overlay" "freefall-windows-app brain" "freefall-windows-app session"; do
+          failed=""
+          for suite in "freefall-windows e2e_windows" "freefall-windows-app e2e_app" "freefall-windows-app probe_overlay" "freefall-windows-app brain" "freefall-windows-app overlay" "freefall-windows-app session" "freefall-windows-app drive"; do
             read -r package file <<< "$suite"
             e2e() { rustup run "$RUST_TOOLCHAIN" cargo test --locked --manifest-path clients/Cargo.toml -p "$package" --test "$file" -- "$@"; }
             tests=$(e2e --list --format terse | sed -n 's/: test$//p')
             [ -n "$tests" ] || { echo "no tests listed in $file"; exit 1; }
             for t in $tests; do
               echo "== $t"
-              e2e --exact "$t" --test-threads=1 --nocapture
+              e2e --exact "$t" --test-threads=1 --nocapture || failed="$failed $file::$t"
             done
           done
+          [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }
 
   # The Linux client's real backends against a virtual display, and the
   # AppImage build (never uploaded). Linux only, so no make target.
@@ -286,7 +291,8 @@ jobs:
   # signed by the PSF) is pinned with its SHA-256 in build-msi.ps1; the host
   # Python that runs pip must be the same minor version (3.13). The built MSI
   # is then installed on the runner, checked (Apps and features, the Start
-  # menu entry, the installed brain) and removed (check-msi.ps1).
+  # menu entries, the app, the installed brain) and removed while the app runs
+  # (check-msi.ps1).
   msi:
     name: msi
     runs-on: windows-latest
@@ -311,7 +317,7 @@ jobs:
         run: |
           $msi = @(Get-ChildItem clients/windows/packaging/out -Filter "Parachute-*-x64.msi")
           if ($msi.Count -ne 1) { throw "expected one built MSI, found $($msi.Count)" }
-          # What the package ships: launchers, Start menu entry, PATH, setup pages.
+          # What the package ships: the app, launchers, Start menu entries, PATH, setup pages.
           python -I scripts/ci/check_msi.py tables $msi[0].FullName
           if ($LASTEXITCODE -ne 0) { throw "the MSI is incomplete (see above)" }
           clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName

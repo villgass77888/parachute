@@ -724,9 +724,13 @@ extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             app.on(Event::Leaving);
             return LRESULT(1);
         }
+        // An installer that replaces this program asks the same way, and waits
+        // until it has ended. A closing Windows does not mind.
         WM_ENDSESSION if wparam.0 != 0 => {
             app.on(Event::Leaving);
             tray::remove(hwnd);
+            // SAFETY: ends this thread's message loop.
+            unsafe { PostQuitMessage(0) };
         }
         m if m == app.taskbar_created => app.on(Event::TaskbarCreated),
         m if m == app.show => app.on(Event::SecondLaunch),

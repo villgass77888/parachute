@@ -3,6 +3,7 @@
 //! a time. The others only read the program or its output.
 #![cfg(windows)]
 
+use std::os::windows::io::AsRawHandle;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -19,7 +20,11 @@ use freefall_windows_app::win::settings_window::{
     WAIT, WHICH_SCREEN,
 };
 use freefall_windows_app::win::{PAGES_CLASS, SETTINGS_CLASS, TRAY_CLASS, WINDOW_CLASS, tray};
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{FILETIME, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::System::RestartManager::{
+    CCH_RM_SESSION_KEY, RM_UNIQUE_PROCESS, RmEndSession, RmRegisterResources, RmShutdown, RmStartSession,
+};
+use windows::Win32::System::Threading::GetProcessTimes;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, IsWindowEnabled, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
     RegisterHotKey, SendInput, UnregisterHotKey, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_RIGHT, VK_UP,
@@ -37,7 +42,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_QUERYENDSESSION, WM_SETTEXT, WM_WTSSESSION_CHANGE, WS_BORDER, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
     WTS_SESSION_LOCK,
 };
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 #[path = "common/click.rs"]
 mod click;
@@ -368,6 +373,46 @@ fn a_lock_a_sleep_and_a_shutdown_that_is_called_off_leave_it_running() {
     assert!(app.0.try_wait().unwrap().is_none() && icon_in_tray(tray));
     ask(WM_ENDSESSION, 1);
     assert!(!icon_in_tray(tray), "Windows closes: no icon is left behind");
+    assert_eq!(app.exited(), 0);
+}
+
+/// Windows Installer closes the programs whose files it replaces through the
+/// Restart Manager. Only this test's own process is named to it.
+#[test]
+fn an_installer_can_close_it() {
+    if !real_desktop() {
+        return;
+    }
+    let mut app = App::start(&["--tray"]);
+    let tray = app.window(TRAY_CLASS);
+    until("the icon", || icon_in_tray(tray).then_some(()));
+    let mut us = RM_UNIQUE_PROCESS {
+        dwProcessId: app.0.id(),
+        ..Default::default()
+    };
+    let (mut session, mut key) = (0, [0u16; CCH_RM_SESSION_KEY as usize + 1]);
+    let mut other = [FILETIME::default(); 3];
+    // SAFETY: a handle this test holds, and valid out pointers.
+    let closed = unsafe {
+        let handle = HANDLE(app.0.as_raw_handle());
+        GetProcessTimes(
+            handle,
+            &mut us.ProcessStartTime,
+            &mut other[0],
+            &mut other[1],
+            &mut other[2],
+        )
+        .unwrap();
+        assert_eq!(RmStartSession(&mut session, None, PWSTR(key.as_mut_ptr())).0, 0);
+        assert_eq!(RmRegisterResources(session, None, Some(&[us]), None).0, 0);
+        // No force: a program that does not end by itself fails this.
+        let closed = RmShutdown(session, 0, None);
+        let _ = RmEndSession(session);
+        closed
+    };
+    assert_eq!(closed.0, 0, "it did not close when asked");
+    assert_eq!(app.exited(), 0);
+    assert!(!icon_in_tray(tray));
 }
 
 #[test]

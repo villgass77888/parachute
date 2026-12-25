@@ -127,6 +127,27 @@ port. Its folder is `%LOCALAPPDATA%\Parachute\brain` and its output is in
 
 In a development build `FREEFALL_DEV_PYTHON` names the Python to run it with.
 
+## Installed
+
+The installer (`../windows/packaging`) puts the app in the Start menu as
+"Parachute", for everyone on this PC. It never starts the app or turns on
+starting at sign-in by itself. The app writes nothing into its own folder.
+
+When an upgrade or a removal finds Parachute running, Windows asks it to close.
+It stops the task and its brain, lets go of every key and button, and ends.
+
+Removing Parachute takes away the programs, the Start menu entries and the PATH
+entry. It leaves what belongs to you:
+
+- settings and what you agreed to: `%APPDATA%\Parachute`;
+- logs and the brain's folder: `%LOCALAPPDATA%\Parachute`;
+- saved keys, in Windows Credential Manager under `ai.parachute.app/`;
+- the value `Parachute` that starts it at sign-in, if you turned that on. It
+  points at nothing then, and Windows ignores it.
+
+To leave nothing, use "Delete all saved keys" and turn off starting at sign-in in
+the settings first, and delete the two folders afterwards.
+
 ## How it is built
 
 What the app decides is in `src/*.rs`, needs no Windows and is tested on any

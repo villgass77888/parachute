@@ -46,7 +46,7 @@ def good() -> dict:
         "Component": [
             c(k, v) for k, v in (("cLaunch", "INSTALLFOLDER"), ("cBrain", "INSTALLFOLDER"), ("cLic", "INSTALLFOLDER"))
         ]
-        + [c("cBinBrain", BIN), c("cExe", BIN), c("cPy", PY)],
+        + [c("cBinBrain", BIN), c("cExe", BIN), c("cPy", PY), c("cApp", BIN)],
         "File": [
             f("fLaunch", "cLaunch", "abcd.cmd|freefall.cmd"),
             f("fBrain", "cBrain", "efgh.cmd|freefall-brain.cmd"),
@@ -54,14 +54,23 @@ def good() -> dict:
             f("fBinBrain", "cBinBrain", "ijkl.cmd|freefall-brain.cmd"),
             f("fExe", "cExe", "mnop.exe|freefall-windows.exe"),
             f("fPy", "cPy", "python.exe"),
+            f("fApp", "cApp", "qrst.exe|parachute-app.exe"),
         ],
         "Shortcut": [
             {
-                "Shortcut": "FreefallStart",
+                "Shortcut": "ParachuteTerminal",
+                "Directory_": "ProgramMenuFolder",
+                "Name": "uvwx|Parachute (terminal)",
+                "Target": "[INSTALLFOLDER]freefall.cmd",
+                "Icon_": "parachute.ico",
+            },
+            {
+                "Shortcut": "ParachuteStart",
                 "Directory_": "ProgramMenuFolder",
                 "Name": "Parachute",
-                "Target": "[INSTALLFOLDER]freefall.cmd",
-            }
+                "Target": "[INSTALLFOLDER]bin\\parachute-app.exe",
+                "Icon_": "parachute.ico",
+            },
         ],
         "Environment": [{"Environment": "FreefallPath", "Name": "=-*PATH", "Value": "[~];[INSTALLFOLDER]bin"}],
         "Dialog": [{"Dialog": n} for n in ("WelcomeEulaDlg", "ProgressDlg", "ExitDialog", "FatalError")],
@@ -115,9 +124,20 @@ def test_the_v020_package_fails_on_every_missing_piece():
         # The brain launcher in the top folder only: not found by name on PATH.
         (lambda t: t["File"].pop(3), "no bin\\freefall-brain.cmd"),
         (lambda t: t["File"].pop(5), "brain\\python\\python.exe"),
+        (lambda t: t["File"].pop(6), "no bin\\parachute-app.exe"),
         (lambda t: t["Component"][0].update(Directory_=BIN), "no freefall.cmd"),
-        (lambda t: t["Shortcut"][0].update(Target="[INSTALLFOLDER]freefall-brain.cmd"), "no Start menu entry"),
-        (lambda t: t["Shortcut"][0].update(Directory_="DesktopFolder"), "no Start menu entry"),
+        (
+            lambda t: t["Shortcut"][0].update(Target="[INSTALLFOLDER]freefall-brain.cmd"),
+            "no Start menu entry Parachute (terminal)",
+        ),
+        (lambda t: t["Shortcut"][0].update(Directory_="DesktopFolder"), "no Start menu entry Parachute (terminal)"),
+        # The main entry must run the app, not the terminal.
+        (
+            lambda t: t["Shortcut"][1].update(Target="[INSTALLFOLDER]freefall.cmd"),
+            "no Start menu entry Parachute running bin\\parachute-app.exe",
+        ),
+        (lambda t: t["Shortcut"].pop(1), "no Start menu entry Parachute running"),
+        (lambda t: t["Shortcut"][1].update(Icon_=""), "Parachute has no icon"),
         (lambda t: t["Environment"][0].update(Value="[INSTALLFOLDER]"), "PATH"),
         (lambda t: t["InstallUISequence"].pop(), "ExitDialog"),
         (lambda t: t["CustomAction"].clear(), "WIXUI_EXITDIALOGOPTIONALTEXT"),
@@ -134,6 +154,7 @@ def test_each_missing_piece_fails(change, needle):
 def test_a_shortcut_to_the_file_key_and_a_dot_folder_pass():
     t = good()
     t["Shortcut"][0]["Target"] = "[#fLaunch]"
+    t["Shortcut"][1]["Target"] = "[#fApp]"
     # "." adds no folder; "target:source" keeps the target.
     t["Directory"].append({"Directory": "dSame", "Directory_Parent": "INSTALLFOLDER", "DefaultDir": ".:src"})
     t["Component"][0]["Directory_"] = "dSame"
@@ -323,5 +344,7 @@ def test_the_build_links_the_c_runtime_in_and_checks_the_client():
     assert "-C target-feature=+crt-static" in flags
     copied = script.index('-Destination (Join-Path $Stage "bin")')
     check = script.index('check_msi.py") imports (Join-Path $Stage "bin\\freefall-windows.exe")')
-    assert copied < check < script.index("4/4 MSI")
+    app = script.index('check_msi.py") imports $App')
+    assert copied < check < app < script.index("4/4 MSI")
+    assert 'throw "the app needs a Visual C++ runtime DLL' in script[app:]
     assert 'throw "the client needs a Visual C++ runtime DLL' in script[check:]

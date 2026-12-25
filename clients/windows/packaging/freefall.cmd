@@ -1,5 +1,5 @@
 @echo off
-rem Parachute (the Start menu entry): start the bundled brain in its own window
+rem Parachute (terminal), the second Start menu entry: start the bundled brain in its own window
 rem unless one already answers, then ask for tasks and run each one with the
 rem Windows client in its default mode, dry-run: nothing is clicked or typed.
 rem No program of its own: cmd.exe runs this, and the brain runs through
@@ -61,8 +61,9 @@ exit /b 1
 
 :other_freefall
 echo Parachute is already running: its brain serves only the Parachute that
-echo started it. Close the "Parachute brain" window on the taskbar (and the
-echo other Parachute window), then start Parachute again.
+echo started it. If the Parachute icon is in the tray, right-click it and
+echo choose Quit. If there is a "Parachute brain" window on the taskbar, close
+echo it and the other Parachute window. Then start this one again.
 goto stop
 
 :no_token

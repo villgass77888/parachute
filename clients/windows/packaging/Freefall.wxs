@@ -1,15 +1,16 @@
 <!--
-  Parachute for Windows: the client binary and the bundled brain (python.org's
-  signed embeddable CPython with the brain and its pinned dependencies). WiX
-  Toolset 5 and its UI extension, built by build-msi.ps1, which stages the
-  files and passes the three variables below.
-  Per-machine install into Program Files; bin\ goes on PATH. A Start menu
-  entry "Parachute" runs freefall.cmd, which starts the brain and asks for
-  tasks. The installer shows the license, progress, and a last page that says
-  where Parachute went and how to start it. Apps and features lists it.
+  Parachute for Windows: the app, the terminal client and the bundled brain
+  (python.org's signed embeddable CPython with the brain and its pinned
+  dependencies). WiX Toolset 5 and its UI extension, built by build-msi.ps1,
+  which stages the files and passes the four variables below.
+  Per-machine install into Program Files; bin\ goes on PATH. The Start menu
+  entry "Parachute" runs the app; "Parachute (terminal)" runs freefall.cmd,
+  which starts the brain and asks for tasks in a terminal. The installer shows
+  the license, progress, and a last page that says where Parachute went and
+  how to start it. Apps and features lists it.
 
   Built on the public msi job, which also installs it, checks the Start menu
-  entry and the Apps and features entry, and removes it (check-msi.ps1).
+  entries and the Apps and features entry, and removes it (check-msi.ps1).
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
@@ -42,16 +43,24 @@
       <Environment Id="ParachutePath" Name="PATH" Value="[INSTALLFOLDER]bin" Permanent="no" Part="last" Action="set" System="yes" />
     </Component>
 
-    <!-- The Start menu entry, for all users (ProgramMenuFolder is the common
-         Start menu in a per-machine install). cmd.exe runs the launcher, so
-         no new program ships for it. A shortcut's component needs a registry
-         key path under HKCU (ICE43), as in WiX's own Start menu example. -->
+    <!-- The Start menu entries, for all users (ProgramMenuFolder is the common
+         Start menu in a per-machine install). cmd.exe runs the launcher of the
+         second one. A shortcut's component needs a registry key path under
+         HKCU (ICE43), as in WiX's own Start menu example. -->
+    <Icon Id="parachute.ico" SourceFile="$(var.IconFile)" />
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="StartMenuEntry" Guid="D57405F1-E1BB-45CE-8F5C-62EE05D4E154">
         <Shortcut Id="ParachuteStart"
                   Name="Parachute"
-                  Description="Start the Parachute brain and give it tasks"
+                  Description="Ask Parachute for help with what is on your screen"
+                  Target="[INSTALLFOLDER]bin\parachute-app.exe"
+                  Icon="parachute.ico"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <Shortcut Id="ParachuteTerminal"
+                  Name="Parachute (terminal)"
+                  Description="Give Parachute tasks in a terminal; it shows what it would do"
                   Target="[INSTALLFOLDER]freefall.cmd"
+                  Icon="parachute.ico"
                   WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKCU" Key="Software\Parachute" Name="StartMenuEntry" Type="integer" Value="1" KeyPath="yes" />
       </Component>

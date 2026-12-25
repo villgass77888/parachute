@@ -64,7 +64,8 @@ cargo run --manifest-path clients/Cargo.toml -p freefall-windows -- --fake --tex
   AT-SPI), and for acting without taking the user's pointer.
 - Every dependency stays pinned exactly: `=x.y.z` in Cargo.toml, checksums in
   Cargo.lock, `--locked` everywhere.
-- All client logic is tested with fakes on any OS. Each OS ships one binary.
+- All client logic is tested with fakes on any OS. Each OS ships one client
+  binary; Windows also ships the tray app, which uses the same client code.
 - A client that posts input benefits from memory safety.
 
 The brain stays Python and ships inside each installer.
