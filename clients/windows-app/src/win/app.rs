@@ -2,13 +2,15 @@
 //! the message loop.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use freefall_client_core::consent::Request;
 use freefall_windows::hooks::{Pumped, pumped};
+use freefall_windows::win::mic::{Heard, Mic};
 use freefall_windows::win::{capture, input};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM,
@@ -18,7 +20,9 @@ use windows::Win32::System::RemoteDesktop::{
 };
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
-use windows::Win32::UI::Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_ESCAPE,
+};
 use windows::Win32::UI::Shell::NIN_SELECT;
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CallNextHookEx, DefWindowProcW, DispatchMessageW, FindWindowExW, FindWindowW,
@@ -35,6 +39,7 @@ use super::ask_box;
 use super::autostart::RunKey;
 use super::cred_manager::CredManager;
 use super::engine::{self, Engine};
+use super::mark;
 use super::pages;
 use super::pill;
 use super::settings_window::{self, Host};
@@ -46,9 +51,9 @@ use crate::filter;
 use crate::hotkey::Hotkey;
 use crate::pill::How;
 use crate::screens;
-use crate::session::{Job, Msg, Plan, Report, Told};
+use crate::session::{Job, Msg, Plan, Report, Told, What};
 use crate::settings::{self, Settings, Store};
-use crate::shell::{Effect, Event, Shell};
+use crate::shell::{self, Effect, Event, Shell};
 use crate::supervisor::{self, Change, Setup};
 
 /// The class of the hidden window that owns the tray icon. A second launch
@@ -62,13 +67,20 @@ const MUTEX: PCWSTR = w!("Local\\ai.parachute.app.single");
 const TRAY_MESSAGE: u32 = WM_APP + 1;
 /// The session thread said something.
 const SESSION_MESSAGE: u32 = WM_APP + 2;
+/// The microphone said something.
+const MIC_MESSAGE: u32 = WM_APP + 3;
 /// The icon chosen with the keyboard (NIN_SELECT | NINF_KEY in shellapi.h).
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const HOTKEY_OPEN: i32 = 1;
 const HOTKEY_STOP: i32 = 2;
+const HOTKEY_TALK: i32 = 3;
 /// Explorer did not take the icon: ask again every two seconds.
 const RETRY_ICON: usize = 1;
 const RETRY_MS: u32 = 2000;
+/// While the microphone is open: Windows tells when a shortcut goes down, but
+/// not when it is let go.
+const TALK: usize = 2;
+const TALK_MS: u32 = 30;
 
 const APP_ICON: &[u8] = include_bytes!("../../../../assets/parachute/parachute.ico");
 const TRAY_IDLE: &[u8] = include_bytes!("../../../../assets/parachute/tray-idle.ico");
@@ -116,6 +128,17 @@ fn call_the_first() {
     }
 }
 
+/// The microphone, and what it said. Its thread fills the box.
+#[derive(Default)]
+struct Voice {
+    mic: RefCell<Option<Mic>>,
+    said: Arc<Mutex<VecDeque<Heard>>>,
+    /// It is open while the keys are held; else until the next click.
+    by_key: Cell<bool>,
+    /// How often in a row the key was seen up.
+    up: Cell<u8>,
+}
+
 struct App {
     shell: RefCell<Shell>,
     store: RefCell<Store>,
@@ -127,6 +150,7 @@ struct App {
     /// What the last request ran with; None: nothing runs that a change could
     /// make wrong.
     setup: RefCell<Option<Setup>>,
+    voice: Voice,
     tray: Window,
     menu_open: Cell<bool>,
     taskbar_created: u32,
@@ -204,6 +228,7 @@ pub fn run(open: bool) -> Result<(), String> {
     window::register(TRAY_CLASS, Some(tray_proc))?;
     ask_box::register()?;
     pill::register()?;
+    mark::register()?;
     pages::register()?;
     settings_window::register()?;
     // Hidden, but top-level: a message-only window never hears that Explorer
@@ -223,16 +248,21 @@ pub fn run(open: bool) -> Result<(), String> {
         )
     };
     let app_data = std::env::var_os("APPDATA").ok_or("Windows names no folder for settings (APPDATA)")?;
-    let (mut store, mut settings, problem) = Store::open(settings::path(Path::new(&app_data)));
+    let (mut store, mut settings, problem) =
+        Store::open(settings::path(Path::new(&app_data)), Box::new(CredManager::default()));
     mend_sign_in(&mut settings, &mut store);
     let key_set = hotkey(tray.hwnd, HOTKEY_OPEN, settings.hotkey_open);
     let stop_taken = settings
         .hotkey_stop
         .filter(|stop| !hotkey(tray.hwnd, HOTKEY_STOP, *stop))
         .map(|stop| format!("{stop} is in use by another app, so it stops nothing. Esc twice does."));
+    let talk = keys(&settings).2;
+    let talk_set = talk.is_none_or(|talk| hotkey(tray.hwnd, HOTKEY_TALK, talk));
     let mut shell = Shell::new(settings);
     shell.open_key_registered(key_set);
-    if let Some(problem) = stop_taken.or(problem) {
+    shell.talk_key_registered(talk_set);
+    // What was changed behind the user's back comes first.
+    if let Some(problem) = problem.or(stop_taken) {
         shell.problem(problem);
     }
     let consent_file = consent::path(Path::new(&app_data));
@@ -253,6 +283,7 @@ pub fn run(open: bool) -> Result<(), String> {
         brain_folder: folder.join("brain"),
         engine,
         setup: RefCell::new(None),
+        voice: Voice::default(),
         tray,
         menu_open: Cell::new(false),
         taskbar_created,
@@ -277,6 +308,10 @@ pub fn run(open: bool) -> Result<(), String> {
         let app = app.clone();
         move |event| app.on(event)
     }))?;
+    mark::create(Box::new({
+        let app = app.clone();
+        move |event| app.on(event)
+    }))?;
     app.on(Event::Started { open });
 
     let mut msg = MSG::default();
@@ -293,11 +328,13 @@ pub fn run(open: bool) -> Result<(), String> {
         let _ = WTSUnRegisterSessionNotification(app.tray.hwnd);
     }
     tray::remove(app.tray.hwnd);
+    app.voice.mic.take();
     app.engine.quit();
     pages::close();
     settings_window::close();
     ask_box::close();
     pill::close();
+    mark::close();
     // Before the windows go: their last messages must not come back here.
     APP.set(None);
     Ok(())
@@ -336,12 +373,13 @@ fn mend_sign_in(settings: &mut Settings, store: &mut Store) {
     }
 }
 
-fn keys(s: &Settings) -> (Hotkey, Option<Hotkey>) {
-    (s.hotkey_open, s.hotkey_stop)
+/// The last one is other apps' until the user may talk.
+fn keys(s: &Settings) -> (Hotkey, Option<Hotkey>, Option<Hotkey>) {
+    (s.hotkey_open, s.hotkey_stop, s.speech().map(|_| s.hotkey_talk))
 }
 
 fn release_shortcuts(owner: HWND) {
-    for id in [HOTKEY_OPEN, HOTKEY_STOP] {
+    for id in [HOTKEY_OPEN, HOTKEY_STOP, HOTKEY_TALK] {
         // SAFETY: a window of this thread.
         unsafe {
             let _ = UnregisterHotKey(Some(owner), id);
@@ -401,6 +439,11 @@ fn look_for_screen(shell: &mut Shell) {
 
 impl App {
     fn on(&self, event: Event) {
+        match event {
+            Event::TalkDown if !self.shell.borrow().talking() => self.voice.by_key.set(true),
+            Event::TalkClicked if !self.shell.borrow().talking() => self.voice.by_key.set(false),
+            _ => {}
+        }
         // The borrow ends here: an effect can bring the next event.
         let effects = {
             let mut shell = self.shell.borrow_mut();
@@ -418,9 +461,22 @@ impl App {
                 Effect::LeaveBox { sent, hide } => ask_box::leave(&sent, hide),
                 Effect::HideBox => ask_box::hide(),
                 Effect::AskConsent(request) => self.ask(request),
-                Effect::OpenSettings => self.open_settings(),
+                Effect::OpenSettings => self.open_settings(false),
+                Effect::OpenVoice => self.open_settings(true),
+                Effect::ShowMark => self.show_mark(),
+                Effect::MarkListens => mark::listens(),
+                Effect::HideMark => self.hide_mark(),
+                Effect::OpenMic => self.open_mic(),
+                Effect::CloseMic => {
+                    if let Some(mic) = &*self.voice.mic.borrow() {
+                        mic.finish();
+                    }
+                }
+                Effect::DropMic => drop(self.voice.mic.take()),
+                Effect::WarmBrain => self.warm(),
+                Effect::Speak { run, what, to } => self.engine.send(Msg::Speak { run, what, to }),
                 Effect::CheckConsent => self.on(Event::ConsentDue),
-                Effect::Run { run, text, plan } => self.run(run, text, plan),
+                Effect::Run { run, what, plan } => self.run(run, what, plan),
                 Effect::ShowQuestion(question) => {
                     let id = question.id.clone();
                     if !pill::ask(question, self.running()) {
@@ -476,15 +532,108 @@ impl App {
         })
     }
 
-    fn run(&self, run: u64, text: String, plan: Plan) {
-        if let Err(report) = self.try_run(run, text, plan) {
+    fn show_mark(&self) {
+        let hint = match self.voice.by_key.get() {
+            true => "Let go to send",
+            false => "Press Done to send",
+        };
+        let shown = mark::show(self.running(), hint);
+        self.on(Event::MarkShown(shown));
+    }
+
+    fn hide_mark(&self) {
+        // SAFETY: our own window and timer.
+        unsafe {
+            let _ = KillTimer(Some(self.tray.hwnd), TALK);
+        }
+        self.voice.mic.take();
+        mark::hide();
+    }
+
+    fn open_mic(&self) {
+        let said = self.voice.said.clone();
+        // A window handle is a number; the window may be gone by then.
+        let window = self.tray.hwnd.0 as isize;
+        self.voice.up.set(0);
+        let mic = Mic::open(move |heard| {
+            said.lock().unwrap_or_else(PoisonError::into_inner).push_back(heard);
+            // The timer looks too, should this one be lost.
+            // SAFETY: a message with no pointers.
+            unsafe {
+                let _ = PostMessageW(Some(HWND(window as *mut _)), MIC_MESSAGE, WPARAM(0), LPARAM(0));
+            }
+        });
+        self.voice.mic.replace(Some(mic));
+        // SAFETY: our own window and timer.
+        let timed = unsafe { SetTimer(Some(self.tray.hwnd), TALK, TALK_MS, None) } != 0;
+        if !timed {
+            // Nothing would see that the keys are let go.
+            self.on(Event::TalkCancelled);
+        }
+    }
+
+    fn mic_said(&self) {
+        loop {
+            let next = self
+                .voice
+                .said
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pop_front();
+            let Some(heard) = next else { return };
+            self.on(Event::Mic(match heard {
+                Heard::Open => shell::Mic::Open,
+                Heard::Finished(what) => shell::Mic::Finished(Arc::new(what)),
+                Heard::Dropped => shell::Mic::Dropped,
+                Heard::Failed(why) => shell::Mic::Failed(why),
+            }));
+        }
+    }
+
+    /// Every 30 ms while the microphone is open.
+    fn watch_talk(&self) {
+        self.mic_said();
+        let Some(level) = self.voice.mic.borrow().as_ref().map(Mic::level) else {
+            return;
+        };
+        mark::level(level);
+        // SAFETY: no pointers.
+        let down = |vk: u16| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
+        if !mark::visible() || down(VK_ESCAPE.0) {
+            return self.on(Event::TalkCancelled);
+        }
+        if self.voice.by_key.get() {
+            let held = down(self.shell.borrow().settings().hotkey_talk.vk);
+            let up = if held { 0 } else { self.voice.up.get().saturating_add(1) };
+            self.voice.up.set(up);
+            // One look alone may be wrong.
+            if up == 2 {
+                self.on(Event::TalkUp);
+            }
+        }
+    }
+
+    /// Have the brain ready. Without the user's yes there is none, and what is
+    /// wrong is said when there is a request.
+    fn warm(&self) {
+        let settings = self.shell.borrow().settings().clone();
+        let Ok(setup) = self.setup(&settings) else { return };
+        let Ok(cleared) = self.consent.clear(setup.launch.clone()) else {
+            return;
+        };
+        *self.setup.borrow_mut() = Some(setup);
+        self.engine.warm(supervisor::Event::Want(cleared));
+    }
+
+    fn run(&self, run: u64, what: What, plan: Plan) {
+        if let Err(report) = self.try_run(run, what, plan) {
             self.on(Event::Session(run, report));
         }
     }
 
     /// The supervisor takes a cleared launch only: without the yes there is no
     /// brain, and so no session.
-    fn try_run(&self, run: u64, text: String, plan: Plan) -> Result<(), Report> {
+    fn try_run(&self, run: u64, what: What, plan: Plan) -> Result<(), Report> {
         let settings = self.shell.borrow().settings().clone();
         let setup = self.setup(&settings).map_err(Report::Failed)?;
         let mut names = setup.launch.clone();
@@ -495,7 +644,7 @@ impl App {
             true => supervisor::Event::Want(cleared),
             false => supervisor::Event::WantTheirs,
         };
-        let job = Job { run, text, plan, names };
+        let job = Job { run, what, plan, names };
         self.engine.run(job, brain);
         Ok(())
     }
@@ -543,7 +692,7 @@ impl App {
     fn show_icon(&self) {
         let (tip, running) = {
             let shell = self.shell.borrow();
-            (shell.tooltip(), shell.running())
+            (shell.tooltip(), shell.running() || shell.talking())
         };
         let file = if running { TRAY_ACTIVE } else { TRAY_IDLE };
         // SAFETY: our own window.
@@ -559,7 +708,7 @@ impl App {
         }
     }
 
-    fn open_settings(&self) {
+    fn open_settings(&self, voice: bool) {
         let consent = Consent::new(self.consent_file.clone());
         let tell = |event: Event| {
             if let Some(app) = app() {
@@ -588,8 +737,10 @@ impl App {
                 Ok(())
             }),
         });
-        if let Err(problem) = opened {
-            self.shell.borrow_mut().problem(problem);
+        match opened {
+            Ok(()) if voice => settings_window::show_voice(),
+            Ok(()) => {}
+            Err(problem) => self.shell.borrow_mut().problem(problem),
         }
     }
 
@@ -600,8 +751,7 @@ impl App {
         let kept = at_sign_in(&old, &new).and_then(|()| self.store.borrow_mut().save(&new));
         if let Err(why) = kept {
             if keys(&old) != keys(&new) {
-                let open = self.register(&old).0;
-                self.shell.borrow_mut().open_key_registered(open);
+                self.register(&old);
             }
             let _ = at_sign_in(&new, &old);
             return Err(why);
@@ -612,13 +762,17 @@ impl App {
         Ok(())
     }
 
-    /// Take the shortcuts of `s` instead of those there are; which of the two worked.
-    fn register(&self, s: &Settings) -> (bool, bool) {
+    /// Take the shortcuts of `s` instead of those there are; which of them worked.
+    fn register(&self, s: &Settings) -> [bool; 3] {
         let owner = self.tray.hwnd;
         release_shortcuts(owner);
         let open = hotkey(owner, HOTKEY_OPEN, s.hotkey_open);
         let stop = s.hotkey_stop.is_none_or(|stop| hotkey(owner, HOTKEY_STOP, stop));
-        (open, stop)
+        let talk = keys(s).2.is_none_or(|talk| hotkey(owner, HOTKEY_TALK, talk));
+        let mut shell = self.shell.borrow_mut();
+        shell.open_key_registered(open);
+        shell.talk_key_registered(talk);
+        [open, stop, talk]
     }
 
     /// Swap the shortcuts of `old` for those of `new`. One that another app has
@@ -627,17 +781,19 @@ impl App {
         if keys(old) == keys(new) {
             return Ok(());
         }
-        let (mut open, stop) = self.register(new);
-        // One that was not free before keeps nobody from changing the other.
+        let [open, stop, talk] = self.register(new);
+        // One that was not free before keeps nobody from changing another.
         let refused = if !open && new.hotkey_open != old.hotkey_open {
             Some(new.hotkey_open)
+        } else if !stop && new.hotkey_stop != old.hotkey_stop {
+            new.hotkey_stop
         } else {
-            new.hotkey_stop.filter(|_| !stop && new.hotkey_stop != old.hotkey_stop)
+            // Turning voice on goes on without it: the ask box has a button too.
+            Some(new.hotkey_talk).filter(|key| !talk && *key != old.hotkey_talk)
         };
         if refused.is_some() {
-            open = self.register(old).0;
+            self.register(old);
         }
-        self.shell.borrow_mut().open_key_registered(open);
         match refused {
             Some(key) => Err(format!("{key} is in use by another app; pick another one.")),
             None => Ok(()),
@@ -698,13 +854,23 @@ extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
         },
         WM_HOTKEY if wparam.0 == HOTKEY_OPEN as usize => app.on(Event::Activated),
         WM_HOTKEY if wparam.0 == HOTKEY_STOP as usize => app.on(Event::StopPressed),
+        WM_HOTKEY if wparam.0 == HOTKEY_TALK as usize => {
+            // The agent never opens the microphone.
+            // SAFETY: no arguments; of the message being handled.
+            let extra = unsafe { GetMessageExtraInfo() };
+            if !filter::from_agent(extra.0 as usize, input::since_input()) {
+                app.on(Event::TalkDown);
+            }
+        }
         // Our menu is a window too: keep it out of every capture.
         // SAFETY: Windows passes the menu's window.
         WM_ENTERIDLE => unsafe {
             let _ = SetWindowDisplayAffinity(HWND(lparam.0 as *mut _), WDA_EXCLUDEFROMCAPTURE);
         },
         WM_TIMER if wparam.0 == RETRY_ICON => app.show_icon(),
+        WM_TIMER if wparam.0 == TALK => app.watch_talk(),
         SESSION_MESSAGE => app.heard(),
+        MIC_MESSAGE => app.mic_said(),
         WM_DISPLAYCHANGE => {
             app.on(Event::DisplaysChanged);
             app.show_icon();

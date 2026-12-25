@@ -1,16 +1,23 @@
 //! What the tray, its menu and the shortcuts do, pure. The Windows side
 //! (`win::app`) turns what happened into an [`Event`] and carries out the
 //! [`Effect`]s; it decides nothing.
+//!
+//! The microphone is open only while the mark on the screen says so: the mark
+//! is shown first, and it goes when the microphone says that it is closed.
+
+use std::sync::Arc;
 
 use freefall_client_core::confirm::End;
 use freefall_client_core::consent::Request;
+use freefall_client_core::disclosure::Speech;
 use freefall_client_core::protocol::Mode;
+use freefall_client_core::voice::{Recording, SHORTEST};
 
 use crate::ask_box::{self, View};
 use crate::consent;
 use crate::pill::{self, How, Question};
 use crate::screens::Shared;
-use crate::session::{self, Plan, Report, Scope};
+use crate::session::{self, Plan, Report, Scope, What};
 use crate::settings::Settings;
 use crate::supervisor::Change;
 use crate::tooltip;
@@ -48,6 +55,17 @@ pub enum Event {
         text: String,
         by_agent: bool,
     },
+    /// The talk keys went down.
+    TalkDown,
+    /// They were let go.
+    TalkUp,
+    /// The talk button of the ask box: it starts, and ends what was started.
+    TalkClicked,
+    /// Close the microphone and forget what was said.
+    TalkCancelled,
+    /// The mark is on the screen, or cannot be.
+    MarkShown(bool),
+    Mic(Mic),
     /// The user went on to another window.
     TurnedAway,
     /// The last request again: it failed.
@@ -91,6 +109,16 @@ pub enum Event {
     Leaving,
 }
 
+/// What the microphone says. All but the first are its end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mic {
+    Open,
+    Finished(Arc<Recording>),
+    Dropped,
+    /// A sentence for the user.
+    Failed(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     /// Add the tray icon, or bring it up to date.
@@ -110,12 +138,34 @@ pub enum Effect {
     /// Show who would receive data and ask. Nothing is sent before the yes.
     AskConsent(Request),
     OpenSettings,
+    /// The settings, where the user's voice is.
+    OpenVoice,
+    /// Show the mark, then send [`Event::MarkShown`].
+    ShowMark,
+    /// The mark says that Parachute listens now.
+    MarkListens,
+    HideMark,
+    /// Its end comes as [`Event::Mic`], whatever happens.
+    OpenMic,
+    /// Close it and hand over what was said.
+    CloseMic,
+    /// Close it and forget what was said.
+    DropMic,
+    /// Have the brain ready when the user has finished. It opens no session
+    /// and sends nothing.
+    WarmBrain,
+    /// Said while request `run` runs.
+    Speak {
+        run: u64,
+        what: Arc<Recording>,
+        to: Speech,
+    },
     /// Send [`Event::ConsentDue`], with the new settings in place.
     CheckConsent,
     /// Give request `run` to the session thread, and see to its brain.
     Run {
         run: u64,
-        text: String,
+        what: What,
         plan: Plan,
     },
     /// Ask the user. When it can not be shown, send [`Event::Answer`] with a no.
@@ -174,12 +224,26 @@ enum Task {
     Waiting(String),
     Running {
         run: u64,
-        text: String,
+        /// None: it was spoken, and is not kept.
+        text: Option<String>,
     },
     /// Told to stop; the session thread has not said that it did.
     Stopping {
         run: u64,
     },
+}
+
+/// The microphone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Talk {
+    No,
+    /// It was asked to open.
+    Opening,
+    Listening,
+    /// It was asked to close and hand over what was said.
+    Finishing,
+    /// It was asked to close; what was said is forgotten.
+    Dropping,
 }
 
 /// What came of the last request so far.
@@ -191,6 +255,8 @@ pub struct Progress {
     pub sharing: Option<String>,
     /// What the brain is doing, in a word.
     pub status: String,
+    /// What was heard, when the request was spoken.
+    pub heard: Option<String>,
     /// What Parachute said, a line each.
     pub answer: Vec<String>,
     /// What the user should know.
@@ -209,7 +275,14 @@ struct Asked {
 const TAKEN_OVER: &str = "interrupted by the user";
 const YOURS: &str = "You used the mouse or the keyboard, so Parachute stopped there.";
 const NOT_DRAWN: &str = "Drawing is paused, so nothing was drawn. The menu of the tray icon turns it on again.";
+const NO_MODEL: &str = "Pick a model in Settings first.";
 const BUSY: &str = "A request is still running. Stop it first.";
+const HOLD: &str = "Hold the talk keys while you speak, and wait until the mark says that Parachute listens.";
+const SILENCE: &str = "The microphone gave no sound. It may be muted. Nothing was sent.";
+const NO_MARK: &str = "Windows cannot show the mark that says Parachute listens, so the microphone stays closed.";
+const TALK_BRAIN: &str =
+    "Talking works only with the brain that Parachute starts itself. Choose Settings, then General.";
+const SAY_AGAIN: &str = "Nothing was done with what you said: that needs your yes first. Then say it again.";
 const KEY_OPEN: &str = "Finish the key in Settings first: nothing runs while a key is typed.";
 
 #[derive(Debug, Clone)]
@@ -230,6 +303,9 @@ pub struct Shell {
     dead: Option<String>,
     /// Windows gave us the shortcut.
     open_key_set: bool,
+    /// The same for the one to hold while talking.
+    talk_key_set: bool,
+    talk: Talk,
     /// What went wrong last, for the window.
     problem: Option<String>,
     /// What the user has not said yes to.
@@ -260,6 +336,8 @@ impl Shell {
             failed: None,
             dead: None,
             open_key_set: false,
+            talk_key_set: false,
+            talk: Talk::No,
             problem: no_drive.map(session::dry_run_instead),
             pending: None,
             key_field: false,
@@ -324,11 +402,35 @@ impl Shell {
         self.open_key_set = ok;
     }
 
+    pub fn talk_key_registered(&mut self, ok: bool) {
+        self.talk_key_set = ok;
+    }
+
+    /// The microphone is open, or not closed yet.
+    pub fn talking(&self) -> bool {
+        self.talk != Talk::No
+    }
+
     pub fn problem(&mut self, text: String) {
         self.problem = Some(text);
     }
 
     pub fn on(&mut self, event: Event) -> Vec<Effect> {
+        // Before everything else.
+        let closed = match event {
+            Event::StopPressed
+            | Event::TalkCancelled
+            | Event::Menu(Command::Stop | Command::Quit)
+            | Event::Away
+            | Event::Leaving
+            | Event::DisplaysChanged
+            | Event::Revoked
+            | Event::KeyField(true)
+            | Event::KeysChanged(_)
+            | Event::SettingsChanged(..)
+            | Event::SessionDied(_) => self.close_mic(Talk::Dropping),
+            _ => Vec::new(),
+        };
         let mut effects = self.act(event);
         // A question never outlives its task.
         if !matches!(self.task, Task::Running { .. })
@@ -337,7 +439,7 @@ impl Shell {
         {
             effects.insert(0, Effect::HideQuestion);
         }
-        effects
+        [closed, effects].concat()
     }
 
     /// The question on screen.
@@ -368,6 +470,18 @@ impl Shell {
             // The agent never gives itself something to do.
             Event::Ask { by_agent: true, .. } => Vec::new(),
             Event::Ask { text, .. } => self.ask(text),
+            Event::TalkDown => self.talk_down(),
+            Event::TalkUp => self.talk_up(),
+            Event::TalkClicked if self.talk == Talk::No => self.talk_down(),
+            Event::TalkClicked => self.talk_up(),
+            Event::TalkCancelled => Vec::new(),
+            Event::MarkShown(true) if self.talk == Talk::Opening => vec![Effect::OpenMic],
+            Event::MarkShown(false) if self.talk == Talk::Opening => {
+                self.talk = Talk::No;
+                [vec![Effect::HideMark], self.tell(NO_MARK)].concat()
+            }
+            Event::MarkShown(_) => Vec::new(),
+            Event::Mic(said) => self.mic(said),
             Event::TurnedAway if self.works_in_windows() => vec![Effect::HideBox],
             Event::TurnedAway => Vec::new(),
             Event::Retry => match self.failed.clone().filter(|_| self.can_retry()) {
@@ -436,6 +550,124 @@ impl Shell {
         }
     }
 
+    /// Say something the user should know. Never over a window the agent works in.
+    fn tell(&mut self, why: &str) -> Vec<Effect> {
+        self.problem = Some(why.into());
+        match self.works_in_windows() {
+            true => Vec::new(),
+            false => vec![Effect::ShowQuietly],
+        }
+    }
+
+    /// Close the microphone, if it is open. `how`: with what was said, or without.
+    fn close_mic(&mut self, how: Talk) -> Vec<Effect> {
+        match (self.talk, how) {
+            (Talk::Listening, Talk::Finishing) => {
+                self.talk = how;
+                vec![Effect::CloseMic]
+            }
+            (Talk::Opening | Talk::Listening | Talk::Finishing, Talk::Dropping) => {
+                self.talk = how;
+                vec![Effect::DropMic]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The user wants to say something. What is in the way is said, and the
+    /// microphone stays closed.
+    fn talk_down(&mut self) -> Vec<Effect> {
+        if self.talk != Talk::No {
+            return Vec::new();
+        }
+        if let Some(dead) = self.dead.clone() {
+            return self.tell(&dead);
+        }
+        if self.key_field {
+            return self.tell(KEY_OPEN);
+        }
+        if self.settings.speech().is_none() {
+            return vec![Effect::OpenVoice];
+        }
+        if !self.settings.auto_start_brain {
+            return self.tell(TALK_BRAIN);
+        }
+        if self.settings.provider.is_none() {
+            return self.tell(NO_MODEL);
+        }
+        if let Some(request) = &self.pending {
+            return vec![Effect::AskConsent(request.clone())];
+        }
+        if let Err(why) = session::plan(&self.settings, &self.screen) {
+            return self.tell(&why);
+        }
+        self.problem = None;
+        self.talk = Talk::Opening;
+        let mut effects = Vec::new();
+        // Talking is not a yes, and nothing goes on under it.
+        if let Some(id) = self.question().map(|q| q.id.clone()) {
+            effects = self.act(Event::Answer {
+                id,
+                approve: false,
+                how: How::Talk,
+            });
+        }
+        effects.push(Effect::ShowMark);
+        if !self.running() {
+            effects.push(Effect::WarmBrain);
+        }
+        effects
+    }
+
+    fn talk_up(&mut self) -> Vec<Effect> {
+        if self.talk == Talk::Opening {
+            // Nothing is recorded yet.
+            return [self.close_mic(Talk::Dropping), self.tell(HOLD)].concat();
+        }
+        self.close_mic(Talk::Finishing)
+    }
+
+    fn mic(&mut self, said: Mic) -> Vec<Effect> {
+        if said == Mic::Open {
+            if self.talk != Talk::Opening {
+                return Vec::new();
+            }
+            self.talk = Talk::Listening;
+            return vec![Effect::MarkListens, Effect::ShowIcon];
+        }
+        // It is closed now, and only now the mark goes.
+        let kept = std::mem::replace(&mut self.talk, Talk::No) != Talk::Dropping;
+        let next = match said {
+            Mic::Finished(what) if kept => self.said(what),
+            Mic::Failed(why) if kept => self.tell(&why),
+            _ => Vec::new(),
+        };
+        [vec![Effect::HideMark, Effect::ShowIcon], next].concat()
+    }
+
+    /// The user finished: what they said is a request, or it is about the one
+    /// that runs.
+    fn said(&mut self, what: Arc<Recording>) -> Vec<Effect> {
+        if what.length() < SHORTEST {
+            return self.tell(HOLD);
+        }
+        if what.is_dead() {
+            return self.tell(SILENCE);
+        }
+        let Some(to) = self.settings.speech() else {
+            return Vec::new();
+        };
+        if let Task::Running { run, .. } = self.task {
+            return vec![Effect::Speak { run, what, to }];
+        }
+        let effects = self.request(What::Speech(what, to));
+        match effects.is_empty() {
+            // Why it cannot run is in the box already.
+            true => vec![Effect::ShowQuietly],
+            false => effects,
+        }
+    }
+
     /// A request that only waits is forgotten.
     fn stop(&mut self) -> Vec<Effect> {
         match self.task {
@@ -474,9 +706,13 @@ impl Shell {
     /// A request, from the user. One that cannot run says why.
     fn ask(&mut self, text: String) -> Vec<Effect> {
         let text = text.trim().to_string();
-        if text.is_empty() {
-            return Vec::new();
+        match text.is_empty() {
+            true => Vec::new(),
+            false => self.request(What::Text(text)),
         }
+    }
+
+    fn request(&mut self, what: What) -> Vec<Effect> {
         let no = if let Some(dead) = &self.dead {
             Err(dead.clone())
         } else if let Task::Running { .. } = self.task {
@@ -484,7 +720,7 @@ impl Shell {
         } else if self.key_field {
             Err(KEY_OPEN.into())
         } else if self.settings.provider.is_none() {
-            Err("Pick a model in Settings first.".into())
+            Err(NO_MODEL.into())
         } else {
             session::plan(&self.settings, &self.screen)
         };
@@ -497,10 +733,19 @@ impl Shell {
         };
         self.problem = None;
         self.failed = None;
+        let text = match &what {
+            What::Text(text) => Some(text.clone()),
+            What::Speech(..) => None,
+        };
         if let Some(request) = &self.pending {
-            // One that is being stopped is over for the user.
-            self.task = Task::Waiting(text);
-            return vec![Effect::ShowIcon, Effect::AskConsent(request.clone())];
+            let ask = vec![Effect::ShowIcon, Effect::AskConsent(request.clone())];
+            // One that is being stopped is over for the user. What was said is
+            // not kept until they have answered.
+            match text {
+                Some(text) => self.task = Task::Waiting(text),
+                None => self.problem = Some(SAY_AGAIN.into()),
+            }
+            return ask;
         }
         self.last_run += 1;
         self.progress = Progress {
@@ -513,12 +758,12 @@ impl Shell {
         };
         self.plan = Some(plan.clone());
         let leave = Effect::LeaveBox {
-            sent: text.clone(),
+            sent: text.unwrap_or_default(),
             hide: self.works_in_windows(),
         };
         let run = Effect::Run {
             run: self.last_run,
-            text,
+            what,
             plan,
         };
         vec![Effect::ShowIcon, leave, run]
@@ -550,6 +795,7 @@ impl Shell {
             Report::Sharing(what) => p.sharing = Some(what),
             Report::Status(word) => p.status = word,
             Report::Said(text) => p.answer.push(text),
+            Report::Heard(text) => p.heard = Some(text),
             Report::Question(question) => {
                 let show = Effect::ShowQuestion(question.clone());
                 self.asked = Some(Asked { question, how: None });
@@ -603,12 +849,15 @@ impl Shell {
         match report {
             // The brain names someone the settings did not: ask, then again.
             Report::NeedsConsent(request) => {
-                self.task = Task::Waiting(text);
+                match text {
+                    Some(text) => self.task = Task::Waiting(text),
+                    None => self.problem = Some(SAY_AGAIN.into()),
+                }
                 effects.push(Effect::AskConsent(request));
             }
             Report::Failed(why) => {
                 self.problem = Some(why);
-                self.failed = Some(text);
+                self.failed = text;
                 effects.push(Effect::ShowQuietly);
             }
             _ => effects.push(Effect::ShowQuietly),
@@ -620,7 +869,7 @@ impl Shell {
     fn allows(&self, command: Command) -> bool {
         match command {
             Command::Open | Command::Settings | Command::Quit => true,
-            Command::Stop => self.running(),
+            Command::Stop => self.running() || self.talking(),
             // A drawing can still be there when the task is over.
             Command::ClearDrawings | Command::PauseDrawing => self.settings.draw,
             // The mode of a running task never changes under it.
@@ -698,18 +947,41 @@ impl Shell {
     /// What the ask box says.
     pub fn view(&self) -> View {
         let p = &self.progress;
+        let heard = p.heard.as_ref().map(|text| format!("You said: \u{201c}{text}\u{201d}"));
         let mut who = ask_box::who(&self.recipients(), &self.scope());
+        if let Some(Speech::To(name)) = self.settings.speech() {
+            who += &format!(" What you say goes to {name}.");
+        }
         if let Some(sharing) = p.sharing.as_ref().filter(|_| self.running()) {
             who += &format!(" {sharing}");
+        }
+        let in_use = |key| format!("{key} is in use by another app");
+        let mut shortcut = match self.open_key_set {
+            true => format!("{} opens this box", self.settings.hotkey_open),
+            false => in_use(self.settings.hotkey_open),
+        };
+        if self.settings.speech().is_some() {
+            let key = self.settings.hotkey_talk;
+            shortcut += &match self.talk_key_set {
+                true => format!(". Hold {key} to talk"),
+                false => format!(". {}", in_use(key)),
+            };
         }
         View {
             who,
             busy: self.running(),
-            answer: [&p.answer[..], &p.notes].concat().join("\n"),
+            answer: [heard.as_slice(), &p.answer, &p.notes].concat().join("\n"),
             retry: self.can_retry(),
+            talk: match self.talk {
+                Talk::Opening | Talk::Listening => "Done",
+                _ => "Talk",
+            },
             state: match &self.task {
+                _ if self.talk == Talk::Opening => "Starting the microphone".into(),
+                _ if self.talk == Talk::Listening => "Listening".into(),
                 Task::Running { .. } if self.progress.status == "Starting" => "Starting Parachute's brain".into(),
                 Task::Running { .. } if self.question().is_some() => "Waiting for your answer".into(),
+                Task::Running { text: None, .. } if p.heard.is_none() => "Working out what you said".into(),
                 Task::Running { .. } => "Working on your request".into(),
                 Task::Stopping { .. } => "Stopping".into(),
                 Task::Waiting(_) => "Your request waits for your yes.".into(),
@@ -718,10 +990,7 @@ impl Shell {
             },
             mode: self.mode(),
             meaning: mode_meaning(self.mode()),
-            shortcut: match self.open_key_set {
-                true => format!("{} opens this box", self.settings.hotkey_open),
-                false => format!("{} is in use by another app", self.settings.hotkey_open),
-            },
+            shortcut,
             problem: self.problem.clone(),
         }
     }
@@ -775,7 +1044,7 @@ mod tests {
     fn run(run: u64, text: &str) -> Effect {
         Effect::Run {
             run,
-            text: text.into(),
+            what: What::Text(text.into()),
             plan: session::plan(&Settings::default(), &Shared::default()).unwrap().0,
         }
     }
@@ -826,6 +1095,230 @@ mod tests {
             .filter(|i| i.enabled)
             .filter_map(|i| i.command)
             .collect()
+    }
+
+    use crate::voice::Voice;
+    use freefall_client_core::voice::RATE;
+
+    /// The user may talk, and OpenAI turns it into text.
+    fn talker() -> Shell {
+        let mut s = shell(false);
+        s.settings.voice = Voice {
+            on: true,
+            agreed: Some(Speech::To("OpenAI".into())),
+            ..Voice::default()
+        };
+        s
+    }
+
+    fn recorded(ms: usize, sound: u8) -> Arc<Recording> {
+        let mut r = Recording::default();
+        r.push(&vec![sound; ms * RATE as usize * 2 / 1000]);
+        Arc::new(r)
+    }
+
+    fn finished(what: &Arc<Recording>) -> Event {
+        Event::Mic(Mic::Finished(what.clone()))
+    }
+
+    /// Hold the keys until the microphone is open.
+    fn listen(s: &mut Shell) {
+        assert!(s.on(Event::TalkDown).contains(&Effect::ShowMark));
+        assert_eq!(s.on(Event::MarkShown(true)), [Effect::OpenMic]);
+        let opened = s.on(Event::Mic(Mic::Open));
+        assert_eq!(opened, [Effect::MarkListens, Effect::ShowIcon]);
+    }
+
+    const CLOSED: [Effect; 2] = [Effect::HideMark, Effect::ShowIcon];
+
+    #[test]
+    fn the_mark_comes_before_the_microphone_and_goes_after_it() {
+        let mut s = talker();
+        assert_eq!(s.on(Event::TalkDown), [Effect::ShowMark, Effect::WarmBrain]);
+        assert_eq!(s.on(Event::TalkDown), [], "once");
+        assert_eq!(s.on(Event::MarkShown(true)), [Effect::OpenMic]);
+        assert_eq!(s.view().state, "Starting the microphone");
+        s.on(Event::Mic(Mic::Open));
+        assert_eq!((s.view().state.as_str(), s.view().talk), ("Listening", "Done"));
+        assert_eq!(
+            s.on(Event::TalkUp),
+            [Effect::CloseMic],
+            "the mark stays until it is closed"
+        );
+        assert_eq!(s.on(Event::TalkUp), []);
+        assert_eq!(s.on(Event::TalkDown), [], "not while it closes");
+        let said = recorded(900, 7);
+        let effects = s.on(finished(&said));
+        assert_eq!(effects[..2], CLOSED);
+        let what = What::Speech(said, Speech::To("OpenAI".into()));
+        assert!(
+            matches!(&effects[4], Effect::Run { run: 1, what: w, .. } if *w == what),
+            "{effects:?}"
+        );
+        assert_eq!(s.view().state, "Working out what you said");
+        s.on(Event::Session(1, Report::Heard("open notepad".into())));
+        assert_eq!(s.view().state, "Working on your request");
+        assert_eq!(s.view().answer, "You said: \u{201c}open notepad\u{201d}");
+        // It is not kept: there is nothing to send again.
+        s.on(Event::Session(1, Report::Failed("no".into())));
+        assert!(!s.can_retry());
+        assert_eq!(s.on(Event::Retry), []);
+    }
+
+    #[test]
+    fn without_the_mark_or_a_yes_the_microphone_stays_closed() {
+        let mut s = talker();
+        s.on(Event::TalkDown);
+        assert_eq!(s.on(Event::MarkShown(false)), [Effect::HideMark, Effect::ShowQuietly]);
+        assert_eq!(s.view().problem.as_deref(), Some(NO_MARK));
+        assert!(!s.talking());
+        assert_eq!(s.on(Event::MarkShown(true)), [], "too late");
+
+        let mut off = shell(false);
+        assert_eq!(off.on(Event::TalkDown), [Effect::OpenVoice]);
+        let mut changed = talker();
+        changed.settings.voice.stt = "gemini:a-voice".into();
+        assert_eq!(
+            changed.on(Event::TalkClicked),
+            [Effect::OpenVoice],
+            "agreed to another one"
+        );
+        let mut pending = talker();
+        pending.consent_pending(Some(request(&["OpenAI"])));
+        assert_eq!(pending.on(Event::TalkDown), [Effect::AskConsent(request(&["OpenAI"]))]);
+        let no = |change: fn(&mut Shell), why: &str| {
+            let mut s = talker();
+            change(&mut s);
+            assert_eq!(s.on(Event::TalkDown), [Effect::ShowQuietly], "{why}");
+            assert!(s.view().problem.unwrap().contains(why));
+            assert!(!s.talking());
+        };
+        no(|s| s.settings.auto_start_brain = false, "starts itself");
+        no(|s| s.settings.provider = None, "Pick a model");
+        no(|s| s.key_field = true, "while a key is typed");
+        no(|s| s.dead = Some("it is gone".into()), "it is gone");
+        no(|s| s.settings.capture = crate::settings::Capture::App, "none is picked");
+    }
+
+    #[test]
+    fn too_short_or_silent_sends_nothing() {
+        for (said, why) in [
+            (recorded(200, 7), HOLD),
+            (recorded(0, 7), HOLD),
+            (recorded(900, 0), SILENCE),
+        ] {
+            let mut s = talker();
+            listen(&mut s);
+            s.on(Event::TalkUp);
+            assert_eq!(s.on(finished(&said)), [&CLOSED[..], &[Effect::ShowQuietly]].concat());
+            assert_eq!(s.view().problem.as_deref(), Some(why));
+            assert!(!s.running());
+        }
+        // Let go before it was open.
+        let mut s = talker();
+        s.on(Event::TalkDown);
+        s.on(Event::MarkShown(true));
+        assert_eq!(s.on(Event::TalkUp), [Effect::DropMic, Effect::ShowQuietly]);
+        assert_eq!(s.on(Event::Mic(Mic::Open)), []);
+        assert_eq!(s.on(Event::Mic(Mic::Dropped)), CLOSED);
+        // It broke.
+        let mut s = talker();
+        listen(&mut s);
+        let gone = s.on(Event::Mic(Mic::Failed("It was unplugged.".into())));
+        assert_eq!(gone, [&CLOSED[..], &[Effect::ShowQuietly]].concat());
+        assert_eq!(s.view().problem.as_deref(), Some("It was unplugged."));
+    }
+
+    #[test]
+    fn whatever_stops_parachute_closes_the_microphone_first() {
+        for event in [
+            Event::StopPressed,
+            Event::TalkCancelled,
+            Event::Menu(Command::Stop),
+            Event::Menu(Command::Quit),
+            Event::Away,
+            Event::Leaving,
+            Event::DisplaysChanged,
+            Event::Revoked,
+            Event::KeyField(true),
+            Event::KeysChanged(Change::Nothing),
+            Event::SettingsChanged(Box::default(), Change::Nothing),
+            Event::SessionDied("gone".into()),
+        ] {
+            for finishing in [false, true] {
+                let mut s = talker();
+                listen(&mut s);
+                if finishing {
+                    s.on(Event::TalkUp);
+                }
+                let effects = s.on(event.clone());
+                assert_eq!(effects[0], Effect::DropMic, "{event:?}");
+                // It may have finished just before: that is forgotten too.
+                assert_eq!(s.on(finished(&recorded(900, 7))), CLOSED, "{event:?}");
+                assert!(!s.running() && !s.talking());
+            }
+        }
+    }
+
+    #[test]
+    fn talking_answers_no_and_goes_to_the_task_that_runs() {
+        let mut s = talker();
+        s.on(ask("do it"));
+        s.on(Event::Session(1, Report::Question(question("k"))));
+        let no = Effect::Answer {
+            id: "k".into(),
+            approve: false,
+            how: How::Talk,
+        };
+        assert_eq!(s.on(Event::TalkDown), [Effect::HideQuestion, no, Effect::ShowMark]);
+        s.on(Event::MarkShown(true));
+        s.on(Event::Mic(Mic::Open));
+        s.on(Event::TalkUp);
+        let what = recorded(900, 7);
+        let speak = Effect::Speak {
+            run: 1,
+            what: what.clone(),
+            to: Speech::To("OpenAI".into()),
+        };
+        assert_eq!(s.on(finished(&what)), [&CLOSED[..], &[speak]].concat());
+        assert!(s.running(), "only the brain knows whether it was a stop");
+    }
+
+    #[test]
+    fn what_was_said_never_waits_for_a_yes() {
+        let mut s = talker();
+        listen(&mut s);
+        s.on(Event::TalkUp);
+        s.on(finished(&recorded(900, 7)));
+        let who = request(&["Example"]);
+        s.on(Event::Session(1, Report::NeedsConsent(who.clone())));
+        assert_eq!(s.view().problem.as_deref(), Some(SAY_AGAIN));
+        assert_eq!(s.on(Event::ConsentStored), [Effect::OpenWindow]);
+        // The same when it is known only at the end of the sentence.
+        let mut s = talker();
+        listen(&mut s);
+        s.on(Event::TalkUp);
+        s.consent_pending(Some(who.clone()));
+        let effects = s.on(finished(&recorded(900, 7)));
+        assert_eq!(effects.last(), Some(&Effect::AskConsent(who)));
+        s.consent_pending(None);
+        assert_eq!(s.on(Event::ConsentStored), [Effect::OpenWindow]);
+    }
+
+    #[test]
+    fn the_button_starts_and_ends_and_the_box_says_who_hears() {
+        let mut s = talker();
+        s.open_key_registered(true);
+        assert_eq!(s.view().talk, "Talk");
+        assert!(s.view().who.ends_with("What you say goes to OpenAI."));
+        assert!(s.view().shortcut.ends_with("Ctrl+Shift+Space is in use by another app"));
+        s.talk_key_registered(true);
+        assert!(s.view().shortcut.ends_with("Hold Ctrl+Shift+Space to talk"));
+        assert!(s.on(Event::TalkClicked).contains(&Effect::ShowMark));
+        s.on(Event::MarkShown(true));
+        s.on(Event::Mic(Mic::Open));
+        assert_eq!(s.on(Event::TalkClicked), [Effect::CloseMic]);
+        assert!(!shell(false).view().who.contains("What you say"));
     }
 
     #[test]

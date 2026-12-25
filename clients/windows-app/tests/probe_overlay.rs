@@ -19,6 +19,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use freefall_client_core::backend::Backends;
+use freefall_client_core::disclosure::Speech;
 use freefall_client_core::lines::Button;
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{self, CaptureScope};
@@ -29,8 +30,11 @@ use freefall_windows_app::ask_box::View;
 use freefall_windows_app::pill::Question;
 use freefall_windows_app::secrets::{self, Secret, SecretStore};
 use freefall_windows_app::settings::Settings;
+use freefall_windows_app::voice::Voice;
+use freefall_windows_app::win::mark::{self, MARK_CLASS};
 use freefall_windows_app::win::settings_window::{
-    self, DELETE_ALL, DELETE_NOT, DELETE_SURE, ENTRY, ENTRY_SAVE, Host, KEY_SET, ONE_APP, PAGE, PROVIDER, SAVE,
+    self, DELETE_ALL, DELETE_NOT, DELETE_SURE, ENGINE, ENTRY, ENTRY_SAVE, Host, KEY_SET, ONE_APP, PAGE, PROVIDER, SAVE,
+    VOICE, VOICE_NO, VOICE_YES,
 };
 use freefall_windows_app::win::window::{self, Spec, Window};
 use freefall_windows_app::win::{PILL_CLASS, SETTINGS_CLASS, WINDOW_CLASS, ask_box, pill};
@@ -47,17 +51,17 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{CreateSolidBrush, UpdateWindow};
 use windows::Win32::UI::Controls::{COMBOBOXINFO, GetComboBoxInfo};
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CB_SETCURSEL, CB_SHOWDROPDOWN, CBN_SELENDOK, DefWindowProcW, DispatchMessageW, FindWindowW, GetCursorPos,
-    GetDlgItem, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowRect, GetWindowTextLengthW,
+    BM_CLICK, CB_SETCURSEL, CB_SHOWDROPDOWN, CBN_SELENDOK, DefWindowProcW, DispatchMessageW, FindWindowExW,
+    GetCursorPos, GetDlgItem, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowRect, GetWindowTextLengthW,
     GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
-    SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SendMessageW, SetLayeredWindowAttributes,
-    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_EX_STYLE, WM_CHAR,
-    WM_COMMAND, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP, WindowFromPoint,
+    SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
+    SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    WINDOW_EX_STYLE, WM_CHAR, WM_COMMAND, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP, WindowFromPoint,
 };
-use windows::core::{Interface, w};
+use windows::core::{Interface, PCWSTR, w};
 
 /// The magenta block and the fixture under it, in pixels of the main display.
 const BLOCK: [i32; 4] = [300, 300, 440, 200];
@@ -218,24 +222,33 @@ fn magenta(b: &mut Backends) -> f64 {
 /// The same for the place `at` (left, top, width, height), without a small
 /// square around the pointer: frames show the pointer, and it may rest there.
 fn magenta_in(b: &mut Backends, at: [i32; 4]) -> f64 {
-    let display = b.capture.display_bounds(1).unwrap();
-    let plan = privacy::plan_capture(&CaptureScope::FullScreen { display: 1 }, display, &[]).unwrap();
+    // The question and the mark come where the pointer is, on any display.
+    let holds = |d: &[f64; 4]| {
+        let (x, y) = (f64::from(at[0] + at[2] / 2), f64::from(at[1] + at[3] / 2));
+        (d[0]..d[0] + d[2]).contains(&x) && (d[1]..d[1] + d[3]).contains(&y)
+    };
+    let (n, display) = (1..=8)
+        .filter_map(|n| Some((n, b.capture.display_bounds(n)?)))
+        .find(|(_, d)| holds(d))
+        .expect("the display it is on");
+    let plan = privacy::plan_capture(&CaptureScope::FullScreen { display: n }, display, &[]).unwrap();
     // The first frame of a stream may be older than the window.
-    let _ = b.capture.grab(1, &plan).unwrap();
+    let _ = b.capture.grab(n, &plan).unwrap();
     std::thread::sleep(Duration::from_millis(100));
-    let shot = b.capture.grab(1, &plan).unwrap();
+    let shot = b.capture.grab(n, &plan).unwrap();
     let (rows, stride) = frame::pixels(&shot);
     let scale = f64::from(shot.width) / display[2];
-    let edge = |v: i32| (f64::from(v) * scale) as usize;
+    let edge = |v: i32, from: f64| ((f64::from(v) - from) * scale) as usize;
+    let (left, top) = (display[0], display[1]);
     let mut pointer = POINT::default();
     // SAFETY: a plain out structure.
     unsafe { GetCursorPos(&mut pointer) }.unwrap();
-    let near = |v: usize, to: i32| (v as f64 / scale - f64::from(to)).abs() < 32.0;
+    let near = |v: usize, from: f64, to: i32| (v as f64 / scale + from - f64::from(to)).abs() < 32.0;
     let (mut hits, mut all) = (0, 0);
     // A little inside, away from the block's edges.
-    for y in edge(at[1] + 8)..edge(at[1] + at[3] - 8) {
-        for x in edge(at[0] + 8)..edge(at[0] + at[2] - 8) {
-            if near(x, pointer.x) && near(y, pointer.y) {
+    for y in edge(at[1] + 8, top)..edge(at[1] + at[3] - 8, top) {
+        for x in edge(at[0] + 8, left)..edge(at[0] + at[2] - 8, left) {
+            if near(x, left, pointer.x) && near(y, top, pointer.y) {
                 continue;
             }
             let p = &rows[y * stride + x * 3..][..3];
@@ -454,6 +467,7 @@ fn the_ask_box_and_the_question_are_in_no_frame() {
         answer: "An answer.\n".repeat(30),
         problem: Some("A problem.".into()),
         retry: true,
+        talk: "Talk",
         shortcut: String::new(),
     };
     ask_box::register().unwrap();
@@ -464,8 +478,14 @@ fn the_ask_box_and_the_question_are_in_no_frame() {
     .unwrap();
     pill::register().unwrap();
     pill::create(Box::new(|_| {})).unwrap();
-    // SAFETY: static names.
-    let window = |class| unsafe { FindWindowW(class, None) }.unwrap();
+    mark::register().unwrap();
+    mark::create(Box::new(|_| {})).unwrap();
+    assert!(!mark::visible());
+    let listening = || {
+        assert!(mark::show(true, "Let go to send"), "it is on screen");
+        mark::listens();
+        mark::level(0.5);
+    };
     // SAFETY: no arguments.
     let front = || unsafe { GetForegroundWindow() };
     let before = front();
@@ -480,10 +500,11 @@ fn the_ask_box_and_the_question_are_in_no_frame() {
     for (name, hwnd, show) in [
         (
             "ask box",
-            window(WINDOW_CLASS),
+            own_window(WINDOW_CLASS),
             &(|| ask_box::show_quietly(true)) as &dyn Fn(),
         ),
-        ("question", window(PILL_CLASS), &question),
+        ("question", own_window(PILL_CLASS), &question),
+        ("mark", own_window(MARK_CLASS), &listening),
     ] {
         let [hidden, shown, again] = behind_it(&mut screen, hwnd, show);
         println!("magenta where the {name} is: left out {hidden}, allowed {shown}, left out again {again}");
@@ -491,6 +512,10 @@ fn the_ask_box_and_the_question_are_in_no_frame() {
         assert_eq!((hidden, again), (1.0, 1.0), "neither it nor its shadow");
     }
     assert_eq!(front(), before, "they take no keyboard");
+    assert!(mark::visible());
+    mark::hide();
+    assert!(!mark::visible());
+    mark::close();
     ask_box::close();
     pill::close();
 }
@@ -503,28 +528,149 @@ struct Told {
     keys_changed: Cell<u32>,
 }
 
+/// The store, shared with the test.
+struct Shared(Rc<secrets::Fake>);
+impl SecretStore for Shared {
+    fn save(&self, name: &str, key: &Secret) -> Result<(), String> {
+        self.0.save(name, key)
+    }
+    fn read(&self, name: &str) -> Result<Option<Secret>, String> {
+        self.0.read(name)
+    }
+    fn delete(&self, name: &str) -> Result<(), String> {
+        self.0.delete(name)
+    }
+    fn names(&self) -> Result<Vec<String>, String> {
+        self.0.names()
+    }
+}
+
+/// Open the settings on a store in memory; what they did is told.
+fn open_settings(told: &Rc<Told>, keys: &Rc<secrets::Fake>) -> HWND {
+    let with = |t: &Rc<Told>| t.clone();
+    let (a, b, c, d) = (with(told), with(told), with(told), with(told));
+    settings_window::register().unwrap();
+    settings_window::open(Host {
+        settings: Box::new(move || a.settings.borrow().clone()),
+        save: Box::new(move |s| {
+            b.settings.replace(s);
+            Ok(())
+        }),
+        keys: Box::new(Shared(keys.clone())),
+        keys_changed: Box::new(move || c.keys_changed.set(c.keys_changed.get() + 1)),
+        key_field: Box::new(move |open| d.key_field.borrow_mut().push(open)),
+        forget: Box::new(|| Ok(())),
+    })
+    .unwrap();
+    let hwnd = own_window(SETTINGS_CLASS);
+    let flags = SWP_NOSIZE | SWP_NOACTIVATE;
+    // SAFETY: a window of this thread.
+    unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 160, 120, 0, 0, flags) }.unwrap();
+    settle();
+    hwnd
+}
+
+/// The window of this process: the user's own Parachute may be running too.
+fn own_window(class: PCWSTR) -> HWND {
+    let mut after = None;
+    loop {
+        // SAFETY: static names and plain out parameters.
+        let (hwnd, pid) = unsafe {
+            let hwnd = FindWindowExW(None, after, class, None).expect("a window of this test");
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            (hwnd, pid)
+        };
+        if pid == std::process::id() {
+            return hwnd;
+        }
+        after = Some(hwnd);
+    }
+}
+
+/// The question comes before the microphone, and only a yes that was not a
+/// double click counts. Nothing here opens the microphone.
+#[test]
+fn the_voice_page_asks_first_and_is_in_no_frame() {
+    if !real_desktop() {
+        return;
+    }
+    let runtime = win::Runtime::new().unwrap();
+    register();
+    let mut screen = runtime.backends(None, false).unwrap();
+    let (told, keys) = (Rc::new(Told::default()), Rc::new(secrets::Fake::default()));
+    let made_up = |word: &str| Secret::new([word, "made", "up"].join("-")).unwrap();
+    let hwnd = open_settings(&told, &keys);
+    settings_window::show_voice();
+    settle();
+    // SAFETY: a control of this thread's window.
+    let control = |id: i32| unsafe { GetDlgItem(Some(hwnd), id) }.unwrap();
+    // SAFETY: a control of this thread.
+    let can = |id: i32| unsafe { IsWindowEnabled(control(id)) }.as_bool();
+    let click = |id: i32| {
+        // SAFETY: a message without pointers, to this thread's window.
+        unsafe { SendMessageW(control(id), BM_CLICK, None, None) };
+        settle();
+    };
+    let voice = || told.settings.borrow().voice.clone();
+    assert!(!can(VOICE), "no key, no voice");
+
+    keys.save("OPENAI_API_KEY", &made_up("one")).unwrap();
+    settings_window::show_voice();
+    settle();
+    assert!(can(VOICE));
+    click(VOICE);
+    assert_eq!(voice(), Voice::default(), "a question, not a yes");
+    // SAFETY: a message without pointers, to this thread's window.
+    unsafe { SendMessageW(control(VOICE_YES), BM_CLICK, None, None) };
+    click(VOICE_NO);
+    assert_eq!(voice(), Voice::default());
+
+    click(VOICE);
+    std::thread::sleep(Duration::from_millis(800));
+    click(VOICE_YES);
+    let agreed = Speech::To("OpenAI".into());
+    assert!(voice().on);
+    assert_eq!(told.settings.borrow().speech(), Some(agreed.clone()));
+
+    // Another company is a new question; no keeps the old one.
+    let pick = |n: usize| {
+        // SAFETY: messages without pointers, to this thread's windows.
+        unsafe {
+            SendMessageW(control(ENGINE), CB_SETCURSEL, Some(WPARAM(n)), None);
+            let chosen = WPARAM(ENGINE as usize | (CBN_SELENDOK as usize) << 16);
+            SendMessageW(hwnd, WM_COMMAND, Some(chosen), None);
+        }
+        settle();
+    };
+    keys.save("GEMINI_API_KEY", &made_up("two")).unwrap();
+    pick(1);
+    click(VOICE_NO);
+    assert_eq!(told.settings.borrow().speech(), Some(agreed));
+    pick(1);
+    let raise = || {
+        let flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE;
+        // SAFETY: a window of this thread.
+        unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }.unwrap();
+    };
+    let [hidden, shown, again] = behind_it(&mut screen, hwnd, &raise);
+    println!("magenta where the question is: left out {hidden}, allowed {shown}, left out again {again}");
+    assert!(shown < 0.7, "it really is on screen: {shown}");
+    assert_eq!((hidden, again), (1.0, 1.0));
+    click(VOICE_YES);
+    assert_eq!(told.settings.borrow().speech(), Some(Speech::To("Google".into())));
+
+    click(VOICE);
+    assert_eq!((voice().on, voice().agreed), (false, None), "off at once");
+    settings_window::close();
+}
+
 /// The settings window itself, over a magenta block, with a store in memory.
 /// The key is made up here; nothing reaches Credential Manager.
 #[test]
 fn the_settings_and_a_key_being_typed_are_in_no_frame() {
     if !real_desktop() {
         return;
-    }
-    /// The store, shared with the test.
-    struct Shared(Rc<secrets::Fake>);
-    impl SecretStore for Shared {
-        fn save(&self, name: &str, key: &Secret) -> Result<(), String> {
-            self.0.save(name, key)
-        }
-        fn read(&self, name: &str) -> Result<Option<Secret>, String> {
-            self.0.read(name)
-        }
-        fn delete(&self, name: &str) -> Result<(), String> {
-            self.0.delete(name)
-        }
-        fn names(&self) -> Result<Vec<String>, String> {
-            self.0.names()
-        }
     }
     let runtime = win::Runtime::new().unwrap();
     register();
@@ -548,28 +694,7 @@ fn the_settings_and_a_key_being_typed_are_in_no_frame() {
     settle();
 
     let (told, keys) = (Rc::new(Told::default()), Rc::new(secrets::Fake::default()));
-    let with = |t: &Rc<Told>| t.clone();
-    let (a, b, c, d) = (with(&told), with(&told), with(&told), with(&told));
-    settings_window::register().unwrap();
-    settings_window::open(Host {
-        settings: Box::new(move || a.settings.borrow().clone()),
-        save: Box::new(move |s| {
-            b.settings.replace(s);
-            Ok(())
-        }),
-        keys: Box::new(Shared(keys.clone())),
-        keys_changed: Box::new(move || c.keys_changed.set(c.keys_changed.get() + 1)),
-        key_field: Box::new(move |open| d.key_field.borrow_mut().push(open)),
-        forget: Box::new(|| Ok(())),
-    })
-    .unwrap();
-    // SAFETY: static name; windows of this thread.
-    let hwnd = unsafe {
-        let hwnd = FindWindowW(SETTINGS_CLASS, None).unwrap();
-        SetWindowPos(hwnd, Some(HWND_TOPMOST), 160, 120, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE).unwrap();
-        hwnd
-    };
-    settle();
+    let hwnd = open_settings(&told, &keys);
     assert!(left_out(hwnd));
     // SAFETY: a control of this thread's window.
     let control = |id: i32| unsafe { GetDlgItem(Some(hwnd), id) }.unwrap();

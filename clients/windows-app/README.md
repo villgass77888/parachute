@@ -48,6 +48,8 @@ Right-click the tray icon and choose Settings.
 - **Safety:** whether it asks before risky steps, how long a question waits, and
   the consent to Drive. The switch opens a page that says what Drive does; only
   the yes there counts. Drive itself is not part of this version yet.
+- **Voice:** whether you may talk to Parachute, and who turns speech into text
+  (OpenAI or Google Gemini, with your saved key). Off until you say yes there.
 - **General:** the shortcuts, starting at sign-in (off unless you turn it on), and
   whether Parachute starts its own brain or uses one you started on port 8765.
 
@@ -73,6 +75,26 @@ It opens above the tray and is in no capture.
 - Send and Enter count only when you press them. Input that carries the agent's
   own mark is dropped (`filter.rs`).
 - When a request fails, the box says why and offers Retry.
+
+## Talking
+
+Turn it on in Settings, under Voice. Then hold Ctrl+Shift+Space, speak, and let
+go. Or press Talk in the ask box, and Done when you have finished.
+
+- A mark at the bottom of the screen shows that Parachute listens. The
+  microphone opens after the mark is there and closes before it goes; if the
+  mark cannot be shown, the microphone stays closed (`shell.rs`, `win/mark.rs`).
+- What you said is sent when you finish, not while you speak. The box then shows
+  what was heard.
+- Esc, Stop, locking the PC and closing the mark throw the recording away. So
+  does a press shorter than 0.3 seconds. 110 seconds is the longest.
+- While a task runs, what you say goes to that task: say "stop" to end it.
+- Starting to talk answers an open question with no. Talking is never a yes.
+- It works only with the brain that Parachute starts itself. That brain has to
+  report the company you agreed to, or nothing is sent.
+- What you said is not kept, so a spoken request has no Retry.
+- The yes in the settings file carries a seal made with a random key in Windows
+  Credential Manager. A file that another program changed switches voice off.
 
 ## The question before a risky step
 

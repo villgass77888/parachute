@@ -1186,3 +1186,33 @@ On this PC: both release programs were built with the installer's flags; they ne
 Visual C++ runtime, name no folder of this PC, and the app passes its self-test. Tests
 that close the app: twice each, passed. **The MSI was not built or installed here.** An
 upgrade over an older Parachute was not tried: there is no older one.
+
+---
+
+**After PR 28.** The desktop test fixes went to the branches of PR 10 to 26 as well.
+On GitHub's Windows Server 2025 a window of the shared app that is a tool window
+(`WS_EX_TOOLWINDOW`, `WS_EX_NOACTIVATE`) cannot be captured by itself, so a Private
+capture fails closed while one is shown. Windows build 26300 captures it. The
+dependency graph and Dependabot alerts are on.
+
+---
+
+Phase 2, branch `windows/p2-01-voice`, on top of PR 28: talking to Parachute. The plan is
+`docs/windows-voice-memory-plan.md`; this is its step V1.
+
+- **Hold and speak.** Ctrl+Shift+Space held, or Talk and Done in the ask box. The app
+  records first and sends afterwards, so nothing leaves the PC before the keys are let go.
+- **Off by default,** with a yes of its own on the new Voice page. The yes is for one
+  company and is sealed in the settings file.
+- **Order.** Mark on the screen, then the microphone; microphone closed, then the mark
+  goes. Every stop drops the recording before anything else happens.
+- **Who hears it** is checked twice: against the yes in the settings, and against what
+  the running brain reports, right before the first byte.
+- Only OpenAI and Google Gemini are offered. Anthropic has no speech to text here, so a
+  Claude key alone is not enough for talking.
+- The agent's own key presses cannot open the microphone.
+- The probes of what a capture shows now follow the window to whichever display it is on.
+
+Tested: the rules with fakes; two seconds of a tone through the real brain to a finished
+task; the mark and the Voice page on the real desktop, in no capture. **Not tested: a real
+microphone, a real speech service, and the shortcut held down in the running app.**

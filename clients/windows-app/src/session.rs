@@ -15,11 +15,13 @@ use std::time::{Duration, Instant};
 use freefall_client_core::ClientConfig;
 use freefall_client_core::confirm;
 use freefall_client_core::consent::Request;
+use freefall_client_core::disclosure::Speech;
 use freefall_client_core::driver::{self, Command, Driver, OpenError};
 use freefall_client_core::privacy::CaptureScope;
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::safety::ConfirmPolicy;
 use freefall_client_core::transport::Transport;
+use freefall_client_core::voice::Recording;
 use freefall_windows::CLIENT_NAME;
 use freefall_windows::brain::Launch;
 
@@ -47,6 +49,9 @@ const NO_DRIVE_YET: &str = "Drive is not part of this version yet.";
 const NO_DRIVE_CONSENT: &str = "Drive needs your consent first. Choose Settings, then Safety.";
 const NO_DRIVE_BRAIN: &str =
     "Drive works only with the brain that Parachute starts itself. Choose Settings, then General.";
+/// Said when the brain does not report the company the user agreed to.
+const ELSEWHERE: &str = "Parachute's brain would not send your voice where you agreed, so nothing you said was sent. \
+     Choose Settings, then Voice.";
 const BRAIN_ENDED: &str = "Parachute's brain stopped while it worked on this. Ask again.";
 
 /// What a session may see.
@@ -175,12 +180,20 @@ pub fn config(plan: &Plan, scope: CaptureScope, ready: &Ready) -> ClientConfig {
     }
 }
 
+/// What the user asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum What {
+    Text(String),
+    /// As they said it, and where they agreed that their voice goes.
+    Speech(Arc<Recording>, Speech),
+}
+
 /// One request.
 #[derive(Debug, Clone)]
 pub struct Job {
     /// Higher than every one before.
     pub run: u64,
-    pub text: String,
+    pub what: What,
     pub plan: Plan,
     /// What the brain runs with, without its keys: to name who receives data.
     pub names: Launch,
@@ -189,6 +202,12 @@ pub struct Job {
 #[derive(Debug, Clone)]
 pub enum Msg {
     Ask(Job),
+    /// Said while request `run` runs: only a word that stops it counts.
+    Speak {
+        run: u64,
+        what: Arc<Recording>,
+        to: Speech,
+    },
     /// From the supervisor.
     Brain(Status),
     /// The answer to question `id`, and where it came from.
@@ -222,6 +241,8 @@ pub enum Report {
     /// What the brain is doing, in a word.
     Status(String),
     Said(String),
+    /// What the brain made of the user's words.
+    Heard(String),
     /// Show this and send back [`Msg::Answer`]. Silence is a no.
     Question(Question),
     /// The question is over.
@@ -320,6 +341,8 @@ struct Live<T: Transport> {
     intro: Vec<Report>,
     /// The request that runs.
     run: Option<u64>,
+    /// It was spoken, and the user has not read yet what was heard.
+    unread: bool,
     /// Why the brain did not take it.
     refused: Option<String>,
     quiet_since: Instant,
@@ -375,6 +398,7 @@ impl<C: Connect> Worker<C> {
                     self.say(old.run, Report::Stopped);
                 }
             }
+            Msg::Speak { run, what, to } => self.speak(run, what, to),
             Msg::End => self.end("The session was closed."),
             Msg::Answer { id, approve, how } => {
                 let word = if approve { "yes" } else { "no" };
@@ -424,6 +448,17 @@ impl<C: Connect> Worker<C> {
             && let Ok(events) = live.driver.send(command)
         {
             self.hear(events);
+        }
+    }
+
+    fn speak(&mut self, run: u64, what: Arc<Recording>, to: Speech) {
+        let not_heard = |why: &str| Report::Note(format!("What you said was not heard: {why}."));
+        let Some(live) = self.live.as_mut().filter(|l| l.run == Some(run)) else {
+            return self.say(run, not_heard("the task was not running yet"));
+        };
+        match live.driver.send(Command::Speech { what, to }) {
+            Ok(events) => self.hear(events),
+            Err(why) => self.say(run, not_heard(&why)),
         }
     }
 
@@ -500,6 +535,7 @@ impl<C: Connect> Worker<C> {
                         ready,
                         intro,
                         run: Some(job.run),
+                        unread: false,
                         refused: None,
                         quiet_since: Instant::now(),
                     });
@@ -522,7 +558,16 @@ impl<C: Connect> Worker<C> {
             return;
         }
         let Some(live) = &mut self.live else { return };
-        match live.driver.send(Command::Ask(job.text)) {
+        let command = match job.what {
+            What::Text(text) => Command::Ask(text),
+            // The brain's own word, before anything goes out.
+            What::Speech(_, to) if *live.driver.speech() != to => {
+                return self.over(Report::Failed(ELSEWHERE.into()));
+            }
+            What::Speech(what, to) => Command::Speech { what, to },
+        };
+        live.unread = matches!(command, Command::Speech { .. });
+        match live.driver.send(command) {
             Ok(events) => self.hear(events),
             Err(why) => self.over(Report::Failed(why)),
         }
@@ -581,7 +626,14 @@ impl<C: Connect> Worker<C> {
                     return;
                 }
                 // Tasks come and go inside one request; `Idle` is its end.
-                E::Closed(Ok(())) | E::Created(_) | E::Task { .. } => continue,
+                E::Task { title, .. } => match &mut self.live {
+                    Some(live) if live.unread && !title.trim().is_empty() => {
+                        live.unread = false;
+                        Report::Heard(title)
+                    }
+                    _ => continue,
+                },
+                E::Closed(Ok(())) | E::Created(_) => continue,
                 E::Confirm(confirm::Event::Asked { id, summary, wait }) => {
                     Report::Question(Question { id, summary, wait })
                 }
@@ -805,6 +857,123 @@ mod tests {
             owner_token: Some(Secret::new("k".repeat(64)).unwrap()),
             ..ready(1)
         })));
+    }
+
+    fn voice() -> Speech {
+        Speech::To("OpenAI".into())
+    }
+
+    /// Half a second.
+    fn recording() -> Arc<Recording> {
+        let mut said = Recording::default();
+        said.push(&[7, 1].repeat(12_000));
+        Arc::new(said)
+    }
+
+    /// A spoken request, with a brain that proves the app started it.
+    fn spoken(w: &mut Worker<Stage>, run: u64, proves: bool) {
+        w.stops.asked(run);
+        w.on(Msg::Ask(Job {
+            what: What::Speech(recording(), voice()),
+            ..job(run, Mode::DryRun)
+        }));
+        w.on(Msg::Brain(Status::For(run)));
+        w.on(Msg::Brain(Status::Ready(Ready {
+            owner_token: proves.then(|| Secret::new("k".repeat(64)).unwrap()),
+            ..ready(1)
+        })));
+    }
+
+    #[test]
+    fn what_was_said_is_sent_read_back_and_done() {
+        let stage = Stage::default();
+        stage.hears("openai:a-voice");
+        let (mut w, heard) = worker(&stage);
+        spoken(&mut w, 1, true);
+        turns(&mut w, &stage);
+        assert_eq!((stage.sound(), stage.requests()), (24_000, vec!["(said)".to_string()]));
+        let read = |heard: &Heard| {
+            let is = |(_, r): &&(u64, Report)| *r == Report::Heard("a task".into());
+            heard.borrow().iter().filter(is).count()
+        };
+        assert_eq!(read(&heard), 1, "once: {heard:?}");
+        assert_eq!(ends(&heard), [(1, Report::Done)]);
+        // Typed next, in the same session: there is nothing to read back.
+        w.on(Msg::Ask(Job {
+            what: What::Text("more".into()),
+            ..job(2, Mode::DryRun)
+        }));
+        w.on(Msg::Brain(Status::For(2)));
+        w.on(Msg::Brain(Status::Ready(Ready {
+            owner_token: Some(Secret::new("k".repeat(64)).unwrap()),
+            ..ready(1)
+        })));
+        turns(&mut w, &stage);
+        assert_eq!((read(&heard), stage.opened()), (1, 1));
+        assert_eq!(ends(&heard).last(), Some(&(2, Report::Done)));
+    }
+
+    #[test]
+    fn a_voice_never_reaches_a_brain_that_sends_it_elsewhere() {
+        for (stt, proves) in [
+            ("gemini:a-voice", true),
+            ("off", true),
+            ("whisper-local", true),
+            ("openai:a-voice", false),
+        ] {
+            let stage = Stage::default();
+            stage.hears(stt);
+            let (mut w, heard) = worker(&stage);
+            spoken(&mut w, 1, proves);
+            turns(&mut w, &stage);
+            assert_eq!((stage.sound(), stage.requests().len()), (0, 0), "{stt}");
+            assert_eq!(ends(&heard), [(1, Report::Failed(ELSEWHERE.into()))], "{stt}");
+            assert_eq!(stage.frames(), 0, "{stt}: not even a picture");
+        }
+    }
+
+    #[test]
+    fn what_is_said_during_a_task_goes_to_that_task_or_nowhere() {
+        let stage = Stage::default();
+        stage.hears("openai:a-voice");
+        stage.hold(true);
+        let (mut w, heard) = worker(&stage);
+        let say = |w: &mut Worker<Stage>, run: u64| {
+            w.on(Msg::Speak {
+                run,
+                what: recording(),
+                to: voice(),
+            })
+        };
+        let notes = |heard: &Heard| {
+            let is = |(_, r): &&(u64, Report)| matches!(r, Report::Note(n) if n.contains("not heard"));
+            heard.borrow().iter().filter(is).count()
+        };
+        w.on(Msg::Ask(job(1, Mode::DryRun)));
+        say(&mut w, 1);
+        assert_eq!((notes(&heard), stage.sound()), (1, 0), "its brain is not there yet");
+        spoken(&mut w, 2, true);
+        turns(&mut w, &stage);
+        assert_eq!(stage.sound(), 24_000);
+        say(&mut w, 1);
+        assert_eq!((notes(&heard), stage.sound()), (2, 24_000), "that one is over");
+        stage.active();
+        turns(&mut w, &stage);
+        say(&mut w, 2);
+        assert_eq!((notes(&heard), stage.sound()), (2, 48_000));
+        assert_eq!(ends(&heard), [(1, Report::Stopped)], "it goes on");
+    }
+
+    #[test]
+    fn a_stop_before_the_session_sends_no_word() {
+        let stage = Stage::default();
+        stage.hears("openai:a-voice");
+        let (mut w, heard) = worker(&stage);
+        let stops = w.stops.clone();
+        stage.when_opening(move || stops.stop(1));
+        spoken(&mut w, 1, true);
+        turns(&mut w, &stage);
+        assert_eq!((stage.sound(), ends(&heard)), (0, vec![(1, Report::Stopped)]));
     }
 
     #[test]

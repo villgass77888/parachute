@@ -38,7 +38,8 @@ pub fn named(settings: &Settings, folder: PathBuf) -> Result<Launch, String> {
         // "none" and "fake" would be no check at all: those are the one here too.
         decider: Some(settings.decider.clone())
             .filter(|d| !["", "local", "heuristic", "none", "fake"].contains(&vendor(d).as_str())),
-        stt: Some(settings.stt.clone()).filter(|s| !["", "off", "none"].contains(&vendor(s).as_str())),
+        // Only one the user agreed may hear them.
+        stt: settings.voice.engine(&|vendor| settings.base_urls.get(vendor).cloned()),
         base_urls: settings.base_urls.clone(),
         keys: Default::default(),
         folder,
@@ -444,6 +445,8 @@ fn watch<H: Host>(mut host: H, inbox: &Receiver<Event>, cancel: &AtomicBool, rep
 mod tests {
     use super::*;
     use crate::secrets::Fake;
+    use crate::voice::Voice;
+    use freefall_client_core::disclosure::Speech;
     use std::sync::mpsc;
 
     fn made_up(word: &str) -> Secret {
@@ -500,7 +503,17 @@ mod tests {
         assert_eq!(l.keys.keys().collect::<Vec<_>>(), ["CLAUDE_API_KEY"]);
         assert_eq!(l.recipients(), ["Anthropic"]);
         s.decider = "gemini-decision:a-check".into();
-        s.stt = "openai:a-voice".into();
+        s.voice = Voice {
+            on: true,
+            stt: "openai:a-voice".into(),
+            agreed: None,
+        };
+        assert_eq!(
+            launch(&s, &store, "f".into()).unwrap().stt,
+            None,
+            "no yes to the microphone"
+        );
+        s.voice.agreed = Some(Speech::To("OpenAI".into()));
         let l = launch(&s, &store, "f".into()).unwrap();
         assert_eq!(
             l.keys.keys().collect::<Vec<_>>(),

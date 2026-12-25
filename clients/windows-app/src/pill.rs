@@ -34,6 +34,8 @@ pub enum How {
     Closed,
     /// It could not be shown.
     NotShown,
+    /// The user began to talk instead.
+    Talk,
 }
 
 impl How {
@@ -44,6 +46,7 @@ impl How {
             How::Cancel => "Cancel was clicked",
             How::Closed => "its window was closed",
             How::NotShown => "it could not be shown",
+            How::Talk => "the user began to talk instead",
         }
     }
 }

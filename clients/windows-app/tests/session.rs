@@ -26,7 +26,7 @@ use freefall_windows_app::brain_log::Log;
 use freefall_windows_app::consent::Consent;
 use freefall_windows_app::pill::How;
 use freefall_windows_app::screens::{self, Shared};
-use freefall_windows_app::session::{Job, Msg, Plan, Report, Scope, Sessions, Told, plan};
+use freefall_windows_app::session::{Job, Msg, Plan, Report, Scope, Sessions, Told, What, plan};
 use freefall_windows_app::settings::{self, Capture, Settings};
 use freefall_windows_app::shell::{Effect, Event as Happened, Shell};
 use freefall_windows_app::supervisor::{self, ASKED, Event, Ready, RealHost, Status, Supervisor};
@@ -211,7 +211,7 @@ fn sessions(folder: &Folder) -> (Sessions, Receiver<Told>) {
 fn job(run: u64, plan: Plan) -> Job {
     Job {
         run,
-        text: "fill in the name and press the button".into(),
+        what: What::Text("fill in the name and press the button".into()),
         plan,
         names: Launch {
             planner: "fake:scripted".into(),
@@ -990,9 +990,9 @@ impl Desk {
                     assert!(hide);
                     ask_box::leave(&sent, hide);
                 }
-                Effect::Run { run, text, plan } => {
+                Effect::Run { run, what, plan } => {
                     assert!(!shown(self.ask_box), "it hides first");
-                    self.sessions.ask(Job { text, ..job(run, plan) });
+                    self.sessions.ask(Job { what, ..job(run, plan) });
                     inbox.send(Msg::Brain(Status::For(run))).unwrap();
                     inbox.send(Msg::Brain(Status::Ready(self.ready.clone()))).unwrap();
                 }

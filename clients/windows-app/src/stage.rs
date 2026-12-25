@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use freefall_client_core::driver::{Driver, Event, Hooks, OpenError};
 use freefall_client_core::fakes::{self, FakeHandles, OverlayHandles, Shown};
+use freefall_client_core::media::{self, MediaKind};
 use freefall_client_core::owner;
 use freefall_client_core::privacy::{CaptureScope, TargetBinding};
 use freefall_client_core::protocol::{Mode, encode, ev};
@@ -18,14 +19,14 @@ use serde_json::{Value, json};
 
 use crate::consent::Consent;
 use crate::screens::Shared;
-use crate::session::{self, Connect, Job, Plan, Scope};
+use crate::session::{self, Connect, Job, Plan, Scope, What};
 use crate::supervisor::Ready;
 
 /// A request in `mode`.
 pub fn job(run: u64, mode: Mode) -> Job {
     Job {
         run,
-        text: format!("request {run}"),
+        what: What::Text(format!("request {run}")),
         plan: Plan {
             mode,
             scope: Scope::Screen(Shared::default()),
@@ -64,6 +65,10 @@ struct Played {
     /// What it heard about its drawings: `paused`, `cleared` and so on.
     drawings: RefCell<Vec<String>>,
     provider: RefCell<Option<String>>,
+    /// The brain's speech-to-text; None: off.
+    stt: RefCell<Option<String>>,
+    /// How much of the user's voice it got.
+    sound: Cell<usize>,
     refuse: RefCell<Option<String>>,
     /// Requests that are not answered yet.
     hold: Cell<bool>,
@@ -145,6 +150,28 @@ impl Stage {
         *self.0.provider.borrow_mut() = Some(spec.into());
     }
 
+    /// What the brain says turns speech into text.
+    pub fn hears(&self, stt: &str) {
+        *self.0.stt.borrow_mut() = Some(stt.into());
+    }
+
+    /// The bytes of the user's voice that reached the brain.
+    pub fn sound(&self) -> usize {
+        self.read();
+        self.0.sound.get()
+    }
+
+    /// The brain begins with what it was asked.
+    pub fn active(&self) {
+        if let Some(o) = self.0.opened.borrow_mut().last_mut() {
+            say(
+                &mut o.brain,
+                ev::TASK_UPDATED,
+                json!({"task_id": 1, "state": "active", "title": "a task"}),
+            );
+        }
+    }
+
     pub fn refuse(&self, why: &str) {
         *self.0.refuse.borrow_mut() = Some(why.into());
     }
@@ -210,7 +237,12 @@ impl Stage {
             while let Ok(Some(got)) = o.brain.recv(Duration::ZERO) {
                 let text = match got {
                     Incoming::Text(text) => text,
-                    Incoming::Binary(_) => continue,
+                    Incoming::Binary(b) => {
+                        if let Ok((MediaKind::AudioIn, _, _, sound)) = media::decode(&b) {
+                            self.0.sound.set(self.0.sound.get() + sound.len());
+                        }
+                        continue;
+                    }
                     Incoming::Closed => {
                         o.closed = true;
                         break;
@@ -222,6 +254,10 @@ impl Stage {
                     Some(ev::INPUT_TEXT_APPEND) => {
                         let text = v["data"]["text"].as_str().unwrap_or_default();
                         self.0.requests.borrow_mut().push(text.into());
+                        self.0.open.set(self.0.open.get() + 1);
+                    }
+                    Some(ev::INPUT_AUDIO_END) => {
+                        self.0.requests.borrow_mut().push("(said)".into());
                         self.0.open.set(self.0.open.get() + 1);
                     }
                     Some(ev::CONFIRM_REPLY) => {
@@ -279,8 +315,8 @@ impl Connect for Stage {
     fn connect(&mut self, job: &Job, ready: &Ready) -> Result<(Driver<MemTransport>, Vec<Event>), OpenError> {
         let (ours, mut brain) = mem_pair();
         let provider = self.0.provider.borrow().clone().unwrap_or(job.names.planner.clone());
-        let created =
-            json!({"session": "s_1", "brain": "stage", "provider": provider, "decider": "local", "stt": "off"});
+        let stt = self.0.stt.borrow().clone().unwrap_or("off".into());
+        let created = json!({"session": "s_1", "brain": "stage", "provider": provider, "decider": "local", "stt": stt});
         // A brain with a token proves it, once it has the client's nonce.
         let token = ready.owner_token.as_ref().map(|t| t.expose().to_string());
         let proves = match token {
@@ -304,14 +340,16 @@ impl Connect for Stage {
         if let Some(act) = self.0.when_opening.borrow_mut().take() {
             act();
         }
-        // The first yes was given, to no one outside this computer.
+        // The first yes was given, to no one but who hears the user.
         let folder = std::env::temp_dir().join(format!(
             "parachute-stage-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
         let consent = folder.join("consent.json");
-        Consent::new(consent.clone()).record(&[]).map_err(OpenError::Failed)?;
+        Consent::new(consent.clone())
+            .record(&["OpenAI".into(), "Google".into()])
+            .map_err(OpenError::Failed)?;
         let cfg = session::config(&job.plan, scope, ready);
         let hooks = Hooks {
             consent: Consent::gate(consent),

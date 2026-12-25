@@ -64,8 +64,19 @@ pub const DEFAULT_OPEN: Hotkey = Hotkey {
     vk: 0x20,
 };
 
-/// Both shortcuts as the settings take them. The second may be left out.
-pub fn both(open: &str, stop: &str) -> Result<(Hotkey, Option<Hotkey>), String> {
+/// Held while the user talks.
+pub const DEFAULT_TALK: Hotkey = Hotkey {
+    modifiers: MOD_CONTROL | MOD_SHIFT,
+    vk: 0x20,
+};
+/// For when the others are taken by Parachute itself.
+pub const SPARE_TALK: Hotkey = Hotkey {
+    modifiers: MOD_ALT | MOD_SHIFT,
+    vk: 0x20,
+};
+
+/// The shortcuts as the settings take them. The second may be left out.
+pub fn all(open: &str, stop: &str, talk: &str) -> Result<(Hotkey, Option<Hotkey>, Hotkey), String> {
     let wrong = |name: &str, why: String| format!("{name}: {why}.");
     let open = Hotkey::parse(open).map_err(|why| wrong("Open Parachute", why))?;
     let stop = match stop.trim() {
@@ -75,7 +86,11 @@ pub fn both(open: &str, stop: &str) -> Result<(Hotkey, Option<Hotkey>), String> 
     if stop == Some(open) {
         return Err(wrong("Stop a task", format!("{open} opens Parachute already")));
     }
-    Ok((open, stop))
+    let talk = Hotkey::parse(talk).map_err(|why| wrong("Hold to talk", why))?;
+    if talk == open || stop == Some(talk) {
+        return Err(wrong("Hold to talk", format!("{talk} does something else already")));
+    }
+    Ok((open, stop, talk))
 }
 
 impl Hotkey {
@@ -190,16 +205,24 @@ mod tests {
     }
 
     #[test]
-    fn both_shortcuts_are_read_together() {
+    fn the_shortcuts_are_read_together() {
         let stop = Hotkey::parse("Ctrl+Alt+S").unwrap();
-        assert_eq!(both("ctrl+alt+space", " "), Ok((DEFAULT_OPEN, None)));
-        assert_eq!(both("Ctrl+Alt+Space", "ctrl+alt+s"), Ok((DEFAULT_OPEN, Some(stop))));
+        let talk = "ctrl+shift+space";
+        assert_eq!(all("ctrl+alt+space", " ", talk), Ok((DEFAULT_OPEN, None, DEFAULT_TALK)));
+        assert_eq!(
+            all("Ctrl+Alt+Space", "ctrl+alt+s", talk),
+            Ok((DEFAULT_OPEN, Some(stop), DEFAULT_TALK))
+        );
+        for taken in ["alt+ctrl+space", "Ctrl+Alt+S", ""] {
+            let e = all("Ctrl+Alt+Space", "ctrl+alt+s", taken).unwrap_err();
+            assert!(e.contains("Hold to talk"), "{e}");
+        }
         for (open, stop, why) in [
             ("", "", "Open Parachute"),
             ("Ctrl+Alt+Space", "Esc", "Stop a task: Esc is the stop key"),
             ("Ctrl+Alt+Space", "alt+ctrl+space", "opens Parachute already"),
         ] {
-            let e = both(open, stop).unwrap_err();
+            let e = all(open, stop, talk).unwrap_err();
             assert!(e.contains(why), "{e}");
         }
     }

@@ -191,6 +191,35 @@ fn recipients_with_jobs(
     to
 }
 
+/// Where what the user says goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Speech {
+    /// The brain has nothing that turns speech into text.
+    Off,
+    /// It stays on this computer.
+    Here,
+    To(String),
+}
+
+/// Who `stt`, a speech-to-text spec, sends the user's voice to.
+pub fn speech_to(stt: &str, base_url: &dyn Fn(&str) -> Option<String>) -> Speech {
+    let vendor = stt.split(':').next().unwrap_or("").trim().to_ascii_lowercase();
+    match vendor.as_str() {
+        "" | "off" | "none" => Speech::Off,
+        _ => recipient(stt, base_url).map_or(Speech::Here, Speech::To),
+    }
+}
+
+/// [`speech_to`] for what this brain reports. One that does not say has no
+/// speech: no one is guessed where a voice would go.
+pub fn speech(created: &SessionCreated, base_url: &dyn Fn(&str) -> Option<String>) -> Speech {
+    match created.stt.as_deref().map(|stt| speech_to(stt, base_url)) {
+        None => Speech::Off,
+        Some(Speech::To(_)) if created.voice_local == Some(true) => Speech::Here,
+        Some(speech) => speech,
+    }
+}
+
 /// The hosted services the brain sends to, as the consent step names them.
 /// Empty when everything stays on this computer.
 pub fn recipients(created: &SessionCreated, base_url: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
@@ -232,6 +261,20 @@ mod tests {
             voice_local: Some(voice_local),
             owner_proof: None,
         }
+    }
+
+    #[test]
+    fn where_a_voice_goes() {
+        let to = |stt: &str, local| speech(&created("fake:demo", "local", stt, local), &none);
+        assert_eq!(to("openai:a-model", false), Speech::To("OpenAI".into()));
+        assert_eq!(to("off", false), Speech::Off);
+        assert_eq!(to(" ", true), Speech::Off);
+        assert_eq!(to("local:a-model", false), Speech::Here);
+        // The brain keeps voice here whatever its setting names.
+        assert_eq!(to("openai:a-model", true), Speech::Here);
+        let mut old = created("fake:demo", "local", "openai:a-model", false);
+        old.stt = None;
+        assert_eq!(speech(&old, &none), Speech::Off, "not said: no voice goes there");
     }
 
     #[test]

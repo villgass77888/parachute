@@ -1,4 +1,5 @@
-//! The app's settings: `%APPDATA%\Parachute\settings.json`. Never a key.
+//! The app's settings: `%APPDATA%\Parachute\settings.json`. Never a key. The
+//! yes to the microphone counts only with its seal ([`crate::voice`]).
 //!
 //! A file that cannot be read, or that another version wrote, gives the
 //! defaults. So does each single value that makes no sense. The defaults that
@@ -10,11 +11,14 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
+use freefall_client_core::disclosure::Speech;
 use freefall_client_core::protocol::Mode;
 use serde_json::{Value, json};
 
-use crate::hotkey::{DEFAULT_OPEN, Hotkey};
+use crate::hotkey::{DEFAULT_OPEN, DEFAULT_TALK, Hotkey, SPARE_TALK};
+use crate::secrets::SecretStore;
 use crate::session;
+use crate::voice::Voice;
 
 const VERSION: u64 = 1;
 /// How many apps the picker remembers.
@@ -50,7 +54,7 @@ pub struct Settings {
     /// The planner, `vendor:model`.
     pub provider: Option<String>,
     pub decider: String,
-    pub stt: String,
+    pub voice: Voice,
     /// Vendor to address.
     pub base_urls: BTreeMap<String, String>,
     pub hide_password_managers: bool,
@@ -59,6 +63,8 @@ pub struct Settings {
     pub drive_consent: bool,
     pub hotkey_open: Hotkey,
     pub hotkey_stop: Option<Hotkey>,
+    /// Held while the user talks.
+    pub hotkey_talk: Hotkey,
     pub auto_start_brain: bool,
     pub launch_at_login: bool,
     pub draw: bool,
@@ -74,7 +80,7 @@ impl Default for Settings {
             display: Display::Auto,
             provider: None,
             decider: "local".into(),
-            stt: "off".into(),
+            voice: Voice::default(),
             base_urls: BTreeMap::new(),
             hide_password_managers: true,
             confirm_risky: true,
@@ -82,6 +88,7 @@ impl Default for Settings {
             drive_consent: false,
             hotkey_open: DEFAULT_OPEN,
             hotkey_stop: None,
+            hotkey_talk: DEFAULT_TALK,
             auto_start_brain: true,
             launch_at_login: false,
             draw: true,
@@ -94,14 +101,22 @@ fn text(v: &Value) -> Option<String> {
 }
 
 impl Settings {
-    /// None when the file is no settings file of this version.
-    fn from_json(file: &str) -> Option<Settings> {
+    /// Where the user's voice goes. None: the microphone stays closed.
+    pub fn speech(&self) -> Option<Speech> {
+        self.voice.goes_to(&|vendor| self.base_urls.get(vendor).cloned())
+    }
+
+    /// None when the file is no settings file of this version. The second value
+    /// is what the user should know. An older file's `stt` is no yes to the
+    /// microphone, so it is not read.
+    fn from_json(file: &str, keys: &dyn SecretStore) -> Option<(Settings, Option<String>)> {
         let v: Value = serde_json::from_str(file).ok()?;
         if v["version"].as_u64() != Some(VERSION) {
             return None;
         }
         let d = Settings::default();
         let yes = |name: &str, default: bool| v[name].as_bool().unwrap_or(default);
+        let (voice, changed) = Voice::from_json(&v["voice"], keys);
         let mut s = Settings {
             mode: serde_json::from_value(v["mode"].clone()).unwrap_or(d.mode),
             capture: match v["capture"].as_str() {
@@ -119,7 +134,7 @@ impl Settings {
             },
             provider: text(&v["provider"]),
             decider: text(&v["decider"]).unwrap_or(d.decider),
-            stt: text(&v["stt"]).unwrap_or(d.stt),
+            voice,
             base_urls: v["base_urls"]
                 .as_object()
                 .map(|urls| urls.iter().filter_map(|(k, v)| Some((k.clone(), text(v)?))).collect())
@@ -136,6 +151,10 @@ impl Settings {
                 .and_then(|k| Hotkey::parse(k).ok())
                 .unwrap_or(d.hotkey_open),
             hotkey_stop: v["hotkey_stop"].as_str().and_then(|k| Hotkey::parse(k).ok()),
+            hotkey_talk: v["hotkey_talk"]
+                .as_str()
+                .and_then(|k| Hotkey::parse(k).ok())
+                .unwrap_or(d.hotkey_talk),
             auto_start_brain: yes("auto_start_brain", d.auto_start_brain),
             launch_at_login: yes("launch_at_login", d.launch_at_login),
             draw: yes("draw", d.draw),
@@ -145,13 +164,20 @@ impl Settings {
         if s.hotkey_stop == Some(s.hotkey_open) {
             s.hotkey_stop = None;
         }
+        // The talk keys give way: the others open Parachute and stop it.
+        if s.hotkey_talk == s.hotkey_open || s.hotkey_stop == Some(s.hotkey_talk) {
+            s.hotkey_talk = [DEFAULT_TALK, DEFAULT_OPEN, SPARE_TALK]
+                .into_iter()
+                .find(|k| *k != s.hotkey_open && s.hotkey_stop != Some(*k))
+                .unwrap_or(SPARE_TALK);
+        }
         if s.mode == Mode::Drive && !s.drive_consent {
             s.mode = d.mode;
         }
-        Some(s)
+        Some((s, changed))
     }
 
-    fn to_json(&self) -> String {
+    fn to_json(&self, keys: &dyn SecretStore) -> Result<String, String> {
         let v = json!({
             "version": VERSION,
             "mode": self.mode,
@@ -161,7 +187,7 @@ impl Settings {
             "display": match &self.display { Display::Auto => "auto", Display::Path(path) => path },
             "provider": self.provider,
             "decider": self.decider,
-            "stt": self.stt,
+            "voice": self.voice.to_json(keys)?,
             "base_urls": self.base_urls,
             "hide_password_managers": self.hide_password_managers,
             "confirm_risky": self.confirm_risky,
@@ -169,11 +195,12 @@ impl Settings {
             "drive_consent": self.drive_consent,
             "hotkey_open": self.hotkey_open.to_string(),
             "hotkey_stop": self.hotkey_stop.map(|k| k.to_string()),
+            "hotkey_talk": self.hotkey_talk.to_string(),
             "auto_start_brain": self.auto_start_brain,
             "launch_at_login": self.launch_at_login,
             "draw": self.draw,
         });
-        format!("{v:#}\n")
+        Ok(format!("{v:#}\n"))
     }
 
     /// Put `app` first in the picker's list.
@@ -191,6 +218,8 @@ fn asks_for_drive(file: &str) -> bool {
 /// The settings file and what is in it.
 pub struct Store {
     path: PathBuf,
+    /// Where the key of the seal is.
+    keys: Box<dyn SecretStore>,
     /// There is a file this version cannot read: it is kept, not overwritten.
     foreign: bool,
 }
@@ -198,15 +227,15 @@ pub struct Store {
 impl Store {
     /// Never fails: at worst these are the defaults, and the second value
     /// says why.
-    pub fn open(path: PathBuf) -> (Store, Settings, Option<String>) {
+    pub fn open(path: PathBuf, keys: Box<dyn SecretStore>) -> (Store, Settings, Option<String>) {
         let mut foreign = true;
         let (settings, problem) = match fs::read_to_string(&path) {
-            Ok(file) => match Settings::from_json(&file) {
-                Some(s) => {
+            Ok(file) => match Settings::from_json(&file, &*keys) {
+                Some((s, changed)) => {
                     foreign = false;
                     let lost = s.mode != Mode::Drive && asks_for_drive(&file);
                     let why = session::no_drive(&s).filter(|_| lost);
-                    (s, why.map(session::dry_run_instead))
+                    (s, why.map(session::dry_run_instead).or(changed))
                 }
                 None => (
                     Settings::default(),
@@ -225,12 +254,13 @@ impl Store {
                 )),
             ),
         };
-        (Store { path, foreign }, settings, problem)
+        (Store { path, keys, foreign }, settings, problem)
     }
 
     /// The whole file or none of it: written next to the old one, then renamed.
     pub fn save(&mut self, settings: &Settings) -> Result<(), String> {
         let fail = |e: std::io::Error| format!("the settings were not saved: {}", e.kind());
+        let text = settings.to_json(&*self.keys)?;
         let folder = self.path.parent().ok_or("the settings have no folder")?;
         fs::create_dir_all(folder).map_err(fail)?;
         if self.foreign {
@@ -239,7 +269,7 @@ impl Store {
         }
         let next = self.path.with_extension("tmp");
         let mut file = fs::File::create(&next).map_err(fail)?;
-        file.write_all(settings.to_json().as_bytes())
+        file.write_all(text.as_bytes())
             .and_then(|()| file.sync_all())
             .map_err(fail)?;
         drop(file);
@@ -255,6 +285,21 @@ pub fn path(app_data: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::secrets::Fake;
+    use std::rc::Rc;
+
+    /// With a key store that stays the same for a whole test.
+    fn open_with(path: PathBuf, keys: &Rc<Fake>) -> (Store, Settings, Option<String>) {
+        Store::open(path, Box::new(keys.clone()))
+    }
+
+    fn open(path: PathBuf) -> (Store, Settings, Option<String>) {
+        open_with(path, &Rc::default())
+    }
+
+    fn read(file: &str) -> Settings {
+        Settings::from_json(file, &Fake::default()).unwrap().0
+    }
 
     /// A folder of its own for one test, removed at the end.
     struct Folder(PathBuf);
@@ -289,7 +334,11 @@ mod tests {
             display: Display::Path(r"\\?\DISPLAY#ABC1234#5&1&0&UID256#{0}".into()),
             provider: Some("ollama:a-model".into()),
             decider: "openai:a-model".into(),
-            stt: "local".into(),
+            voice: Voice {
+                on: true,
+                stt: "gemini:a-model".into(),
+                agreed: Some(Speech::To("Google".into())),
+            },
             base_urls: [("ollama".to_string(), "http://127.0.0.1:11434/v1".to_string())].into(),
             hide_password_managers: false,
             confirm_risky: false,
@@ -297,6 +346,7 @@ mod tests {
             drive_consent: true,
             hotkey_open: Hotkey::parse("Ctrl+Shift+F9").unwrap(),
             hotkey_stop: Hotkey::parse("Ctrl+Shift+F10").ok(),
+            hotkey_talk: Hotkey::parse("Ctrl+Shift+F11").unwrap(),
             auto_start_brain: false,
             launch_at_login: true,
             draw: false,
@@ -309,7 +359,7 @@ mod tests {
         assert_eq!(s.mode, Mode::DryRun);
         assert!(!s.drive_consent && s.confirm_risky && s.hide_password_managers);
         assert_eq!((s.confirm_wait_s, s.provider, s.decider), (3, None, "local".into()));
-        assert_eq!((s.launch_at_login, s.stt), (false, "off".into()));
+        assert!(!s.launch_at_login && !s.voice.on && s.voice.agreed.is_none());
         // The Mac app's own lines, so a change there is noticed here.
         let mac = include_str!("../../../app/Sources/FreefallApp/AppState.swift");
         for line in [
@@ -326,11 +376,13 @@ mod tests {
     #[test]
     fn what_was_saved_comes_back() {
         let f = Folder::new("round-trip");
-        let (mut store, s, problem) = Store::open(f.file());
+        let keys = Rc::default();
+        let (mut store, s, problem) = open_with(f.file(), &keys);
         assert_eq!((s, problem), (Settings::default(), None), "no file yet");
         for s in [chosen(), Settings::default()] {
             store.save(&s).unwrap();
-            assert_eq!(Store::open(f.file()).1, s);
+            let (_, again, problem) = open_with(f.file(), &keys);
+            assert_eq!((again, problem), (s, None));
         }
         let left: Vec<_> = fs::read_dir(f.file().parent().unwrap()).unwrap().collect();
         assert_eq!(left.len(), 1, "no temp file stays: {left:?}");
@@ -349,31 +401,30 @@ mod tests {
         ] {
             let f = Folder::new(name);
             f.write(text);
-            let (mut store, s, problem) = Store::open(f.file());
+            let (mut store, s, problem) = open(f.file());
             assert_eq!(s, Settings::default(), "{name}");
             assert!(problem.is_some(), "{name}: it says so");
             store.save(&s).unwrap();
             let old = f.file().with_extension("old.json");
             assert_eq!(fs::read_to_string(old).unwrap(), text, "{name}");
-            assert_eq!(Store::open(f.file()).2, None, "{name}");
+            assert_eq!(open(f.file()).2, None, "{name}");
         }
     }
 
     #[test]
     fn a_value_that_makes_no_sense_is_the_default_and_the_rest_stays() {
-        let s = Settings::from_json(
+        let s = read(
             r#"{"version": 1, "mode": "fast", "capture": 3, "display": 0, "confirm_risky": "no", "confirm_wait_s": 99,
                 "hide_password_managers": 0, "drive_consent": 1, "hotkey_open": "Esc", "hotkey_stop": "A",
                 "decider": "", "provider": "ollama:a-model"}"#,
-        )
-        .unwrap();
+        );
         let want = Settings {
             provider: Some("ollama:a-model".into()),
             confirm_wait_s: 10,
             ..Settings::default()
         };
         assert_eq!(s, want);
-        let wait = |n: &str| Settings::from_json(&format!("{{\"version\": 1, \"confirm_wait_s\": {n}}}")).unwrap();
+        let wait = |n: &str| read(&format!("{{\"version\": 1, \"confirm_wait_s\": {n}}}"));
         assert_eq!(
             ["0", "-5", "1", "10", "11"].map(|n| wait(n).confirm_wait_s),
             [1, 1, 1, 10, 10]
@@ -381,12 +432,21 @@ mod tests {
     }
 
     #[test]
+    fn an_old_file_or_a_typed_yes_leaves_the_microphone_off() {
+        assert!(!read(r#"{"version": 1, "stt": "openai:a-voice"}"#).voice.on);
+        let f = Folder::new("voice");
+        f.write(r#"{"version": 1, "confirm_wait_s": 7, "voice": {"on": true, "stt": "openai:a", "agreed": {"to": "OpenAI"}}}"#);
+        let (_, s, problem) = open(f.file());
+        assert_eq!((s.voice.on, s.voice.agreed, s.confirm_wait_s), (false, None, 7));
+        assert!(problem.unwrap().contains("voice is off"));
+    }
+
+    #[test]
     fn drive_without_its_consent_is_dry_run() {
         let mode = |consent: bool| {
-            Settings::from_json(&format!(
+            read(&format!(
                 "{{\"version\": 1, \"mode\": \"drive\", \"drive_consent\": {consent}}}"
             ))
-            .unwrap()
             .mode
         };
         assert_eq!((mode(false), mode(true)), (Mode::DryRun, Mode::Drive));
@@ -396,18 +456,38 @@ mod tests {
     fn a_file_that_asks_for_drive_without_the_consent_says_so_and_is_kept() {
         let f = Folder::new("drive");
         f.write(r#"{"version": 1, "mode": "drive", "confirm_wait_s": 7}"#);
-        let (mut store, s, problem) = Store::open(f.file());
+        let (mut store, s, problem) = open(f.file());
         assert_eq!((s.mode, s.drive_consent, s.confirm_wait_s), (Mode::DryRun, false, 7));
         assert!(problem.unwrap().ends_with("Dry-run is used instead."));
         store.save(&s).unwrap();
         assert!(!f.file().with_extension("old.json").exists(), "it was ours");
-        assert_eq!(Store::open(f.file()).2, None);
+        assert_eq!(open(f.file()).2, None);
     }
 
     #[test]
     fn one_shortcut_does_one_thing() {
-        let s = Settings::from_json(r#"{"version": 1, "hotkey_open": "Ctrl+Alt+Q", "hotkey_stop": "Alt+Ctrl+Q"}"#);
-        assert_eq!(s.unwrap().hotkey_stop, None);
+        let s = read(r#"{"version": 1, "hotkey_open": "Ctrl+Alt+Q", "hotkey_stop": "Alt+Ctrl+Q"}"#);
+        assert_eq!(s.hotkey_stop, None);
+        let with = |open: &str, stop: &str, talk: &str| {
+            read(&format!(
+                r#"{{"version": 1, "hotkey_open": "{open}", "hotkey_stop": "{stop}", "hotkey_talk": "{talk}"}}"#
+            ))
+        };
+        for (open, stop, talk) in [
+            ("Ctrl+Alt+Q", "", "Ctrl+Alt+Q"),
+            ("Ctrl+Alt+Q", "Ctrl+Alt+W", "Ctrl+Alt+W"),
+            ("Ctrl+Shift+Space", "Ctrl+Alt+Space", "Ctrl+Alt+Space"),
+        ] {
+            let s = with(open, stop, talk);
+            assert!(
+                s.hotkey_talk != s.hotkey_open && s.hotkey_stop != Some(s.hotkey_talk),
+                "{s:?}"
+            );
+        }
+        assert_eq!(
+            with("Ctrl+Alt+Q", "", "Ctrl+Alt+W").hotkey_talk.to_string(),
+            "Ctrl+Alt+W"
+        );
     }
 
     #[test]

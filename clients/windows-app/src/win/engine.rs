@@ -188,6 +188,15 @@ impl Engine {
         let run = job.run;
         // Before the supervisor hears of it: its answer must find the request.
         self.sessions.ask(job);
+        self.supervise([Event::For(run), brain]);
+    }
+
+    /// A brain for a request that may come. No session is opened.
+    pub fn warm(&self, brain: Event) {
+        self.supervise([brain]);
+    }
+
+    fn supervise(&self, events: impl IntoIterator<Item = Event>) {
         let mut supervisor = self.brain();
         let supervisor = supervisor.get_or_insert_with(|| {
             let host = RealHost {
@@ -200,8 +209,9 @@ impl Engine {
                 let _ = inbox.send(Msg::Brain(status));
             })
         });
-        supervisor.send(Event::For(run));
-        supervisor.send(brain);
+        for event in events {
+            supervisor.send(event);
+        }
     }
 
     pub fn stop(&self, run: u64) {

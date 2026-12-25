@@ -22,6 +22,8 @@ pub struct View {
     pub answer: String,
     pub problem: Option<String>,
     pub retry: bool,
+    /// What the button that opens the microphone says.
+    pub talk: &'static str,
     pub shortcut: String,
 }
 
