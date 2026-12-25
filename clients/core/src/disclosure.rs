@@ -34,7 +34,7 @@ fn company(vendor: &str) -> Option<&'static str> {
         "openai" | "openai-responses" | "openai-realtime" | "realtime" | "openai-decisions" | "decisions"
         | "chatgpt" | "codex" => "OpenAI",
         "anthropic" | "claude" => "Anthropic",
-        "gemini" | "google" | "gemini-live" | "gemini-computer-use" => "Google",
+        "gemini" | "google" | "gemini-decision" | "gemini-live" | "gemini-duplex" | "gemini-computer-use" => "Google",
         "deepseek" => "DeepSeek",
         "dashscope" | "qwen" | "qwen-omni" => "Alibaba Cloud",
         "vercel" => "Vercel",
@@ -90,6 +90,11 @@ fn host(url: &str) -> &str {
 
 fn is_loopback(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// `url` leads to this computer, so what goes there does not leave it.
+pub fn on_this_computer(url: &str) -> bool {
+    is_loopback(host(url))
 }
 
 /// Who `spec` sends data to; None when it stays on this computer.
@@ -296,6 +301,13 @@ mod tests {
             Some("OpenRouter")
         );
         assert_eq!(recipient("jev", &none).as_deref(), Some("TypeSafe"));
+        for google in [
+            "gemini-decision",
+            "gemini-decision:gemini-decision-2",
+            "gemini-duplex:x",
+        ] {
+            assert_eq!(recipient(google, &none).as_deref(), Some("Google"), "{google}");
+        }
         assert_eq!(recipient("groq:whisper-large-v3", &none).as_deref(), Some("Groq"));
         assert_eq!(recipient("whisper-local", &none), None);
         for local in ["parakeet:v3", "canary:180m-flash", "whisper:small", "off"] {

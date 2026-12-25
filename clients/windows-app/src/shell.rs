@@ -20,7 +20,7 @@ pub enum Command {
     Quit,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// The program started; `open` unless it was started with `--tray`.
     Started {
@@ -35,6 +35,14 @@ pub enum Event {
     Menu(Command),
     /// The user's yes was kept and its window closed.
     ConsentStored,
+    /// The settings window saved these.
+    SettingsChanged(Box<Settings>),
+    /// Look whether these settings need a yes.
+    ConsentDue,
+    /// The user took back every yes.
+    Revoked,
+    /// The field for a key is on screen, or no longer.
+    KeyField(bool),
     /// Explorer started again: the tray is empty.
     TaskbarCreated,
 }
@@ -47,6 +55,9 @@ pub enum Effect {
     OpenWindow,
     /// Show who would receive data and ask. Nothing is sent before the yes.
     AskConsent(Request),
+    OpenSettings,
+    /// Send [`Event::ConsentDue`], with the new settings in place.
+    CheckConsent,
     StopTask,
     /// The settings changed.
     SaveSettings,
@@ -89,6 +100,8 @@ pub struct Shell {
     problem: Option<String>,
     /// What the user has not said yes to.
     pending: Option<Request>,
+    /// A key is being typed or pasted.
+    key_field: bool,
 }
 
 impl Shell {
@@ -103,12 +116,19 @@ impl Shell {
             open_key_set: false,
             problem: None,
             pending: None,
+            key_field: false,
         }
     }
 
     /// What still needs a yes with these settings; None: nothing does.
     pub fn consent_pending(&mut self, request: Option<Request>) {
         self.pending = request;
+    }
+
+    /// No picture is taken while a key is on its way in, although the window
+    /// is in none.
+    pub fn may_capture(&self) -> bool {
+        !self.key_field && self.pending.is_none()
     }
 
     /// The window to open: the question comes first while there is one.
@@ -144,7 +164,7 @@ impl Shell {
             Event::Started { open: true } => vec![Effect::ShowIcon, self.open()],
             Event::Started { open: false } | Event::TaskbarCreated => vec![Effect::ShowIcon],
             Event::Activated | Event::SecondLaunch | Event::ConsentStored => vec![self.open()],
-            Event::StopPressed => self.stop(),
+            Event::StopPressed | Event::Revoked => self.stop(),
             Event::Menu(command) if !self.allows(command) => Vec::new(),
             Event::Menu(Command::Open) => vec![self.open()],
             Event::Menu(Command::Stop) => self.stop(),
@@ -152,7 +172,19 @@ impl Shell {
                 self.settings.mode = mode;
                 vec![Effect::ShowIcon, Effect::SaveSettings]
             }
-            Event::Menu(Command::Settings) => Vec::new(),
+            Event::Menu(Command::Settings) => vec![Effect::OpenSettings],
+            Event::SettingsChanged(settings) => {
+                self.settings = Shell::new(*settings).settings;
+                vec![Effect::ShowIcon, Effect::CheckConsent]
+            }
+            Event::ConsentDue => match &self.pending {
+                Some(request) => vec![Effect::AskConsent(request.clone())],
+                None => Vec::new(),
+            },
+            Event::KeyField(open) => {
+                self.key_field = open;
+                if open { self.stop() } else { Vec::new() }
+            }
             Event::Menu(Command::Quit) => {
                 let mut effects = self.stop();
                 effects.extend([Effect::RemoveIcon, Effect::Exit]);
@@ -172,12 +204,11 @@ impl Shell {
     /// Greyed out in the menu, and refused if it comes anyway.
     fn allows(&self, command: Command) -> bool {
         match command {
-            Command::Open | Command::Quit => true,
+            Command::Open | Command::Settings | Command::Quit => true,
             Command::Stop => self.running,
             // Drive has its own consent step, which is not built yet. The
             // mode of a running task never changes under it.
             Command::Mode(mode) => mode != Mode::Drive && !self.running,
-            Command::Settings => false,
         }
     }
 
@@ -228,6 +259,9 @@ impl Shell {
         Summary {
             state: match self.running {
                 true => "Working on your request".into(),
+                false if self.settings.provider.is_none() => {
+                    "No model yet. Right-click the icon and choose Settings.".into()
+                }
                 false => "Ready. Nothing is running.".into(),
             },
             mode: mode_name(self.mode()).into(),
@@ -273,7 +307,10 @@ mod tests {
     fn shell(running: bool) -> Shell {
         Shell {
             running,
-            ..Shell::new(Settings::default())
+            ..Shell::new(Settings {
+                provider: Some("fake:demo".into()),
+                ..Settings::default()
+            })
         }
     }
 
@@ -311,9 +348,10 @@ mod tests {
                 Command::Mode(Mode::DryRun),
                 Command::Mode(Mode::Background),
                 Command::Mode(Mode::Guide),
+                Command::Settings,
                 Command::Quit,
             ],
-            "Stop, Drive and Settings are greyed out"
+            "Stop and Drive are greyed out"
         );
         let checked: Vec<_> = items(&s)
             .into_iter()
@@ -363,6 +401,48 @@ mod tests {
     }
 
     #[test]
+    fn new_settings_count_at_once_and_a_new_company_is_asked_about() {
+        let mut s = shell(false);
+        assert_eq!(s.on(Event::Menu(Command::Settings)), [Effect::OpenSettings]);
+        let new = Settings {
+            provider: Some("openai:a-model".into()),
+            mode: Mode::Drive,
+            drive_consent: true,
+            ..Settings::default()
+        };
+        assert_eq!(
+            s.on(Event::SettingsChanged(Box::new(new))),
+            [Effect::ShowIcon, Effect::CheckConsent]
+        );
+        assert_eq!(s.settings().provider.as_deref(), Some("openai:a-model"));
+        assert_eq!(s.mode(), Mode::DryRun, "not built yet");
+        assert_eq!(s.on(Event::ConsentDue), []);
+        let request = Request {
+            recipients: vec!["OpenAI".into()],
+            new: vec!["OpenAI".into()],
+            first_time: false,
+        };
+        s.consent_pending(Some(request.clone()));
+        assert!(!s.may_capture());
+        assert_eq!(s.on(Event::ConsentDue), [Effect::AskConsent(request)]);
+        assert!(
+            Shell::new(Settings::default()).summary().state.contains("No model yet"),
+            "says what to do"
+        );
+    }
+
+    #[test]
+    fn no_picture_is_taken_while_a_key_is_typed() {
+        let mut s = shell(true);
+        assert!(s.may_capture());
+        assert_eq!(s.on(Event::KeyField(true)), [Effect::StopTask]);
+        assert!(!s.may_capture());
+        assert_eq!(s.on(Event::KeyField(false)), []);
+        assert_eq!(s.on(Event::Revoked), [Effect::StopTask], "a yes taken back");
+        assert!(s.may_capture());
+    }
+
+    #[test]
     fn starting_in_the_tray_opens_nothing() {
         assert_eq!(shell(false).on(Event::Started { open: false }), [Effect::ShowIcon]);
         assert_eq!(
@@ -381,7 +461,7 @@ mod tests {
     #[test]
     fn a_greyed_out_command_does_nothing_even_when_it_arrives() {
         let mut s = shell(false);
-        for c in [Command::Mode(Mode::Drive), Command::Settings, Command::Stop] {
+        for c in [Command::Mode(Mode::Drive), Command::Stop] {
             assert_eq!(s.on(Event::Menu(c)), []);
             assert_eq!(s.mode(), Mode::DryRun, "{c:?}");
         }

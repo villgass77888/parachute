@@ -36,13 +36,23 @@ the second click of a double click cannot give it.
 
 ## Settings and keys
 
+Right-click the tray icon and choose Settings.
+
+- **Model:** who plans the steps, and who checks them. The line above Save says
+  who receives data with that choice. An address on another computer needs
+  `https://`.
+- **Keys:** add, replace or delete a provider's key. A saved key is never shown
+  again. Parachute does not try a key out when you save it.
+- **Sharing:** the full screen or one app, whether password managers are blacked
+  out, and "Forget what I agreed to".
+
 Settings are in `%APPDATA%\Parachute\settings.json`. A file that is damaged or
 from another version gives the safe defaults (dry-run, confirmations on, drive
 off) and is kept as `settings.old.json`.
 
 Keys never go in that file. They go in Windows Credential Manager, as
-`ai.parachute.app/<NAME>`, on this computer only. Nothing saves one yet: the
-settings window comes later.
+`ai.parachute.app/<NAME>`, on this computer only. Uninstalling leaves them
+there; "Delete all saved keys" removes them.
 
 ## The brain
 
@@ -75,11 +85,13 @@ OS. `src/win/` only calls Windows.
 | `secrets.rs` | what a key store does, and one in memory for tests |
 | `consent.rs`, `first_run.rs` | the yes and who it covers; the pages that ask for it |
 | `self_test.rs` | `--self-test` |
+| `models.rs` | the providers, their starting models, and the form that picks one |
 | `supervisor.rs`, `brain_log.rs` | when the brain starts, restarts and stops; its log |
 | `filter.rs` | which messages never reach a window: the agent's own input |
 | `theme.rs` | colours, sizes and fonts from `assets/parachute/tokens.json` |
 | `tooltip.rs`, `ico.rs`, `args.rs` | the tray text, icon files, the command line |
-| `win/pages.rs` | the window of the consent pages |
+| `win/pages.rs`, `win/settings_window.rs` | the consent pages, and the settings window |
+| `win/controls.rs` | the fields, lists and buttons in both |
 | `win/window.rs` | the one function that makes a top-level window |
 | `win/cred_manager.rs` | keys in Windows Credential Manager |
 | `win/app.rs`, `win/tray.rs`, `win/paint.rs` | the message loop, the tray icon and menu, painting |
@@ -102,7 +114,8 @@ powershell -ExecutionPolicy Bypass -File clients\windows\scripts\dev.ps1 e2e -On
 
 `-Test probe_overlay` asks Windows what the overlay and the ask box rest on: it
 shows a magenta block for about two seconds and checks that it is in no frame,
-that clicks pass through it and that it never takes the focus.
+that clicks pass through it and that it never takes the focus. It does the same
+with the settings window while a made-up key is being typed.
 
 `-Test brain` starts the real brain (`FREEFALL_PYTHON`) and checks that no
 console window shows. Quit a running Parachute first.

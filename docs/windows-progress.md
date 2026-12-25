@@ -621,3 +621,44 @@ button as a double click, which the window ignored. Fixed.
 
 Not seen here: the pages at another display scale (both screens are at 100 %),
 in high contrast, or with a screen reader.
+
+---
+
+## Phase 1, PR 11: settings window: model, keys, sharing (25 December 2026)
+
+Branch `windows/p1-11-settings-window`, on top of PR 10.
+
+- `models.rs` in the app, pure: the providers, their starting models and
+  addresses, the safety checks, and the form with its rules. Tests compare the
+  table with `first_model.py`, `config.py` and `decide/__init__.py`. The
+  starting model is the one `model_picks.json` calls best if it passed every
+  safety check.
+- `win/settings_window.rs`: the pages Model, Keys and Sharing. `win/controls.rs`
+  holds what it shares with the consent pages: Windows' own fields, lists and
+  buttons in Parachute's colours.
+- `win::shareable_apps` in `freefall-windows`: the running apps Private mode
+  accepts, without the desktop and without password managers.
+- `supervisor::change` can now answer "ask again".
+
+**Fixed on the way.** The consent list called Google's safety check
+"gemini-decision". It is named Google now, as in the Mac app.
+
+**Found by the screen tests, fixed:**
+- Measuring an empty line of text crashed the window when no model was picked.
+- The shadow of an open list was in the frame. Lists have none now.
+- The right-click menu of a field was in the frame. Every menu of the app is
+  left out now, whichever window owns it.
+
+**Checked in a frame of the real screen,** held in memory and never saved: with
+the Keys page open and a made-up value typed, the frame shows only what is
+behind the window (100 %). With the window allowed into the capture it is there
+(50 %), so the check looks at the right place.
+
+**Decided here:** Model has a Save button; Sharing counts at once. An address on
+another computer needs https, as in the brain. While the field for a key is
+open the shell says no picture may be taken (`Shell::may_capture`).
+
+Not wired yet: the app runs no session and no brain before PR 12. That one
+connects `may_capture`, a changed key and a taken-back yes to them.
+
+Not seen here: another display scale, high contrast, or a screen reader.

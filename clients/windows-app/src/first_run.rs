@@ -13,6 +13,7 @@ use freefall_client_core::protocol::Mode;
 use freefall_windows::capability::Capability;
 
 use crate::shell::{MODES, mode_meaning, mode_name};
+use crate::theme::Style;
 
 /// A yes counts only this long after its page appeared: the second click of a
 /// double click on "Next" lands on the next page's button.
@@ -59,16 +60,6 @@ pub struct Pages {
     problem: Option<String>,
     /// None while the checks run.
     capability: Option<Capability>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Style {
-    Title,
-    Heading,
-    Body,
-    Muted,
-    /// Something is wrong.
-    Problem,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

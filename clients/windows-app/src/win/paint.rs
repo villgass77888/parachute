@@ -13,7 +13,7 @@ use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, SPI_GETHIGHCONTRAST, SystemParametersInfoW};
 use windows::core::HSTRING;
 
-use crate::theme::{Palette, Rgb, SystemColors, Tokens, scale};
+use crate::theme::{Palette, Rgb, Style, SystemColors, Tokens, scale};
 
 fn color(c: Rgb) -> COLORREF {
     COLORREF(c.colorref())
@@ -113,6 +113,15 @@ impl Look {
         }
     }
 
+    pub fn font(&self, style: Style) -> &Font {
+        match style {
+            Style::Title => &self.title,
+            Style::Heading => &self.heading,
+            Style::Body | Style::Problem => &self.body,
+            Style::Muted => &self.caption,
+        }
+    }
+
     pub fn px(&self, size: i32) -> i32 {
         scale(size, self.dpi)
     }
@@ -161,21 +170,33 @@ impl Canvas<'_> {
     }
 
     pub fn text(&self, text: &str, font: &Font, c: Rgb, mut rect: RECT, format: DRAW_TEXT_FORMAT) {
-        let mut units: Vec<u16> = text.encode_utf16().collect();
         // SAFETY: a live device context; the old font goes back.
         unsafe {
             let old = SelectObject(self.dc, HGDIOBJ(font.0.0));
             SetBkMode(self.dc, TRANSPARENT);
             SetTextColor(self.dc, color(c));
-            DrawTextW(self.dc, &mut units, &mut rect, format | DT_NOPREFIX | DT_END_ELLIPSIS);
+            draw_text(self.dc, text, &mut rect, format | DT_END_ELLIPSIS);
             SelectObject(self.dc, old);
         }
     }
 }
 
+/// DrawTextW, without the meaning it gives `&`.
+///
+/// # Safety
+/// `dc` is a live device context.
+unsafe fn draw_text(dc: HDC, text: &str, r: &mut RECT, format: DRAW_TEXT_FORMAT) {
+    // Windows reads the first letter even when told there is none.
+    let mut units: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let end = units.len() - 1;
+    // SAFETY: the caller's device context; text with a real address.
+    unsafe {
+        DrawTextW(dc, &mut units[..end], r, format | DT_NOPREFIX);
+    }
+}
+
 /// How high `text` is in `font`, wrapped to `width`.
 pub fn text_height(hwnd: HWND, text: &str, font: &Font, width: i32) -> i32 {
-    let mut units: Vec<u16> = text.encode_utf16().collect();
     let mut r = RECT {
         right: width,
         ..Default::default()
@@ -184,7 +205,7 @@ pub fn text_height(hwnd: HWND, text: &str, font: &Font, width: i32) -> i32 {
     unsafe {
         let dc = GetDC(Some(hwnd));
         let old = SelectObject(dc, HGDIOBJ(font.0.0));
-        DrawTextW(dc, &mut units, &mut r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+        draw_text(dc, text, &mut r, DT_CALCRECT | DT_WORDBREAK);
         SelectObject(dc, old);
         ReleaseDC(Some(hwnd), dc);
     }
@@ -202,8 +223,24 @@ pub fn control_colors(dc: HDC, ink: Rgb, behind: Rgb) -> HBRUSH {
     }
 }
 
-/// Answer WM_DRAWITEM for a button. `main` is the one action of the window.
-pub fn button(dc: HDC, look: &Look, r: RECT, label: &str, main: bool, focus: bool, down: bool) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    /// The one action of the window.
+    Main,
+    Plain,
+    /// Opens a page; true when it is the open one.
+    Page(bool),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Pressed {
+    pub focus: bool,
+    pub down: bool,
+    pub disabled: bool,
+}
+
+/// Answer WM_DRAWITEM for a button.
+pub fn button(dc: HDC, look: &Look, r: RECT, label: &str, kind: Button, state: Pressed) {
     let c = Canvas {
         dc,
         look,
@@ -212,13 +249,16 @@ pub fn button(dc: HDC, look: &Look, r: RECT, label: &str, main: bool, focus: boo
     };
     let p = &look.palette;
     let radius = Tokens::get().radius_control;
-    let (fill, ink, line) = match main {
-        true => (p.action, p.action_text, p.action),
-        false => (p.card, p.text, p.line),
+    let (fill, ink, line) = match kind {
+        _ if state.disabled => (p.canvas, p.text_muted, p.line),
+        Button::Main => (p.action, p.action_text, p.action),
+        Button::Plain => (p.card, p.text, p.line_strong),
+        Button::Page(true) => (p.selected, p.selected_text, p.selected),
+        Button::Page(false) => (p.canvas, p.text, p.canvas),
     };
     c.fill(r, p.canvas);
     c.rounded(r, radius, fill, line, 1);
-    if focus {
+    if state.focus {
         let inset = look.px(3);
         let inside = RECT {
             left: r.left + inset,
@@ -228,7 +268,7 @@ pub fn button(dc: HDC, look: &Look, r: RECT, label: &str, main: bool, focus: boo
         };
         c.rounded(inside, radius, fill, ink, 1);
     }
-    let shift = if down { look.px(1) } else { 0 };
+    let shift = if state.down { look.px(1) } else { 0 };
     let at = RECT {
         top: r.top + shift,
         bottom: r.bottom + shift,
