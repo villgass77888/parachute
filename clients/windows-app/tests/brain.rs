@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use freefall_client_core::transport::WsTransport;
@@ -43,6 +43,13 @@ fn python() -> Option<PathBuf> {
         eprintln!("skipped: set FREEFALL_PYTHON to a Python with the brain installed");
     }
     python
+}
+
+/// One test at a time: Windows hands out ports in a row, so the port after one
+/// test's brain, which another test takes, may be this test's own.
+fn alone() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn free_addr() -> SocketAddr {
@@ -108,6 +115,7 @@ fn recipients(ready: &Ready, launch: &Launch) -> Vec<String> {
 #[test]
 fn the_brain_reports_the_companies_the_app_names() {
     let Some(python) = python() else { return };
+    let _alone = alone();
     let folder = Folder::new("recipients");
     let key = |word: &str| Secret::new([word, "made", "up"].join("-")).unwrap();
     let (s, heard) = supervisor(python, free_addr(), &folder);
@@ -150,6 +158,7 @@ fn the_brain_reports_the_companies_the_app_names() {
 #[test]
 fn a_brain_the_app_did_not_start_is_left_alone() {
     let Some(python) = python() else { return };
+    let _alone = alone();
     let folder = Folder::new("theirs");
     // Any port with a free one after it.
     let asked = free_addr();
