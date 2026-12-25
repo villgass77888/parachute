@@ -516,8 +516,9 @@ fn the_settings_and_a_key_being_typed_are_in_no_frame() {
     let runtime = win::Runtime::new().unwrap();
     register();
     let mut screen = runtime.backends(None, false).unwrap();
-    // Larger than the settings window, so that its shadow falls inside too.
-    let behind = [100, 60, 800, 800];
+    // Larger than the settings window, so that its shadow falls inside too,
+    // and within the smallest display it runs on: GitHub's is 1024 x 768.
+    let behind = [100, 60, 800, 690];
     let own = window::create(&Spec {
         class: w!("ParachuteProbe"),
         title: w!("behind the settings"),
