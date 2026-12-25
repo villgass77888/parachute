@@ -340,6 +340,9 @@ pub fn run(open: bool) -> Result<(), String> {
     mark::close();
     // Before the windows go: their last messages must not come back here.
     APP.set(None);
+    // Dropped here, where its windows still can go in order.
+    drop(app);
+    glass::Devices::leave();
     Ok(())
 }
 

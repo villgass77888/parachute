@@ -1328,3 +1328,6 @@ Phase 2, branch `windows/ui-06-ask-box`: the ask box has the glass look.
   missing until something was typed. Windows never asked a field to paint that was made
   while the box was hidden, and the box's own painting ticked it off as done. Both are
   mended, and the desktop test looks at the field now.
+- **Found by the tests of the whole app:** Quit ended with an error code (2170, from the
+  graphics driver) instead of 0. The shared connection to the graphics card was let go
+  only while Windows took the program apart. The app lets go of it before it leaves now.

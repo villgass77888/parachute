@@ -85,6 +85,12 @@ impl Devices {
         Ok(new)
     }
 
+    /// The app is leaving. Left to the end of the thread, they would go while
+    /// Windows takes the program apart, and the exit would be an error.
+    pub fn leave() {
+        SHARED.take();
+    }
+
     /// These do not work any more. Another window may have found out before.
     pub fn after(&self) -> windows::core::Result<Devices> {
         let same = |there: &Option<Devices>| there.as_ref().is_some_and(|d| d.dxgi == self.dxgi);
