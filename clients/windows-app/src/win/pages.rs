@@ -77,7 +77,8 @@ pub fn register() -> Result<(), String> {
 
 /// Ask `request`. `store` keeps a yes; `closed` is told whether one was kept.
 /// When the question is on screen already, it only comes to the front.
-pub fn open(request: Request, store: Store, closed: Closed) -> Result<(), String> {
+/// `capturing`: a task may still be on its way out.
+pub fn open(request: Request, capturing: bool, store: Store, closed: Closed) -> Result<(), String> {
     if let Some(open) = current() {
         open.front();
         return Ok(());
@@ -105,8 +106,10 @@ pub fn open(request: Request, store: Store, closed: Closed) -> Result<(), String
     OPEN.set(Some(open.clone()));
     let (width, height) = open.layout();
     at.centre(open.window.hwnd, STYLE, width, height);
-    // No session is open while this is asked.
-    open.window.show(false);
+    if !open.window.show(capturing) {
+        OPEN.set(None);
+        return Err("The question cannot be shown while a task runs. Try again.".into());
+    }
     open.front();
     Ok(())
 }

@@ -11,7 +11,7 @@
 //! click, scroll or type into itself.
 
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::Input;
 use freefall_client_core::plan::{Held, PlannedEvent};
@@ -154,7 +154,18 @@ pub(super) fn focus_window(target: TargetBinding) -> Result<HWND, String> {
     }
 }
 
+/// When this process last posted a window message as input.
+static POSTED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// How long ago background mode last posted input: its messages carry no tag,
+/// so a window of this process cannot tell them from the user's. None: never.
+pub fn since_posted() -> Option<Duration> {
+    let posted = *POSTED.lock().unwrap_or_else(PoisonError::into_inner);
+    posted.map(|at| at.elapsed())
+}
+
 fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
+    *POSTED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     // SAFETY: PostMessageW copies the values; the window was checked to be the target's.
     unsafe { PostMessageW(Some(h), msg, WPARAM(wparam), LPARAM(lparam)) }.map_err(err("post"))
 }

@@ -1,7 +1,7 @@
 # Parachute's tray app for Windows
 
-`parachute-app.exe` sits in the tray. It has no session yet: it does not start
-the brain, capture anything or take requests. Those parts come one at a time
+`parachute-app.exe` sits in the tray. It can run a request and stop it, but it
+has no field to type one in yet: that is the next part
 (`docs/windows-phase1-plan.md`). The client that works today is
 `freefall-windows` (`../windows/README.md`).
 
@@ -9,7 +9,7 @@ the brain, capture anything or take requests. Those parts come one at a time
 parachute-app             # into the tray, with its window open
 parachute-app --tray      # into the tray only
 parachute-app --version
-parachute-app --self-test # shows that nothing starts before your yes
+parachute-app --self-test # shows that nothing starts before your yes, and that a dry run only talks
 ```
 
 - Click the icon to open the window, right-click it for the menu. Closing the
@@ -54,10 +54,29 @@ Keys never go in that file. They go in Windows Credential Manager, as
 `ai.parachute.app/<NAME>`, on this computer only. Uninstalling leaves them
 there; "Delete all saved keys" removes them.
 
+## A request
+
+One thread runs every session (`session.rs`); the windows only hear from it and
+never wait for it.
+
+- A session opens with the first request and stays open for the next ones. It
+  closes after two minutes without a task. Between tasks nothing is captured.
+- It also closes after every stop, and when the mode, what is shared, a screen,
+  a key or the brain changes. The next request opens a new one.
+- **Stop** in the menu and the stop shortcut act at once, also while the brain
+  is still starting. So does Esc twice.
+- When you lock the PC, it goes to sleep, or its screen is taken over remotely,
+  the task is stopped. Quit, a Windows shutdown and a crash of any part also
+  let go of every key and button, and stop the brain.
+- A request typed before your yes waits for it. A no forgets the request.
+- The demo model never acts: in background it runs as a dry run, and says so.
+- Background works in one app that you picked. If only one app is to be shared
+  and it is not open, nothing is shared instead.
+
 ## The brain
 
-The app will start its own brain and stop it (`supervisor.rs`; nothing asks for
-one yet). It takes only a launch that `consent.rs` has cleared, so there is no
+The app starts its own brain for the first request and stops it when it ends
+(`supervisor.rs`). It takes only a launch that `consent.rs` has cleared, so there is no
 way to a brain without your yes. That brain gets
 
 - a fresh owner token for every start, which it has to prove;
@@ -87,6 +106,8 @@ OS. `src/win/` only calls Windows.
 | `self_test.rs` | `--self-test` |
 | `models.rs` | the providers, their starting models, and the form that picks one |
 | `supervisor.rs`, `brain_log.rs` | when the brain starts, restarts and stops; its log |
+| `session.rs` | the session thread: when a session opens and closes, and what it reports |
+| `stage.rs` | a made-up brain, screen and hands, for `--self-test` and the tests |
 | `filter.rs` | which messages never reach a window: the agent's own input |
 | `theme.rs` | colours, sizes and fonts from `assets/parachute/tokens.json` |
 | `tooltip.rs`, `ico.rs`, `args.rs` | the tray text, icon files, the command line |
@@ -94,6 +115,7 @@ OS. `src/win/` only calls Windows.
 | `win/controls.rs` | the fields, lists and buttons in both |
 | `win/window.rs` | the one function that makes a top-level window |
 | `win/cred_manager.rs` | keys in Windows Credential Manager |
+| `win/engine.rs` | real sessions, the brain behind them, and the way out |
 | `win/app.rs`, `win/tray.rs`, `win/paint.rs` | the message loop, the tray icon and menu, painting |
 
 Two rules hold for every window (plan, "Parachute's own windows"). Each one is
@@ -119,3 +141,7 @@ with the settings window while a made-up key is being typed.
 
 `-Test brain` starts the real brain (`FREEFALL_PYTHON`) and checks that no
 console window shows. Quit a running Parachute first.
+
+`-Test session` runs requests in a small test window with a scripted model: a
+dry run that touches nothing, background that types and presses only there, a
+stop, and a panic. It captures only that window.

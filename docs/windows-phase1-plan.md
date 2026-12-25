@@ -317,7 +317,7 @@ silently drops the Windows branches in core and the `platform` field.
    .venv\Scripts\python.exe scripts\ci\gate.py leaks
    .venv\Scripts\python.exe scripts\ci\gate.py conflicts
    ```
-   Baseline to hold: 519 Rust tests pass (since PR 11), clippy clean.
+   Baseline to hold: 546 Rust tests pass (since PR 12), clippy clean.
    - **Linux view** (needs yes C once: `rustup target add
      x86_64-unknown-linux-gnu --toolchain 1.98.1`). For every PR that
      touches `clients/core`, `clients/protocol`, `clients/linux` or the new
@@ -928,6 +928,8 @@ the Keys page, with a fake value typed, shows the desktop behind it and
 neither the window nor the value.
 
 ### PR 12: session thread and shell
+
+**Built**, in review. Results in the progress log.
 
 **Goal.** Everything of milestone 1 that needs no window.
 
