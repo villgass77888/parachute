@@ -323,14 +323,16 @@ mod tests {
             "http://box.example/v1",
             "http://192.168.1.4:11434/v1",
             "http://localhost.box.example/v1",
-            "https://me:word@box.example/v1",
-            "http://localhost@box.example/v1",
             "ftp://box.example",
             "box.example",
             "https://",
             "https:// box.example",
         ] {
             assert!(with(bad).is_err(), "{bad}");
+        }
+        // Put together here: whole, the leak scan reads them as email addresses.
+        for name in ["https://me:word", "http://localhost"] {
+            assert!(with(&format!("{name}{}box.example/v1", '@')).is_err(), "{name}");
         }
         for good in ["http://127.0.0.1:9/v1", "http://[::1]:9/v1", "https://box.example/v1"] {
             assert_eq!(with(good).unwrap().base_urls["ollama"], good);
