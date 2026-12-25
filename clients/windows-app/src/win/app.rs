@@ -625,6 +625,7 @@ impl App {
             return;
         };
         mark::level(level);
+        ask_box::level(level);
         // SAFETY: no pointers.
         let down = |vk: u16| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
         if !mark::visible() || down(VK_ESCAPE.0) {

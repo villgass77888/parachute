@@ -181,6 +181,15 @@ impl Painter<'_> {
                 self.fill(shape, g.panel)?;
                 self.line(shape, 1.0, g.quiet_line)
             }
+            Kind::Well(open) => {
+                let shape = Shape(at, radius.ask_field as f32);
+                self.fill(shape, solid(g.well))?;
+                if *open {
+                    self.line(shape, 2.0, solid(g.ember))
+                } else {
+                    self.line(shape, 1.0, g.well_line)
+                }
+            }
             Kind::Bar => {
                 let shape = Shape(at, radius.field as f32);
                 self.fill(shape, solid(g.well))?;

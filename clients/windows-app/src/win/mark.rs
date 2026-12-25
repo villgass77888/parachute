@@ -62,33 +62,35 @@ struct Open {
 }
 
 /// How loud it was, the last moment last.
-struct Levels {
-    bars: [f32; BARS],
+pub(super) struct Levels {
+    bars: Vec<f32>,
     looks: u8,
 }
 
 impl Levels {
-    fn new() -> Levels {
+    /// `n` bars.
+    pub fn new(n: usize) -> Levels {
         Levels {
-            bars: [0.0; BARS],
+            bars: vec![0.0; n],
             looks: 0,
         }
     }
 
-    fn add(&mut self, level: f32) {
+    pub fn add(&mut self, level: f32) {
         let level = if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 };
         if self.looks == 0 {
             self.bars.rotate_left(1);
-            self.bars[BARS - 1] = level;
-        } else {
-            let last = &mut self.bars[BARS - 1];
-            *last = last.max(level);
+        }
+        let new = self.looks == 0;
+        if let Some(last) = self.bars.last_mut() {
+            let before = if new { 0.0 } else { *last };
+            *last = before.max(level);
         }
         self.looks = (self.looks + 1) % LOOKS;
     }
 
     /// Quiet speech is still to be seen.
-    fn shown(&self) -> Vec<u8> {
+    pub fn shown(&self) -> Vec<u8> {
         self.bars.iter().map(|l| (l.sqrt() * 255.0) as u8).collect()
     }
 }
@@ -120,7 +122,7 @@ pub fn create(tell: Box<dyn Fn(Event)>) -> Result<(), String> {
         tell,
         listens: Cell::new(false),
         hint: Cell::new(""),
-        levels: RefCell::new(Levels::new()),
+        levels: RefCell::new(Levels::new(BARS)),
         down: Cell::new(false),
     })));
     Ok(())
@@ -251,7 +253,7 @@ impl Open {
     fn show(&self, capturing: bool, hint: &'static str) -> bool {
         self.listens.set(false);
         self.down.set(false);
-        self.levels.replace(Levels::new());
+        self.levels.replace(Levels::new(BARS));
         self.hint.set(hint);
         let screen = window::pointer_monitor();
         let Some((_, work)) = screen.sides() else {
@@ -376,7 +378,7 @@ mod tests {
 
     #[test]
     fn a_bar_is_the_loudest_of_its_moments() {
-        let mut levels = Levels::new();
+        let mut levels = Levels::new(BARS);
         for level in [0.04, 0.25, 1.0, f32::NAN, 7.0, -1.0] {
             levels.add(level);
         }

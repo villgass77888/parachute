@@ -494,6 +494,14 @@ the box is open). Height 450.
   you let go."
 - The light is warm (ember) exactly as long as the microphone is open.
 
+**As built** (branch `windows/ui-12-listening`): 41 bars, because the time
+keeps its room; the line under them in Body size, so that it is one line.
+"Done" is a button beside "Cancel" and is there only when a button began it:
+while the keys are held no button has the keyboard, so that letting go of Space
+presses nothing. The mode is said but cannot be changed while the user speaks.
+No "Mute" yet, as in the mark. "Transcribing" and "Heard" are the title and the
+answer of the working box, as before.
+
 **The listening mark** (the plan's rule V-1: the microphone is open only
 while this is on screen). A small card, 400 x 56, radius 28, bottom centre
 of the work area, 24 above the taskbar. Like the question it never takes

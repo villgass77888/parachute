@@ -1575,3 +1575,20 @@ Phase 2, branch `windows/memory-6-left-out`: an app that the memory stays out of
 where a request will go, so there a left out app can still be named in a request that is kept.
 
 Not done yet: per-app notes, pausing an entry by hand, a copy of the file, and the numbers.
+
+---
+
+Phase 2, branch `windows/ui-12-listening`: the ask box shows that it listens.
+
+- While the user speaks, the field gives way to a panel with the microphone, the level, the
+  time and what happens next; under it "Cancel", and "Done" when a button began it. Its edge
+  is ember only while the microphone is open. "Your voice goes to ..." is said first.
+- What was typed before comes back as it was. Esc cancels the speaking first, and only a
+  second one closes the box.
+- **On the real desktop:** the field that goes and comes back with its text, "Done" and
+  "Cancel" from the user and not from the agent, and where the keyboard is each time.
+- **A mistake with pictures.** The first pictures of the box were of what was behind it,
+  because the box is left out of every capture. They were deleted at once, and the script that
+  takes them now refuses to unless the window itself can be captured.
+
+**Not tried:** the real microphone. The level in the tests is made up.

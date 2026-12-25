@@ -13,7 +13,7 @@ use freefall_client_core::disclosure::{Goes, Speech};
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::voice::{Recording, SHORTEST};
 
-use crate::ask_box::{self, View};
+use crate::ask_box::{self, Hears, View};
 use crate::consent;
 use crate::pill::{self, How, Question};
 use crate::screens::Shared;
@@ -306,6 +306,8 @@ pub struct Shell {
     /// The same for the one to hold while talking.
     talk_key_set: bool,
     talk: Talk,
+    /// The user holds the keys for it.
+    talk_by_key: bool,
     /// What went wrong last, for the window.
     problem: Option<String>,
     /// What the user has not said yes to.
@@ -338,6 +340,7 @@ impl Shell {
             open_key_set: false,
             talk_key_set: false,
             talk: Talk::No,
+            talk_by_key: false,
             problem: no_drive.map(session::dry_run_instead),
             pending: None,
             key_field: false,
@@ -470,9 +473,9 @@ impl Shell {
             // The agent never gives itself something to do.
             Event::Ask { by_agent: true, .. } => Vec::new(),
             Event::Ask { text, .. } => self.ask(text),
-            Event::TalkDown => self.talk_down(),
+            Event::TalkDown => self.talk_down(true),
             Event::TalkUp => self.talk_up(),
-            Event::TalkClicked if self.talk == Talk::No => self.talk_down(),
+            Event::TalkClicked if self.talk == Talk::No => self.talk_down(false),
             Event::TalkClicked => self.talk_up(),
             Event::TalkCancelled => Vec::new(),
             Event::MarkShown(true) if self.talk == Talk::Opening => vec![Effect::OpenMic],
@@ -576,7 +579,7 @@ impl Shell {
 
     /// The user wants to say something. What is in the way is said, and the
     /// microphone stays closed.
-    fn talk_down(&mut self) -> Vec<Effect> {
+    fn talk_down(&mut self, by_key: bool) -> Vec<Effect> {
         if self.talk != Talk::No {
             return Vec::new();
         }
@@ -603,6 +606,7 @@ impl Shell {
         }
         self.problem = None;
         self.talk = Talk::Opening;
+        self.talk_by_key = by_key;
         let mut effects = Vec::new();
         // Talking is not a yes, and nothing goes on under it.
         if let Some(id) = self.question().map(|q| q.id.clone()) {
@@ -949,8 +953,19 @@ impl Shell {
         let p = &self.progress;
         let heard = p.heard.as_ref().map(|text| format!("You said: \u{201c}{text}\u{201d}"));
         let mut who = ask_box::who(&self.recipients(), &self.scope());
-        if let Some(Speech::To(name)) = self.settings.speech() {
-            who += &format!(" What you say goes to {name}.");
+        // It is closed only once it says so.
+        let hears = (self.talk != Talk::No).then_some(Hears {
+            open: self.talk != Talk::Opening,
+            by_key: self.talk_by_key,
+        });
+        match self.settings.speech() {
+            // What matters now comes first.
+            Some(Speech::To(name)) if hears.is_some() => {
+                who = format!("Your voice goes to {name} to become text. {who}");
+            }
+            Some(Speech::To(name)) => who += &format!(" What you say goes to {name}."),
+            Some(Speech::Here) if hears.is_some() => who = format!("Your voice stays on this PC. {who}"),
+            _ => {}
         }
         if let Some(Goes::To(_)) = self.settings.memory_to() {
             who += " A small part of your memory goes along.";
@@ -975,13 +990,10 @@ impl Shell {
             busy: self.running(),
             answer: [heard.as_slice(), &p.answer, &p.notes].concat().join("\n"),
             retry: self.can_retry(),
-            talk: match self.talk {
-                Talk::Opening | Talk::Listening => "Done",
-                _ => "Talk",
-            },
+            hears,
             state: match &self.task {
                 _ if self.talk == Talk::Opening => "Starting the microphone".into(),
-                _ if self.talk == Talk::Listening => "Listening".into(),
+                _ if hears.is_some() => "Listening".into(),
                 Task::Running { .. } if self.progress.status == "Starting" => "Starting Parachute's brain".into(),
                 Task::Running { .. } if self.question().is_some() => "Waiting for your answer".into(),
                 Task::Running { text: None, .. } if p.heard.is_none() => "Working out what you said".into(),
@@ -996,7 +1008,8 @@ impl Shell {
             shortcut,
             problem: self.problem.clone(),
             chip: match &self.task {
-                _ if matches!(self.talk, Talk::Opening | Talk::Listening) => "Listening",
+                _ if self.talk == Talk::Opening => "Starting",
+                _ if hears.is_some() => "Listening",
                 Task::Running { .. } if self.question().is_some() => "Waiting",
                 Task::Running { .. } => "Working",
                 Task::Stopping { .. } => "Stopping",
@@ -1154,8 +1167,11 @@ mod tests {
         assert_eq!(s.on(Event::TalkDown), [], "once");
         assert_eq!(s.on(Event::MarkShown(true)), [Effect::OpenMic]);
         assert_eq!(s.view().state, "Starting the microphone");
+        assert!(s.view().hears.is_some_and(|h| !h.open));
         s.on(Event::Mic(Mic::Open));
-        assert_eq!((s.view().state.as_str(), s.view().talk), ("Listening", "Done"));
+        let hears = |open| Some(Hears { open, by_key: true });
+        assert_eq!((s.view().state.as_str(), s.view().hears), ("Listening", hears(true)));
+        assert!(s.view().who.starts_with("Your voice goes to OpenAI to become text. "));
         assert_eq!(
             s.on(Event::TalkUp),
             [Effect::CloseMic],
@@ -1163,6 +1179,7 @@ mod tests {
         );
         assert_eq!(s.on(Event::TalkUp), []);
         assert_eq!(s.on(Event::TalkDown), [], "not while it closes");
+        assert_eq!(s.view().hears, hears(true), "it may still hear");
         let said = recorded(900, 7);
         let effects = s.on(finished(&said));
         assert_eq!(effects[..2], CLOSED);
@@ -1172,6 +1189,7 @@ mod tests {
             "{effects:?}"
         );
         assert_eq!(s.view().state, "Working out what you said");
+        assert_eq!(s.view().hears, None);
         s.on(Event::Session(1, Report::Heard("open notepad".into())));
         assert_eq!(s.view().state, "Working on your request");
         assert_eq!(s.view().answer, "You said: \u{201c}open notepad\u{201d}");
@@ -1325,7 +1343,7 @@ mod tests {
     fn the_button_starts_and_ends_and_the_box_says_who_hears() {
         let mut s = talker();
         s.open_key_registered(true);
-        assert_eq!(s.view().talk, "Talk");
+        assert_eq!(s.view().hears, None);
         assert!(s.view().who.ends_with("What you say goes to OpenAI."));
         s.settings.provider = Some("anthropic:a-model".into());
         s.settings.memory.on = true;

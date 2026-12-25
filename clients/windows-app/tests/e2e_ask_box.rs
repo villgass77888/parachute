@@ -14,18 +14,19 @@ use std::time::{Duration, Instant};
 
 use freefall_client_core::protocol::Mode;
 use freefall_windows::keys::EXTRA_INFO;
-use freefall_windows_app::ask_box::View;
+use freefall_windows_app::ask_box::{Hears, View};
 use freefall_windows_app::shell::{Command, Event, MODES};
-use freefall_windows_app::win::ask_box::{self, CLOSE, FIELD, Host, MODE_FIRST, SEND, STOP};
+use freefall_windows_app::win::ask_box::{self, CANCEL, CLOSE, FIELD, Host, MODE_FIRST, SEND, STOP, TALK};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_MOUSE, IsWindowEnabled, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-    MOUSEINPUT, SendInput,
+    GetFocus, INPUT, INPUT_0, INPUT_MOUSE, IsWindowEnabled, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BM_GETCHECK, DispatchMessageW, FindWindowW, GetCursorPos, GetDlgItem, GetWindowRect, GetWindowTextW,
-    IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, SendMessageW, SetCursorPos, WM_CHAR, WindowFromPoint,
+    BM_GETCHECK, DispatchMessageW, FindWindowW, GetCursorPos, GetDlgItem, GetForegroundWindow, GetWindowRect,
+    GetWindowTextW, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, SendMessageW, SetCursorPos, WM_CHAR,
+    WindowFromPoint,
 };
 
 fn pump() {
@@ -165,12 +166,8 @@ fn drag(on: HWND, from: POINT, by: (i32, i32)) {
     wait(50);
 }
 
-#[test]
-fn what_is_typed_stays_moving_is_remembered_and_the_agent_changes_nothing() {
-    if std::env::var("FREEFALL_WINDOWS_E2E").as_deref() != Ok("1") {
-        return;
-    }
-    let _runtime = freefall_windows::win::Runtime::new().unwrap();
+/// The box as the app makes it, hidden.
+fn created() -> Opened {
     let view = Rc::new(RefCell::new(View {
         mode: MODES[0],
         meaning: "Nothing is clicked or typed.",
@@ -180,7 +177,7 @@ fn what_is_typed_stays_moving_is_remembered_and_the_agent_changes_nothing() {
         answer: String::new(),
         problem: None,
         retry: false,
-        talk: "Talk",
+        hears: None,
         shortcut: "Ctrl+Alt+Space opens this box".into(),
         chip: "Ready",
         asked: None,
@@ -201,7 +198,16 @@ fn what_is_typed_stays_moving_is_remembered_and_the_agent_changes_nothing() {
     .unwrap();
     // SAFETY: a static name.
     let hwnd = unsafe { FindWindowW(ask_box::WINDOW_CLASS, None) }.unwrap();
-    let b = Opened { hwnd, view, told };
+    Opened { hwnd, view, told }
+}
+
+#[test]
+fn what_is_typed_stays_moving_is_remembered_and_the_agent_changes_nothing() {
+    if std::env::var("FREEFALL_WINDOWS_E2E").as_deref() != Ok("1") {
+        return;
+    }
+    let _runtime = freefall_windows::win::Runtime::new().unwrap();
+    let b = created();
     ask_box::show_quietly(false);
     wait(200);
     assert!(b.visible());
@@ -285,5 +291,54 @@ fn what_is_typed_stays_moving_is_remembered_and_the_agent_changes_nothing() {
     wait(50);
     let back = place(b.hwnd);
     assert_eq!((back.right, back.bottom), (corner.right, corner.bottom));
+    ask_box::close();
+}
+
+/// No microphone is opened here: the test says how loud it is.
+#[test]
+fn while_the_user_speaks_the_field_gives_way_and_comes_back_as_it_was() {
+    if std::env::var("FREEFALL_WINDOWS_E2E").as_deref() != Ok("1") {
+        return;
+    }
+    let _runtime = freefall_windows::win::Runtime::new().unwrap();
+    let b = created();
+    ask_box::open(false);
+    wait(300);
+    let field = b.control(FIELD).unwrap();
+    for letter in "hello".encode_utf16() {
+        // SAFETY: a control of this thread; no pointers.
+        unsafe { SendMessageW(field, WM_CHAR, Some(WPARAM(letter.into())), Some(LPARAM(0))) };
+    }
+    let hears = |by_key: Option<bool>| {
+        b.view.borrow_mut().hears = by_key.map(|by_key| Hears { open: true, by_key });
+        ask_box::refresh();
+        for n in 0..20 {
+            ask_box::level(n as f32 / 20.0);
+            wait(15);
+        }
+    };
+    // SAFETY: no arguments; the focus of this thread.
+    let (in_front, focus) = (|| unsafe { GetForegroundWindow() } == b.hwnd, || unsafe { GetFocus() });
+    // Windows gives the front to what the user clicks.
+    b.click(FIELD, 0);
+    assert!(in_front() && Some(focus()) == b.control(FIELD));
+
+    hears(Some(false));
+    assert!(b.control(FIELD).is_none() && b.control(SEND).is_none());
+    assert_eq!(Some(focus()), b.control(TALK), "Enter ends it");
+    assert_eq!(b.click(TALK, EXTRA_INFO), [], "not from the agent");
+    assert_eq!(b.click(TALK, 0), [Event::TalkClicked]);
+    assert_eq!(b.click(CANCEL, 0), [Event::TalkCancelled]);
+
+    hears(None);
+    assert_eq!(b.typed(), "hello");
+    assert_eq!(Some(focus()), b.control(FIELD));
+
+    // The keys are held down: a Space must find no button.
+    hears(Some(true));
+    assert!(b.control(TALK).is_none() && b.control(CANCEL).is_some());
+    assert_eq!(focus(), b.hwnd);
+    hears(None);
+    assert_eq!(b.typed(), "hello");
     ask_box::close();
 }

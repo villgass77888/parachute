@@ -6,10 +6,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Instant;
 
 use freefall_windows::win::{input, probe};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetForegroundWindow, GetMessageExtraInfo, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
     MSG, PostMessageW, SetForegroundWindow, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DPICHANGED, WM_EXITSIZEMOVE,
@@ -19,11 +21,14 @@ use windows::core::{PCWSTR, w};
 
 use super::app::window_icons;
 use super::controls::{Told, told};
+use super::mark::Levels;
 use super::sheet::{Form, STYLE, Sheet};
 use super::tray::Icon;
 use super::window::{self, Monitor, Spec};
-use crate::ask_box::{self, CHIP, HEADER, MEANING, View};
-pub use crate::ask_box::{ANSWER, CLOSE, COPY, FIELD, MODE_FIRST, PICK, RETRY, SEND, SETTINGS, STATE, STOP, TALK, WHO};
+use crate::ask_box::{self, BARS, CHIP, HEADER, MEANING, Now, View};
+pub use crate::ask_box::{
+    ANSWER, CANCEL, CLOSE, COPY, FIELD, MODE_FIRST, PICK, RETRY, SEND, SETTINGS, STATE, STOP, TALK, WHO,
+};
 use crate::filter;
 use crate::shell::{Command, Event, MODES};
 use crate::theme::scale;
@@ -35,7 +40,7 @@ const FORM: Form = Form {
     radius: 28,
     header: HEADER,
     half: false,
-    at_once: &[STOP, CLOSE],
+    at_once: &[STOP, CLOSE, CANCEL],
     // Who receives what has to be seen before anything is sent.
     with: &[(SEND, &[WHO, MEANING]), (FIELD, &[SEND, WHO, MEANING])],
 };
@@ -66,6 +71,12 @@ struct Open {
     before: Cell<Option<isize>>,
     /// The answer that was copied.
     copied: RefCell<Option<String>>,
+    /// How loud it was, and since when the microphone is open.
+    levels: RefCell<Levels>,
+    since: Cell<Option<Instant>>,
+    shown_seconds: Cell<u64>,
+    /// What was typed before the user began to speak. It comes back.
+    typed: RefCell<String>,
 }
 
 thread_local! {
@@ -100,6 +111,10 @@ pub fn create(host: Host) -> Result<(), String> {
         moved: Cell::new(false),
         before: Cell::new(None),
         copied: RefCell::new(None),
+        levels: RefCell::new(Levels::new(BARS)),
+        since: Cell::new(None),
+        shown_seconds: Cell::new(0),
+        typed: RefCell::default(),
     });
     OPEN.set(Some(open.clone()));
     open.refresh(false);
@@ -140,7 +155,14 @@ pub fn open(capturing: bool) {
         unsafe {
             let _ = SetForegroundWindow(open.sheet.hwnd());
         }
-        open.sheet.controls.focus(FIELD);
+        open.home();
+    }
+}
+
+/// How loud it is, 0 to 1, while the microphone is open.
+pub fn level(level: f32) {
+    if let Some(open) = current() {
+        open.level(level);
     }
 }
 
@@ -221,6 +243,38 @@ impl Open {
         }
     }
 
+    /// The keyboard goes where the user goes on. With the keys for speaking held
+    /// down that is nowhere: a Space that is let go must press nothing.
+    fn home(&self) {
+        let controls = &self.sheet.controls;
+        match [FIELD, TALK].into_iter().find(|id| controls.get(*id).is_some()) {
+            Some(id) => controls.focus(id),
+            // SAFETY: our own window.
+            None => unsafe {
+                let _ = SetFocus(Some(self.sheet.hwnd()));
+            },
+        }
+    }
+
+    fn seconds(&self) -> u64 {
+        self.since.get().map_or(0, |since| since.elapsed().as_secs())
+    }
+
+    fn level(&self, level: f32) {
+        let before = self.levels.borrow().shown();
+        self.levels.borrow_mut().add(level);
+        if self.since.get().is_none() || !self.visible() {
+            return;
+        }
+        if self.shown_seconds.replace(self.seconds()) != self.seconds() {
+            return self.refresh(false);
+        }
+        let levels = self.levels.borrow().shown();
+        if levels != before {
+            self.sheet.hear(&levels);
+        }
+    }
+
     fn appear(&self, capturing: bool, quietly: bool) -> bool {
         let was_there = self.visible();
         if !was_there {
@@ -274,18 +328,36 @@ impl Open {
     /// show something else by now.
     fn refresh(&self, again: bool) {
         let view = (self.host.view)();
-        let copied = self.copied.borrow().as_ref() == Some(&view.answer);
+        let open = view.hears.is_some_and(|h| h.open);
+        if !open {
+            self.since.set(None);
+            self.levels.replace(Levels::new(BARS));
+        } else if self.since.get().is_none() {
+            self.since.set(Some(Instant::now()));
+        }
+        let seconds = self.seconds();
+        self.shown_seconds.set(seconds);
+        let now = Now {
+            copied: self.copied.borrow().as_ref() == Some(&view.answer),
+            levels: self.levels.borrow().shown(),
+            seconds,
+        };
+        let live = view.busy || open;
         let work = self.monitor().sides().map_or(i32::MAX, |(_, work)| {
             let high = i64::from(work[3] - work[1]) * 96 / i64::from(self.sheet.dpi().max(1));
             high as i32
         });
-        let page = ask_box::page(&view, copied, &self.sheet.sizes(), work);
+        let page = ask_box::page(&view, &now, &self.sheet.sizes(), work);
         let last = self.last.replace(Some(view.clone()));
-        if !again && self.sheet.shows(&page, view.busy) {
+        if !again && self.sheet.shows(&page, live) {
             return;
         }
         let controls = &self.sheet.controls;
         let focused = controls.focused();
+        let had_field = controls.get(FIELD).is_some();
+        if had_field && view.hears.is_some() {
+            self.typed.replace(controls.typed(FIELD));
+        }
         let kind = last.as_ref().and_then(|last| wave::ask_box(last, &view));
         // From the button that was pressed, or from the word that says how it
         // is now.
@@ -294,16 +366,26 @@ impl Open {
             _ => page.middle_of(CHIP),
         };
         match kind.zip(from) {
-            Some((kind, from)) => self.sheet.set_waving(page, view.busy, kind, from),
-            None => self.sheet.set(page, view.busy),
+            Some((kind, from)) => self.sheet.set_waving(page, live, kind, from),
+            None => self.sheet.set(page, live),
         }
         if last.is_none_or(|last| last.answer != view.answer) {
             controls.to_the_end(ANSWER);
         }
-        // What had the keyboard may be gone.
-        if self.in_front() && controls.focused() != focused {
-            let there = controls.get(focused).is_some();
-            controls.focus(if there { focused } else { FIELD });
+        let has_field = controls.get(FIELD).is_some();
+        if has_field && !had_field {
+            controls.set(FIELD, &self.typed.take());
+        }
+        if self.in_front() {
+            if has_field != had_field {
+                self.home();
+            } else if controls.focused() != focused {
+                // What had the keyboard may be gone.
+                match controls.get(focused) {
+                    Some(_) => controls.focus(focused),
+                    None => self.home(),
+                }
+            }
         }
         self.place();
     }
@@ -333,6 +415,7 @@ impl Open {
             }
             SETTINGS | PICK => tell(Event::Menu(Command::Settings)),
             TALK => tell(Event::TalkClicked),
+            CANCEL => tell(Event::TalkCancelled),
             COPY => {
                 self.sheet.controls.copy_all(ANSWER);
                 self.copied.replace(Some((self.host.view)().answer));
@@ -378,6 +461,8 @@ extern "system" fn ask_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
     match msg {
         WM_COMMAND => match told(wparam, &open.sheet.controls) {
             Told::Pressed(id) => open.post(PRESSED, id),
+            // Out of the listening first.
+            Told::Escape if (open.host.view)().hears.is_some() => (open.host.tell)(Event::TalkCancelled),
             Told::Escape => open.dismiss(),
             Told::Other(id, code) => open.other(id, code),
         },
@@ -397,7 +482,17 @@ extern "system" fn ask_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
         // They may be back already.
         AWAY if !open.in_front() => (open.host.tell)(Event::TurnedAway),
         AWAY => {}
-        WM_SETFOCUS => open.sheet.controls.focus(FIELD),
+        WM_SETFOCUS
+            if open
+                .sheet
+                .controls
+                .get(FIELD)
+                .or(open.sheet.controls.get(TALK))
+                .is_some() =>
+        {
+            open.home()
+        }
+        WM_SETFOCUS => {}
         WM_EXITSIZEMOVE => open.moved.set(true),
         WM_DPICHANGED => {
             // SAFETY: Windows passes the rectangle it suggests.
