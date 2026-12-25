@@ -4,8 +4,9 @@
 //!
 //! All measures here are at 96 DPI; Direct2D turns them into pixels.
 
-use std::cell::RefCell;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use windows::Win32::Foundation::{COLORREF, E_POINTER, HMODULE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -25,7 +26,9 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap1, ID2D1Brush, ID2D1Device, ID2D1DeviceContext, ID2D1GradientStopCollection1,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
-use windows::Win32::Graphics::Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Texture2D,
+};
 use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionTarget, IDCompositionVisual2,
 };
@@ -46,6 +49,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, Interface, PCWSTR, w};
 
 use super::paint;
+use super::wave::Pass;
 use super::window::{self, Spec, Window};
 use crate::glass::{self, AROUND, Device, Facts, GRAIN, Glow, Light, Look, Shadow};
 use crate::settings;
@@ -67,6 +71,8 @@ pub struct Devices {
     pub dxgi: IDXGIDevice,
     pub d2d: ID2D1Device,
     pub kind: Device,
+    /// Made when it is first asked for; inside is None when it cannot be.
+    wave: Rc<OnceCell<Option<Pass>>>,
 }
 
 thread_local! {
@@ -130,8 +136,15 @@ impl Devices {
                 d2d: D2D1CreateDevice(&dxgi, None)?,
                 dxgi,
                 kind,
+                wave: Rc::default(),
             })
         }
+    }
+
+    /// What the wave is painted with, if this device can.
+    pub fn wave(&self) -> Option<&Pass> {
+        let made = || Pass::new(&self.dxgi).map_err(|e| eprintln!("no wave: {e}")).ok();
+        self.wave.get_or_init(made).as_ref()
     }
 
     /// To draw with, not on anything yet.
@@ -201,7 +214,7 @@ pub fn facts(device: Device) -> Facts {
     }
 }
 
-fn properties(options: D2D1_BITMAP_OPTIONS, dpi: f32) -> D2D1_BITMAP_PROPERTIES1 {
+pub(super) fn properties(options: D2D1_BITMAP_OPTIONS, dpi: f32) -> D2D1_BITMAP_PROPERTIES1 {
     D2D1_BITMAP_PROPERTIES1 {
         pixelFormat: D2D1_PIXEL_FORMAT {
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -222,6 +235,8 @@ pub struct Surface {
     shown: (IDCompositionDesktopDevice, IDCompositionTarget, IDCompositionVisual2),
     size: (u32, u32),
     dpi: u32,
+    /// What is drawn now goes on the chain's next picture.
+    aimed: Cell<bool>,
 }
 
 impl Surface {
@@ -258,6 +273,7 @@ impl Surface {
                 shown: (comp, on, visual),
                 size,
                 dpi,
+                aimed: Cell::new(false),
             };
             surface.aim()?;
             Ok(surface)
@@ -277,6 +293,7 @@ impl Surface {
             self.dc.SetTarget(&target);
             self.dc.SetDpi(dpi, dpi);
         }
+        self.aimed.set(true);
         Ok(())
     }
 
@@ -317,6 +334,28 @@ impl Surface {
         };
     }
 
+    /// To draw something else with, before [`Surface::wave_frame`].
+    pub fn dc(&self) -> &ID2D1DeviceContext {
+        &self.dc
+    }
+
+    /// Show a picture that `draw` makes with Direct3D.
+    pub fn wave_frame(&self, draw: impl FnOnce(&ID3D11Texture2D) -> Done) -> Done {
+        self.aimed.set(false);
+        // SAFETY: as in `frame`. Direct2D holds no picture of the chain while
+        // Direct3D draws on it.
+        unsafe {
+            self.dc.SetTarget(None);
+            draw(&self.chain.GetBuffer(0)?)?;
+            self.chain.Present(1, DXGI_PRESENT(0)).ok()
+        }
+    }
+
+    /// In pixels.
+    pub fn pixels(&self) -> (u32, u32) {
+        self.size
+    }
+
     /// Width and height at 96 DPI.
     pub fn size(&self) -> (f32, f32) {
         let part = |v: u32| v as f32 * 96.0 / self.dpi as f32;
@@ -325,6 +364,9 @@ impl Surface {
 
     /// Draw all of it anew and show it.
     pub fn frame(&self, draw: impl FnOnce(&ID2D1DeviceContext) -> Done) -> Done {
+        if !self.aimed.get() {
+            self.aim()?;
+        }
         // SAFETY: the context and the swap chain are used on this thread only.
         unsafe {
             self.dc.BeginDraw();
@@ -820,6 +862,17 @@ static WANTED: AtomicU8 = AtomicU8::new(0);
 /// What the user chose. The windows ask when they are made or styled again.
 pub fn want(look: settings::Look) {
     WANTED.store(look as u8, Ordering::Relaxed);
+}
+
+/// The user wants the wave.
+static WAVE: AtomicBool = AtomicBool::new(true);
+
+pub fn want_wave(on: bool) {
+    WAVE.store(on, Ordering::Relaxed);
+}
+
+pub fn wave_wanted() -> bool {
+    WAVE.load(Ordering::Relaxed)
 }
 
 /// Dark or light, now.

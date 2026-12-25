@@ -105,6 +105,8 @@ pub struct Settings {
     pub launch_at_login: bool,
     pub draw: bool,
     pub look: Look,
+    /// Light crosses a window when something changes (`crate::wave`).
+    pub wave: bool,
 }
 
 impl Default for Settings {
@@ -130,6 +132,7 @@ impl Default for Settings {
             launch_at_login: false,
             draw: true,
             look: Look::default(),
+            wave: true,
         }
     }
 }
@@ -197,6 +200,7 @@ impl Settings {
             launch_at_login: yes("launch_at_login", d.launch_at_login),
             draw: yes("draw", d.draw),
             look: v["look"].as_str().and_then(Look::parse).unwrap_or(d.look),
+            wave: yes("wave", d.wave),
         };
         // `capture` "app" stays as it is without a `private_app`: whoever opens a
         // session asks for one then, and never shares the whole screen instead.
@@ -239,6 +243,7 @@ impl Settings {
             "launch_at_login": self.launch_at_login,
             "draw": self.draw,
             "look": self.look.name(),
+            "wave": self.wave,
         });
         Ok(format!("{v:#}\n"))
     }
@@ -391,6 +396,7 @@ mod tests {
             launch_at_login: true,
             draw: false,
             look: Look::System,
+            wave: false,
         }
     }
 
@@ -475,6 +481,7 @@ mod tests {
     #[test]
     fn the_look_is_dark_unless_the_user_or_windows_says_light() {
         assert_eq!(read(r#"{"version": 1}"#).look, Look::Dark);
+        assert!(read(r#"{"version": 1}"#).wave && read(r#"{"version": 1, "wave": "x"}"#).wave);
         let themes = |look: Look| [true, false].map(|light| look.theme(light));
         assert_eq!(themes(Look::Dark), [Theme::Dark; 2]);
         assert_eq!(themes(Look::Light), [Theme::Light; 2]);

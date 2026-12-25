@@ -1,7 +1,7 @@
 //! The controls inside a Parachute window. They are Windows' own, so Tab,
 //! Enter, Esc and a screen reader work; only colours and buttons are ours.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use freefall_windows::hooks::WM_KEYDOWN;
@@ -10,9 +10,9 @@ use windows::Win32::Graphics::Gdi::{HDC, HFONT, InvalidateRect};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{CAccPropServices, IAccPropServices, PROPID_ACC_NAME};
 use windows::Win32::UI::Controls::{
-    BST_CHECKED, COMBOBOXINFO, DRAWITEMSTRUCT, EM_GETFIRSTVISIBLELINE, EM_GETLINECOUNT, EM_LINESCROLL, EM_SCROLL,
-    EM_SCROLLCARET, EM_SETLIMITTEXT, EM_SETSEL, GetComboBoxInfo, ODS_DISABLED, ODS_FLAGS, ODS_FOCUS, ODS_NOFOCUSRECT,
-    ODS_SELECTED, WM_MOUSELEAVE,
+    BST_CHECKED, COMBOBOXINFO, DRAWITEMSTRUCT, EM_GETFIRSTVISIBLELINE, EM_GETLINECOUNT, EM_LINEINDEX, EM_LINESCROLL,
+    EM_POSFROMCHAR, EM_SCROLL, EM_SCROLLCARET, EM_SETLIMITTEXT, EM_SETSEL, GetComboBoxInfo, ODS_DISABLED, ODS_FLAGS,
+    ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED, WM_MOUSELEAVE,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetFocus, SetFocus, TME_LEAVE, TME_QUERY, TRACKMOUSEEVENT, TrackMouseEvent, VK_RETURN, VK_SPACE,
@@ -27,15 +27,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     OBJID_CLIENT, SB_PAGEDOWN, SB_PAGEUP, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetClassLongPtrW,
     SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowPos, SetWindowTextW, UISF_HIDEFOCUS,
     WDA_EXCLUDEFROMCAPTURE, WHEEL_DELTA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CAPTURECHANGED, WM_CHAR, WM_CLEAR, WM_COPY,
-    WM_CUT, WM_DESTROY, WM_ENABLE, WM_ERASEBKGND, WM_GETDLGCODE, WM_GETFONT, WM_IME_ENDCOMPOSITION, WM_KILLFOCUS,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_PASTE, WM_QUERYUISTATE,
-    WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_UNDO, WM_UPDATEUISTATE, WS_CHILD, WS_EX_LAYERED, WS_EX_TRANSPARENT,
-    WS_GROUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL, WindowFromPoint,
+    WM_CUT, WM_DESTROY, WM_ENABLE, WM_ERASEBKGND, WM_GETDLGCODE, WM_GETFONT, WM_IME_ENDCOMPOSITION,
+    WM_IME_STARTCOMPOSITION, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY,
+    WM_PAINT, WM_PASTE, WM_QUERYUISTATE, WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_UNDO, WM_UPDATEUISTATE, WS_CHILD,
+    WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_GROUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL, WindowFromPoint,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
 use super::paint::{self, Button, Canvas, Font, Look};
-use super::parts::State;
+use super::parts::{Line, State};
 use super::window;
 use crate::layout::{self, Page, Part};
 use crate::theme::{Glass, Rgb, Style, Tokens, scale};
@@ -81,6 +81,8 @@ struct Control {
     rect: RECT,
     /// On glass: what it is.
     part: Option<Part>,
+    /// Of a field on glass: how solid it is, to 255.
+    solid: Cell<u8>,
 }
 
 /// The controls of one window. They go when it clears them or goes itself.
@@ -202,6 +204,7 @@ impl Controls {
             label: label.into(),
             rect: r,
             part: None,
+            solid: Cell::new(255),
         });
         Some(hwnd)
     }
@@ -683,6 +686,7 @@ impl Controls {
                 label: String::new(),
                 rect: RECT::default(),
                 part: None,
+                solid: Cell::new(255),
             })
         }
     }
@@ -720,9 +724,80 @@ impl Controls {
                 } else {
                     None
                 },
+                stand_in: None,
             }
         };
         page.parts.iter().map(state).collect()
+    }
+
+    /// [`Controls::states`] with the words in the fields: Windows paints those
+    /// itself, and in no picture of ours. Never those of a field for a key.
+    pub fn stand_ins(&self, page: &Page) -> Vec<State> {
+        let mut states = self.states(page);
+        for (part, state) in page.parts.iter().zip(&mut states) {
+            state.stand_in = match &part.kind {
+                layout::Kind::Field(f) if f.secret => None,
+                layout::Kind::Field(_) | layout::Kind::Area(_) => Some(self.lines(part)),
+                _ => None,
+            };
+        }
+        states
+    }
+
+    /// The lines that can be seen in a field, where Windows has them.
+    fn lines(&self, part: &Part) -> Vec<Line> {
+        let (glass, units) = (self.glass.borrow(), self.units(part.id));
+        let Some((hwnd, glass)) = self.get(part.id).zip(glass.as_ref()) else {
+            return Vec::new();
+        };
+        // They answer with 32 bits, and with -1 for what is not there.
+        // SAFETY: our own control; no pointers.
+        let ask = |msg: u32, n: usize| unsafe { SendMessageW(hwnd, msg, Some(WPARAM(n)), None) }.0 as i32;
+        let place = |n: usize| match ask(EM_POSFROMCHAR, n) {
+            -1 => None,
+            at => Some((at as i16, (at >> 16) as i16)),
+        };
+        let part_of = |v: f32| v * 96.0 / glass.dpi as f32;
+        let middle = paint::line_height(hwnd, HFONT(ask_font(hwnd))) as f32 / 2.0;
+        let line = |from: usize, to: usize| {
+            let text = String::from_utf16_lossy(units.get(from..to)?);
+            let (x, y) = place(from)?;
+            let at = (part_of(x.into()), part_of(f32::from(y) + middle));
+            Some(Line {
+                at,
+                text: text.trim_end().to_owned(),
+            })
+        };
+        if !matches!(part.kind, layout::Kind::Area(_)) {
+            return line(0, units.len()).filter(|_| !units.is_empty()).into_iter().collect();
+        }
+        let low = part.inside()[3] as f32;
+        let mut lines = Vec::new();
+        for n in ask(EM_GETFIRSTVISIBLELINE, 0).max(0) as usize..ask(EM_GETLINECOUNT, 0).max(0) as usize {
+            let start = |n| usize::try_from(ask(EM_LINEINDEX, n)).ok();
+            let Some(from) = start(n) else { break };
+            let line = line(from, start(n + 1).unwrap_or(units.len()));
+            if line.as_ref().is_some_and(|l| l.at.1 > low + middle) {
+                break;
+            }
+            lines.extend(line.filter(|l| !l.text.is_empty()));
+        }
+        lines
+    }
+
+    /// Let each field be so solid, to 255. It is never quite gone: then a
+    /// click would go through it.
+    pub fn fade(&self, solid: impl Fn(i32) -> u8) {
+        for c in self.all.borrow().iter() {
+            let kind = c.part.as_ref().map(|p| &p.kind);
+            if matches!(kind, Some(layout::Kind::Field(_) | layout::Kind::Area(_))) {
+                let now = solid(c.id).max(1);
+                if c.solid.replace(now) != now {
+                    // SAFETY: our own layered control.
+                    let _ = unsafe { SetLayeredWindowAttributes(c.hwnd, COLORREF(0), now, LWA_ALPHA) };
+                }
+            }
+        }
     }
 
     fn focused_hwnd(&self) -> HWND {
@@ -777,6 +852,10 @@ impl Controls {
 /// How much fits in a field.
 const LONGEST: usize = 2000;
 
+pub fn composing() -> bool {
+    COMPOSING.get()
+}
+
 struct Hint {
     text: String,
     font: HFONT,
@@ -785,6 +864,8 @@ struct Hint {
 }
 
 thread_local! {
+    /// An input method has letters in a field that are not chosen yet.
+    static COMPOSING: Cell<bool> = const { Cell::new(false) };
     /// By the field it is in.
     static HINTS: RefCell<HashMap<isize, Hint>> = RefCell::default();
 }
@@ -894,6 +975,11 @@ extern "system" fn button_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _id: 
 extern "system" fn field_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _id: usize, _data: usize) -> LRESULT {
     if msg == WM_DESTROY {
         spoken(hwnd, None);
+    }
+    match msg {
+        WM_IME_STARTCOMPOSITION => COMPOSING.set(true),
+        WM_IME_ENDCOMPOSITION | WM_KILLFOCUS | WM_DESTROY => COMPOSING.set(false),
+        _ => {}
     }
     if msg == WM_MOUSEWHEEL {
         // Without a scroll bar of Windows' own the wheel does nothing.

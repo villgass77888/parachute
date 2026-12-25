@@ -404,7 +404,7 @@ pub fn keep_inside(at: (i32, i32), work: Sides, size: (i32, i32)) -> (i32, i32) 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::layout::fake;
     use crate::shell::mode_meaning;
@@ -420,7 +420,7 @@ mod tests {
         names.iter().map(|n| n.to_string()).collect()
     }
 
-    fn view() -> View {
+    pub(crate) fn view() -> View {
         View {
             mode: Mode::DryRun,
             meaning: mode_meaning(Mode::DryRun),

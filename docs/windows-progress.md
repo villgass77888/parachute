@@ -1351,3 +1351,31 @@ Phase 2, branch `windows/ui-07-pages`: the welcome and consent pages have the gl
   open ended in a crash. Its last messages looked for the window in a place that was still
   in use. No yes was ever stored by it. A new test of the whole app quits with the question
   open.
+
+---
+
+Phase 2, branch `windows/ui-08-wave`: light crosses the ask box when something comes true.
+The owner showed a clip and wanted its motion. `docs/windows-ui-design.md`, 7.1, says what
+it is and where it never runs.
+
+- When a request is sent, the page leans to the Send button, a ring of light leaves it and
+  crosses the card, and the new page comes out of the blur behind it. When a task ends
+  well the same starts at the word that says so; when it was stopped, a short grey one.
+- It is only a picture. The new page and its controls are there from the first moment.
+- **A button counts only when it can be seen**, so Send, Copy and Retry wait about a second
+  after a change. Send waits for the lines that say who receives data, too. Stop, Esc and
+  Close never wait, and letters typed meanwhile are kept.
+- None in the question before a risky step, on the page with "I agree", with Windows'
+  animations off, on battery saver, over a remote desktop, without a graphics card, or in
+  high contrast. The setting to switch it off is stored already; its switch comes with the
+  settings window.
+- The shader is built by Windows' own compiler in a test and is in the repository beside
+  its text. No package was added.
+- **On the real desktop** (`tests/e2e_wave.rs`, 3 of 3): all of that, and 60 pictures a
+  second. Without a screen (`tests/wave_picture.rs`): it begins with the old page and ends
+  with the new one, point for point, at two sizes, with and without a graphics card.
+- **Found by filming it, not by a test:** drawn one frame right after the other, Windows
+  gave the fields no turn to paint, and the answer was empty afterwards. It runs on a timer
+  now. The last line of an answer was missing while the wave ran. Both are mended.
+
+Not tried: integrated graphics, another scale than 100 % on a real screen.

@@ -1,10 +1,12 @@
 //! Paints the parts of a [`Page`](crate::layout::Page), at the places of the
 //! real controls (docs/windows-ui-design.md, section 5).
 
-use windows::Win32::Graphics::Direct2D::Common::{D2D_SIZE_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_RECT_F, D2D_SIZE_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
+};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_ELLIPSE, D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-    ID2D1Brush, ID2D1DeviceContext,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_ELLIPSE, D2D1_QUADRATIC_BEZIER_SEGMENT,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE, ID2D1Brush, ID2D1DeviceContext,
 };
 
 use super::glass::{Brush, Shape};
@@ -16,7 +18,7 @@ use crate::theme::{Glass, Paint, Rgb, Skin, Tokens};
 type Done = windows::core::Result<()>;
 
 /// What a control is like at this moment.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
     /// It has the keyboard, and the user should see that.
     pub focus: bool,
@@ -26,6 +28,17 @@ pub struct State {
     pub on: bool,
     /// Which part of the lines is in sight: from and to, of 1.
     pub seen: Option<(f32, f32)>,
+    /// The words in a field, in a picture without the real one. Never those
+    /// of a field for a key.
+    pub stand_in: Option<Vec<Line>>,
+}
+
+/// A line of a field, and where its middle on the left is from the field's
+/// corner.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Line {
+    pub at: (f32, f32),
+    pub text: String,
 }
 
 /// Text sizes with the skin's own kinds of text.
@@ -108,6 +121,26 @@ impl Painter<'_> {
         let brush = Brush(self.dc).solid(p)?;
         let kind = font.of(&self.glass().types);
         self.letters.draw(self.dc, text, kind, fit, at, &brush)
+    }
+
+    /// Where Windows has the same words, so that nothing moves when they come.
+    fn stand_in(&self, lines: &[Line], font: Font, [x, y, w, h]: [f32; 4]) -> Done {
+        let high = font.of(&self.glass().types).line as f32;
+        let rect = D2D_RECT_F {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        // SAFETY: a rectangle that outlives the call; it is popped below.
+        unsafe { self.dc.PushAxisAlignedClip(&rect, D2D1_ANTIALIAS_MODE_ALIASED) };
+        let done = lines.iter().try_for_each(|line| {
+            let at = [x + line.at.0, y + line.at.1 - high / 2.0, w, high];
+            self.text(&line.text, font, Fit::Cut, at, solid(self.glass().text))
+        });
+        // SAFETY: the one from above.
+        unsafe { self.dc.PopAxisAlignedClip() };
+        done
     }
 
     fn icon(&self, icon: Icon, size: f32, at: [f32; 4], p: Paint) -> Done {
@@ -308,10 +341,19 @@ impl Painter<'_> {
             }
             Kind::Field(f) => {
                 let radius = if f.large { radius.ask_field } else { radius.field };
-                self.well(Shape(at, radius as f32), state)
+                self.well(Shape(at, radius as f32), state)?;
+                let font = if f.large { Font::Field } else { Font::Body };
+                match state.stand_in.as_deref() {
+                    None => Ok(()),
+                    Some([]) => self.text(&f.hint, font, Fit::Cut, boxed(part.inside()), solid(g.muted)),
+                    Some(lines) => self.stand_in(lines, font, boxed(part.inside())),
+                }
             }
             Kind::Area(_) => {
                 self.well(Shape(at, radius.panel as f32), state)?;
+                if let Some(lines) = &state.stand_in {
+                    self.stand_in(lines, Font::Body, boxed(part.inside()))?;
+                }
                 let Some((from, to)) = state.seen else { return Ok(()) };
                 let (top, all) = (y + 14.0, h - 28.0);
                 let long = ((to - from) * all).max(24.0);

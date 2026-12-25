@@ -26,6 +26,7 @@ use super::window::{self, Monitor, Spec};
 use crate::ask_box::keep_inside;
 use crate::consent_page::{self, BACK, HEADER, LEAVE, MAIN};
 use crate::first_run::{Outcome, Page, Pages, Press};
+use crate::wave::{self, Kind};
 
 pub const PAGES_CLASS: PCWSTR = w!("ParachutePages");
 
@@ -33,6 +34,8 @@ const FORM: Form = Form {
     radius: 28,
     header: HEADER,
     half: false,
+    at_once: &[LEAVE],
+    with: &[],
 };
 
 /// A button was pressed: its id and page, and how long the page was there. It
@@ -99,7 +102,7 @@ pub fn open(request: Request, capturing: bool, store: Store, closed: Closed) -> 
         closed,
     });
     OPEN.set(Some(open.clone()));
-    open.layout(&at);
+    open.layout(&at, None);
     open.centre(&at);
     if !open.sheet.window.show(capturing) {
         OPEN.take();
@@ -119,9 +122,14 @@ pub fn close() {
     OPEN.take();
 }
 
+/// For the tests.
+pub fn waving() -> bool {
+    current().is_some_and(|open| open.sheet.waving())
+}
+
 /// Tab, Enter and Esc in this window. True when `msg` is done with.
 pub fn takes(msg: &MSG) -> bool {
-    current().is_some_and(|open| open.sheet.controls.takes(msg))
+    current().is_some_and(|open| open.sheet.takes(msg))
 }
 
 impl Open {
@@ -149,7 +157,8 @@ impl Open {
     }
 
     /// Make the page and its controls, for the screen `on`.
-    fn layout(&self, on: &Monitor) {
+    /// `wave`: light brings it, from the button that was pressed.
+    fn layout(&self, on: &Monitor, wave: Option<(Kind, (i32, i32))>) {
         let pages = self.pages.borrow();
         let view = pages.view();
         let work = on.sides().map_or(i32::MAX, |(_, work)| {
@@ -157,7 +166,10 @@ impl Open {
             high as i32
         });
         let page = consent_page::page(&view, pages.page(), self.first_time, &self.sheet.sizes(), work);
-        self.sheet.set(page, false);
+        match wave {
+            Some((kind, from)) => self.sheet.set_waving(page, false, kind, from),
+            None => self.sheet.set(page, false),
+        }
         // A screen reader says the title when the page changes.
         if let Some(title) = view.blocks.first() {
             // SAFETY: our own window and a string that outlives the call.
@@ -170,9 +182,9 @@ impl Open {
     }
 
     /// The page changed. The window stays where it is, all of it on screen.
-    fn redraw(&self) {
+    fn redraw(&self, wave: Option<(Kind, (i32, i32))>) {
         let on = Monitor::of(self.sheet.hwnd());
-        self.layout(&on);
+        self.layout(&on, wave);
         let mut r = RECT::default();
         // SAFETY: our own window and a valid out pointer.
         unsafe {
@@ -216,7 +228,12 @@ impl Open {
                 if page == Page::Checks && before != page {
                     self.check();
                 }
-                self.redraw();
+                let wave = wave::first_run(before, page).zip(self.sheet.middle_of(id));
+                if wave.is_none() {
+                    // None from an earlier page may run on where a yes is given.
+                    self.sheet.end_wave();
+                }
+                self.redraw(wave);
             }
         }
     }
@@ -226,7 +243,7 @@ impl Open {
         if let Err(e) = self.sheet.restyle(dpi) {
             eprintln!("pages: {e}");
         }
-        self.redraw();
+        self.redraw(None);
     }
 
     /// Look on a thread of its own: it can take a moment, and it joins COM in
@@ -265,7 +282,7 @@ extern "system" fn pages_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             let found = open.checks.borrow().as_ref().and_then(|c| c.try_recv().ok());
             if let Some(found) = found {
                 open.pages.borrow_mut().checked(found);
-                open.redraw();
+                open.redraw(None);
             }
         }
         WM_DPICHANGED => {

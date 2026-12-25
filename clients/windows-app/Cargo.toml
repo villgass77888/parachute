@@ -52,13 +52,16 @@ features = [
 ]
 
 # Only the tests decode a frame, close the app as an installer does, and ask
-# what Windows can put behind a card (tests/probe_glass.rs).
+# what Windows can put behind a card (tests/probe_glass.rs). `Fxc` compiles the
+# wave's shader (tests/wave_shader.rs); the app has it built already. Checked:
+# a feature of the same crate, no new package, Cargo.lock is unchanged.
 [target.'cfg(windows)'.dev-dependencies.windows]
 version = "=0.62.2"
 features = [
     "System",
     "UI_Composition",
     "UI_Composition_Desktop",
+    "Win32_Graphics_Direct3D_Fxc",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Imaging",
     "Win32_System_RestartManager",

@@ -973,6 +973,8 @@ fn a_request_typed_in_the_box_runs_and_the_agent_cannot_send_one() {
         if way == "enter" {
             post(field, WM_CHAR, b'?'.into(), 0);
             until("the text", || (says(field) == "?").then_some(()));
+            // Light crosses the box: no press counts before Send can be seen.
+            std::thread::sleep(Duration::from_millis(1500));
             // The box grew upwards: the button is somewhere else.
             // SAFETY: as above.
             unsafe { GetWindowRect(control(SEND).unwrap(), &mut r) }.unwrap();

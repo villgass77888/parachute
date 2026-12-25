@@ -296,6 +296,14 @@ pub struct Page {
     pub parts: Vec<Part>,
 }
 
+impl Page {
+    pub fn middle_of(&self, id: i32) -> Option<(i32, i32)> {
+        let part = self.parts.iter().find(|p| p.id == id)?;
+        let [x, y, w, h] = part.at;
+        Some((x + w / 2, y + h / 2))
+    }
+}
+
 /// Puts parts under each other.
 pub struct Flow<'a> {
     pub m: &'a dyn Measure,

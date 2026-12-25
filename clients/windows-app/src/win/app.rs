@@ -261,6 +261,7 @@ pub fn run(open: bool) -> Result<(), String> {
     let talk = keys(&settings).2;
     let talk_set = talk.is_none_or(|talk| hotkey(tray.hwnd, HOTKEY_TALK, talk));
     glass::want(settings.look);
+    glass::want_wave(settings.wave);
     let mut shell = Shell::new(settings);
     shell.open_key_registered(key_set);
     shell.talk_key_registered(talk_set);

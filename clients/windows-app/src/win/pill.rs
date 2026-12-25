@@ -40,6 +40,8 @@ const FORM: Form = Form {
     radius: 24,
     header: 0,
     half: true,
+    at_once: &[],
+    with: &[],
 };
 const TITLE: &str = "Parachute asks before it does this";
 /// The window's name while it asks nothing.
