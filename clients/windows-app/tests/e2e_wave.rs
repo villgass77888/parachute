@@ -291,6 +291,9 @@ fn the_settings_send_it_when_they_are_saved() {
         keys_changed: Box::new(|| ()),
         key_field: Box::new(|_| ()),
         forget: Box::new(|| Ok(())),
+        memory: Box::new(Default::default),
+        erase: Box::new(|| Ok(())),
+        open_file: Box::new(|| Ok(())),
     })
     .unwrap();
     // SAFETY: a static name.

@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use freefall_client_core::backend::Backends;
-use freefall_client_core::disclosure::Speech;
+use freefall_client_core::disclosure::{Goes, Speech};
 use freefall_client_core::lines::Button;
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{self, CaptureScope};
@@ -30,15 +30,18 @@ use freefall_client_core::protocol::Mode;
 use freefall_windows::win;
 use freefall_windows::winlist::RawWindow;
 use freefall_windows_app::ask_box::View;
+use freefall_windows_app::memory::Memories;
 use freefall_windows_app::pill::Question;
 use freefall_windows_app::secrets::{self, Secret, SecretStore};
 use freefall_windows_app::settings::Settings;
+use freefall_windows_app::settings_page::Tab;
 use freefall_windows_app::shell::Event;
 use freefall_windows_app::voice::Voice;
 use freefall_windows_app::win::mark::{self, MARK_CLASS};
 use freefall_windows_app::win::settings_window::{
-    self, DELETE_ALL, DELETE_NOT, DELETE_SURE, ENGINE, ENTRY, ENTRY_SAVE, Host, KEY_SET, ONE_APP, PAGE, PROVIDER,
-    PROVIDER_ROW, SAVE, VOICE, VOICE_NO, VOICE_YES,
+    self, DELETE_ALL, DELETE_NOT, DELETE_SURE, ENGINE, ENTRY, ENTRY_SAVE, ERASE, ERASE_NOT, ERASE_SURE, Host, KEY_SET,
+    LEARN, LEARN_YES, MEMORY, MEMORY_NO, MEMORY_YES, ONE_APP, PAGE, PROVIDER, PROVIDER_ROW, SAVE, VOICE, VOICE_NO,
+    VOICE_YES,
 };
 use freefall_windows_app::win::window::{self, Spec, Window};
 use freefall_windows_app::win::{PILL_CLASS, SETTINGS_CLASS, WINDOW_CLASS, ask_box, pill};
@@ -576,6 +579,7 @@ struct Told {
     settings: RefCell<Settings>,
     key_field: RefCell<Vec<bool>>,
     keys_changed: Cell<u32>,
+    erased: Cell<u32>,
 }
 
 /// The store, shared with the test.
@@ -599,6 +603,7 @@ impl SecretStore for Shared {
 fn open_settings(told: &Rc<Told>, keys: &Rc<secrets::Fake>) -> HWND {
     let with = |t: &Rc<Told>| t.clone();
     let (a, b, c, d) = (with(told), with(told), with(told), with(told));
+    let e = with(told);
     settings_window::register().unwrap();
     settings_window::open(Host {
         settings: Box::new(move || a.settings.borrow().clone()),
@@ -610,6 +615,16 @@ fn open_settings(told: &Rc<Told>, keys: &Rc<secrets::Fake>) -> HWND {
         keys_changed: Box::new(move || c.keys_changed.set(c.keys_changed.get() + 1)),
         key_field: Box::new(move |open| d.key_field.borrow_mut().push(open)),
         forget: Box::new(|| Ok(())),
+        memory: Box::new(|| Memories {
+            there: true,
+            count: 1,
+            ..Memories::default()
+        }),
+        erase: Box::new(move || {
+            e.erased.set(e.erased.get() + 1);
+            Ok(())
+        }),
+        open_file: Box::new(|| Ok(())),
     })
     .unwrap();
     let hwnd = own_window(SETTINGS_CLASS);
@@ -677,6 +692,90 @@ fn own_window(class: PCWSTR) -> HWND {
         }
         after = Some(hwnd);
     }
+}
+
+/// The two questions of the memory, and forgetting it: only a yes that was
+/// not a double click counts, and it is for the company that was named.
+#[test]
+fn the_memory_page_asks_first_and_forgets_only_on_a_second_press() {
+    if !real_desktop() {
+        return;
+    }
+    let runtime = win::Runtime::new().unwrap();
+    register();
+    let mut screen = runtime.backends(None, false).unwrap();
+    let (told, keys) = (Rc::new(Told::default()), Rc::new(secrets::Fake::default()));
+    let hwnd = open_settings(&told, &keys);
+    // SAFETY: a control of this thread's window.
+    let control = |id: i32| unsafe { GetDlgItem(Some(hwnd), id) }.unwrap();
+    let double = |id: i32, then: i32| {
+        // SAFETY: messages without pointers, to this thread's window.
+        unsafe { SendMessageW(control(id), BM_CLICK, None, None) };
+        settle();
+        // SAFETY: as above.
+        unsafe { SendMessageW(control(then), BM_CLICK, None, None) };
+        settle();
+    };
+    let click = |id: i32| {
+        // SAFETY: a message without pointers, to this thread's window.
+        unsafe { SendMessageW(control(id), BM_CLICK, None, None) };
+        settle();
+    };
+    let wait = || std::thread::sleep(Duration::from_millis(800));
+    let to = || told.settings.borrow().memory_to();
+    let model = |name: &str| told.settings.borrow_mut().provider = Some(name.into());
+    let anthropic = Goes::To("Anthropic".into());
+
+    click(Tab::Memory.id());
+    // SAFETY: a control of this thread.
+    assert!(
+        !unsafe { IsWindowEnabled(control(MEMORY)) }.as_bool(),
+        "no model, no memory"
+    );
+    model("anthropic:claude-haiku-5-5");
+    click(Tab::Memory.id());
+    double(MEMORY, MEMORY_YES);
+    assert_eq!(to(), None, "the end of a double click is no yes");
+    click(MEMORY_NO);
+    assert_eq!(to(), None);
+    click(MEMORY);
+    let [hidden, shown, again] = behind_it(&mut screen, hwnd, &|| raise(hwnd));
+    println!("magenta where the question is: left out {hidden}, allowed {shown}, left out again {again}");
+    assert!(shown < 0.7, "it really is on screen: {shown}");
+    assert_eq!((hidden, again), (1.0, 1.0));
+    // The model is changed while the question is there: the yes is for the
+    // company that it named.
+    model("openai:a-model");
+    click(MEMORY_YES);
+    assert_eq!(told.settings.borrow().memory.agreed, Some(anthropic.clone()));
+    assert_eq!(to(), None, "nobody agreed to OpenAI");
+    model("anthropic:claude-haiku-5-5");
+    assert_eq!(to(), Some(anthropic));
+
+    let learns = || told.settings.borrow().memory.learn;
+    double(LEARN, LEARN_YES);
+    assert!(!learns());
+    wait();
+    click(LEARN_YES);
+    assert!(learns());
+    click(LEARN);
+    assert!(!learns(), "off at once");
+
+    double(ERASE, ERASE_SURE);
+    assert_eq!(told.erased.get(), 0, "the end of a double click");
+    click(ERASE_NOT);
+    click(ERASE);
+    wait();
+    click(ERASE_SURE);
+    assert_eq!(told.erased.get(), 1);
+
+    click(MEMORY);
+    assert_eq!(
+        (to(), told.settings.borrow().memory.agreed.clone()),
+        (None, None),
+        "off at once"
+    );
+    settings_window::close();
 }
 
 /// The question comes before the microphone, and only a yes that was not a
@@ -840,6 +939,10 @@ fn the_settings_and_a_key_being_typed_are_in_no_frame() {
     assert_eq!(keys.names().unwrap().len(), 1);
     press(DELETE_NOT);
     press(DELETE_ALL);
+    // What a double click ends with is not a second press.
+    press(DELETE_SURE);
+    assert!(!keys.names().unwrap().is_empty());
+    std::thread::sleep(Duration::from_millis(800));
     press(DELETE_SURE);
     assert_eq!(keys.names().unwrap().len(), 0);
 

@@ -32,6 +32,7 @@ use super::window::{self, Monitor, Spec};
 use crate::ask_box::keep_inside;
 use crate::first_run::SETTLE;
 use crate::hotkey;
+use crate::memory::Memories;
 use crate::models::{CHECKS, Form, PROVIDERS, keys};
 use crate::screens;
 use crate::secrets::{Secret, SecretStore};
@@ -68,6 +69,11 @@ pub struct Host {
     pub key_field: Box<dyn Fn(bool)>,
     /// Take back every yes.
     pub forget: Box<dyn Fn() -> Result<(), String>>,
+    pub memory: Box<dyn Fn() -> Memories>,
+    /// Forget what was learned, in the file and in a brain that runs.
+    pub erase: Box<dyn Fn() -> Result<(), String>>,
+    /// Show the user the memory file.
+    pub open_file: Box<dyn Fn() -> Result<(), String>>,
 }
 
 struct Open {
@@ -80,8 +86,8 @@ struct Open {
     form: RefCell<Form>,
     /// The key row whose field is open.
     entering: Cell<Option<usize>>,
-    /// "Delete all" was pressed once.
-    sure: Cell<bool>,
+    /// "Delete all" or "Forget everything" was pressed once, and when.
+    sure: Cell<Option<Instant>>,
     apps: RefCell<Vec<String>>,
     /// What the list of screens shows.
     screens: RefCell<Vec<(Display, String)>>,
@@ -129,7 +135,7 @@ pub fn open(host: Host) -> Result<(), String> {
         over: RefCell::default(),
         form: RefCell::new(form),
         entering: Cell::new(None),
-        sure: Cell::new(false),
+        sure: Cell::new(None),
         apps: RefCell::default(),
         screens: RefCell::default(),
         part: Cell::new((0, 1)),
@@ -218,6 +224,10 @@ impl Open {
             self.screens
                 .replace(screens::choices(&capture::displays(), &s.display).0);
         }
+        let memory = match self.tab.get() {
+            Tab::Memory => (self.host.memory)(),
+            _ => Memories::default(),
+        };
         let saved: Vec<Option<bool>> = keys().iter().map(|(_, name)| self.host.keys.has(name).ok()).collect();
         let made = {
             let (over, form, note) = (self.over.borrow(), self.form.borrow(), self.note.borrow());
@@ -234,12 +244,13 @@ impl Open {
                 form: &form,
                 saved: &saved,
                 entering: self.entering.get(),
-                sure: self.sure.get(),
+                sure: self.sure.get().is_some(),
                 screen: screens.iter().position(|(d, _)| *d == s.display).unwrap_or(0),
                 screens: &screens,
                 apps: &apps,
                 speech: s.speech(),
                 asked: self.asked_voice(),
+                memory: &memory,
                 note: note.as_ref().map(|(fine, note)| (*fine, note.as_str())),
                 part: self.part.get().0,
                 find: how.find,
@@ -317,6 +328,12 @@ impl Open {
         };
     }
 
+    /// Nothing of the memory is sent until the user is asked again.
+    fn memory_off(s: &mut Settings) {
+        s.memory.on = false;
+        s.memory.agreed = None;
+    }
+
     /// Put this in place of the page.
     fn show_over(&self, over: Over) {
         self.over.replace(Some((over, Instant::now())));
@@ -327,6 +344,16 @@ impl Open {
     fn settled(&self) -> bool {
         let over = self.over.borrow();
         over.as_ref().is_some_and(|(_, since)| since.elapsed() >= SETTLE)
+    }
+
+    /// The second press, for what cannot be undone. It is where the first
+    /// one was, so the end of a double click does not count.
+    fn is_sure(&self) -> bool {
+        let sure = self.sure.get().is_some_and(|since| since.elapsed() >= SETTLE);
+        if sure {
+            self.sure.set(None);
+        }
+        sure
     }
 
     fn pick_engine(&self, n: usize) {
@@ -470,7 +497,7 @@ impl Open {
 
     fn turn_to(&self, tab: Tab) {
         self.leave_key();
-        self.sure.set(false);
+        self.sure.set(None);
         self.over.take();
         self.part.set((0, 1));
         self.tab.set(tab);
@@ -499,6 +526,7 @@ impl Open {
                     Some((Over::Providers, _)) => Some(PROVIDER),
                     Some((Over::Screens, _)) => Some(WHICH_SCREEN),
                     Some((Over::Apps, _)) => Some(APP),
+                    Some((Over::Sent, _)) => Some(SENT),
                     _ => None,
                 };
                 self.part.set((0, 1));
@@ -561,17 +589,18 @@ impl Open {
             }
             DELETE_ALL => {
                 self.leave_key();
-                self.sure.set(true);
+                self.sure.set(Some(Instant::now()));
                 focus = Some(DELETE_NOT);
             }
             DELETE_NOT => {
-                self.sure.set(false);
+                self.sure.set(None);
                 focus = Some(DELETE_ALL);
             }
             DELETE_SURE => {
-                self.sure.set(false);
-                // The seal of the voice settings goes too, and no key is left
-                // to talk with.
+                if !self.is_sure() {
+                    return;
+                }
+                // No key is left to talk with.
                 self.change(Self::voice_off);
                 let result = self.host.keys.delete_all();
                 (self.host.keys_changed)();
@@ -620,6 +649,7 @@ impl Open {
             FORGET => {
                 let mut s = (self.host.settings)();
                 Self::voice_off(&mut s);
+                Self::memory_off(&mut s);
                 let result = (self.host.save)(s).and_then(|()| (self.host.forget)());
                 self.say(result.map(|()| "Forgotten. Parachute asks again before anything is sent.".into()));
             }
@@ -701,6 +731,70 @@ impl Open {
                 }
                 focus = Some(VOICE);
             }
+            MEMORY if (self.host.settings)().memory_to().is_some() => self.change(Self::memory_off),
+            MEMORY => {
+                // Nothing is kept yet: the question comes first.
+                self.show_over(Over::Memory((self.host.settings)().planner()));
+                focus = Some(MEMORY_NO);
+            }
+            MEMORY_NO => {
+                self.over.take();
+                focus = Some(MEMORY);
+            }
+            MEMORY_YES => {
+                if !self.settled() || !matches!(&*self.over.borrow(), Some((Over::Memory(_), _))) {
+                    return;
+                }
+                // The company that the page named, whatever is set by now.
+                if let Some((Over::Memory(to), _)) = self.over.take() {
+                    self.change(|s| {
+                        s.memory.on = true;
+                        s.memory.agreed = Some(to);
+                    });
+                }
+                focus = Some(MEMORY);
+            }
+            LEARN if (self.host.settings)().memory.learn => self.change(|s| s.memory.learn = false),
+            LEARN => {
+                self.show_over(Over::Learning);
+                focus = Some(LEARN_NO);
+            }
+            LEARN_NO => {
+                self.over.take();
+                focus = Some(LEARN);
+            }
+            LEARN_YES => {
+                if !self.settled() || !self.is_over(&Over::Learning) {
+                    return;
+                }
+                self.over.take();
+                self.change(|s| s.memory.learn = true);
+                focus = Some(LEARN);
+            }
+            SENT => {
+                self.show_over(Over::Sent);
+                focus = Some(BACK);
+            }
+            OPEN_FILE => {
+                if let Err(why) = (self.host.open_file)() {
+                    self.say(Err(why));
+                }
+            }
+            ERASE => {
+                self.sure.set(Some(Instant::now()));
+                focus = Some(ERASE_NOT);
+            }
+            ERASE_NOT => {
+                self.sure.set(None);
+                focus = Some(ERASE);
+            }
+            ERASE_SURE => {
+                if !self.is_sure() {
+                    return;
+                }
+                let result = (self.host.erase)();
+                self.say(result.map(|()| "Everything Parachute learned is forgotten.".into()));
+            }
             _ => {}
         }
         how.find = focus;
@@ -721,6 +815,8 @@ impl Open {
             _ if self.entering.get().is_some() => self.post(ENTRY_LEAVE),
             Some(Over::Drive) => self.post(DRIVE_NO),
             Some(Over::Microphone(_)) => self.post(VOICE_NO),
+            Some(Over::Memory(_)) => self.post(MEMORY_NO),
+            Some(Over::Learning) => self.post(LEARN_NO),
             Some(_) => self.post(BACK),
             None => close(),
         }

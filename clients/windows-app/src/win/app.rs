@@ -353,6 +353,21 @@ pub fn run(open: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Show `file` in Windows' own Notepad.
+fn read_in_notepad(file: &Path) -> Result<(), String> {
+    let fail = "Windows did not open the file.";
+    if !file.exists() {
+        return Err("There is no memory file yet.".into());
+    }
+    let windows = std::env::var_os("SystemRoot").ok_or(fail)?;
+    let notepad = Path::new(&windows).join("System32").join("notepad.exe");
+    std::process::Command::new(notepad)
+        .arg(file)
+        .spawn()
+        .map(drop)
+        .map_err(|_| fail.into())
+}
+
 /// Let Windows start Parachute at sign-in, or no longer.
 fn at_sign_in(old: &Settings, new: &Settings) -> Result<(), String> {
     if old.launch_at_login == new.launch_at_login {
@@ -764,6 +779,20 @@ impl App {
                 consent.forget()?;
                 tell(Event::Revoked);
                 Ok(())
+            }),
+            memory: Box::new(|| app().map(|a| a.memory.borrow_mut().look()).unwrap_or_default()),
+            erase: Box::new(move || {
+                // A task that runs has a part of it, and so has its brain.
+                tell(Event::StopPressed);
+                let Some(app) = app() else {
+                    return Err("Parachute is closing.".into());
+                };
+                app.engine.end_session();
+                app.memory.borrow_mut().erase_all()
+            }),
+            open_file: Box::new(|| match app() {
+                Some(app) => read_in_notepad(&app.memory.borrow().path()),
+                None => Err("Parachute is closing.".into()),
             }),
         });
         match opened {

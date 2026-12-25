@@ -102,6 +102,25 @@ go. Or press Talk in the ask box, and Done when you have finished.
 - The yes in the settings file carries a seal made with a random key in Windows
   Credential Manager. A file that another program changed switches voice off.
 
+## Memory
+
+Turn it on in Settings, under Memory. There are two switches, and each asks
+before it goes on: "Use memory" sends a small part with your requests, and
+"Learn new things" adds to it.
+
+- It learns from what you ask and how that ended. Say "remember that I use
+  Edge" to tell it something yourself.
+- The page names who gets the part that is sent. With a model from another
+  company nothing is sent until you agree again.
+- "Sent last time" shows the exact text. "Open the file" shows all of it in
+  Notepad.
+- "Forget everything" deletes the file. It asks first, and a double click does
+  not count as the answer.
+- The file is `%LOCALAPPDATA%\Parachute\memory\memory.json`. It is not
+  encrypted. An entry that another program changed is not used.
+- "Delete all saved keys" leaves the memory alone. "Forget", under Sharing,
+  switches "Use memory" off.
+
 ## The question before a risky step
 
 Before a step that sends, buys, deletes or the like, a small window at the top of
@@ -210,6 +229,9 @@ OS. `src/win/` only calls Windows.
 | `glass.rs` | which form of the glass look a computer gets, and its shapes and noise as numbers (`docs/windows-ui-design.md`) |
 | `wave.rs`, `win/wave.rs`, `../shaders/` | the wave of light when a request is sent or a task ends: where it is at each moment, and the shader that paints it |
 | `tooltip.rs`, `ico.rs`, `args.rs` | the tray text, icon files, the command line |
+| `memory.rs` | the memory file: what goes with a request, and what is learned from it |
+| `remember.rs` | the memory switches, who may get a part of it, and the words of both questions |
+| `seal.rs` | the mark that shows whether another program changed a switch or an entry |
 | `settings_page.rs` | what is on each page of the settings and where; a page that is too high comes in parts |
 | `win/pages.rs`, `win/settings_window.rs` | the consent pages, and the settings window |
 | `win/controls.rs` | Windows' own fields, buttons and switches under the painted ones |

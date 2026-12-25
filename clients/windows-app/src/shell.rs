@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use freefall_client_core::confirm::End;
 use freefall_client_core::consent::Request;
-use freefall_client_core::disclosure::Speech;
+use freefall_client_core::disclosure::{Goes, Speech};
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::voice::{Recording, SHORTEST};
 
@@ -952,6 +952,9 @@ impl Shell {
         if let Some(Speech::To(name)) = self.settings.speech() {
             who += &format!(" What you say goes to {name}.");
         }
+        if let Some(Goes::To(_)) = self.settings.memory_to() {
+            who += " A small part of your memory goes along.";
+        }
         if let Some(sharing) = p.sharing.as_ref().filter(|_| self.running()) {
             who += &format!(" {sharing}");
         }
@@ -1324,6 +1327,11 @@ mod tests {
         s.open_key_registered(true);
         assert_eq!(s.view().talk, "Talk");
         assert!(s.view().who.ends_with("What you say goes to OpenAI."));
+        s.settings.provider = Some("anthropic:a-model".into());
+        s.settings.memory.on = true;
+        assert!(!s.view().who.contains("memory"), "nobody agreed to it");
+        s.settings.memory.agreed = Some(Goes::To("Anthropic".into()));
+        assert!(s.view().who.ends_with("A small part of your memory goes along."));
         assert!(s.view().shortcut.ends_with("Ctrl+Shift+Space is in use by another app"));
         s.talk_key_registered(true);
         assert!(s.view().shortcut.ends_with("Hold Ctrl+Shift+Space to talk"));

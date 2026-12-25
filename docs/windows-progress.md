@@ -1493,3 +1493,26 @@ Corrections to the plan, and what the rule cannot see, are in the plan under PR 
 
 Left for later: the window's title as something the gate can read; `config.toml` in
 `~/.config/freefall` and `acting.lock`, which matter only to a brain started by hand.
+
+---
+
+Phase 2, branch `windows/memory-3-switch`: the Memory page in Settings. **Memory can be
+switched on now. It is still off until the user says yes.**
+
+- Two switches with a question each. The yes counts only after 0.7 s and is for the company
+  that the page named, even if the model is changed while the question is there.
+- The page says who gets the memory, how much there is, what went along last, and why when
+  nothing is sent. "Open the file" and "Forget everything" are at its foot. The ask box says
+  when a part of the memory goes to a company.
+- The second press of "Forget everything" and of "Delete all saved keys" is where the first
+  one was. A double click could do both; now it cannot.
+- "Delete all saved keys" keeps the random key that seals the switches. It opens nothing, and
+  without it the memory would have looked as if another program had changed it.
+- Eight pages fit the list at the side on the smallest screen: it starts higher there.
+- **On the real desktop:** the real program with the demo model. Before the yes a request
+  leaves no file. After it, "remember that ..." is in the file, the next requests take it
+  along, and forgetting leaves no file. The page is in no capture.
+
+Not done yet: a switch for the per-app notes (`app_notes`), which comes with the page that
+shows them (PR M3). "Open the file" was not pressed in a test, because Notepad may add it to
+a window the user has open.
