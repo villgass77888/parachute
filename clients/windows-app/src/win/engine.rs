@@ -12,7 +12,7 @@ use freefall_client_core::driver::{self, Driver, Hooks, OpenError};
 use freefall_client_core::privacy::{CaptureScope, private_display};
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::transport::WsTransport;
-use freefall_windows::win::{Runtime, find_target, input};
+use freefall_windows::win::{Runtime, find_target, input, monitor};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -206,6 +206,7 @@ impl Engine {
 
     pub fn stop(&self, run: u64) {
         self.sessions.stops().stop(run);
+        monitor::stop();
     }
 
     /// Something for the session thread.
@@ -231,6 +232,7 @@ impl Engine {
     /// brain. The program can go on: the next request starts a brain again.
     pub fn leave(&self) {
         self.sessions.stops().stop_all();
+        monitor::stop();
         self.release();
         self.sessions.end();
         // The thread that panics may hold it.
@@ -247,6 +249,7 @@ impl Engine {
     /// The last call. The brain goes after its session, which tells it to stop.
     pub fn quit(&self) {
         self.sessions.stops().stop_all();
+        monitor::stop();
         self.release();
         self.sessions.quit(SESSION_WAIT);
         self.leave();

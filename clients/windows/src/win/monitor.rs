@@ -67,6 +67,25 @@ thread_local! {
 /// The monitor of the open session, for the input backend.
 static CURRENT: Mutex<Option<Arc<Shared>>> = Mutex::new(None);
 static CLOCK: OnceLock<Instant> = OnceLock::new();
+/// The open session was stopped ([`stop`]). A new monitor starts without it.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+/// End what drive mode is doing now, from any thread: a line that is being
+/// typed stops within one pause, and nothing more goes out in this session.
+/// For a stop that is no user input the hooks see. It does not tell the
+/// session: set its stop flag first (`Client::set_stop_flag`). It takes no
+/// lock, so a panic hook can call it.
+pub fn stop() {
+    STOPPED.store(true, Ordering::SeqCst);
+}
+
+/// `Err` once [`stop`] was called for the open session.
+pub(super) fn go_on() -> Result<(), String> {
+    match STOPPED.load(Ordering::SeqCst) {
+        true => Err("interrupted: stopped by the user".into()),
+        false => Ok(()),
+    }
+}
 
 fn current() -> MutexGuard<'static, Option<Arc<Shared>>> {
     CURRENT.lock().unwrap_or_else(PoisonError::into_inner)
@@ -169,6 +188,7 @@ impl Monitor {
         if current.as_ref().is_some_and(|s| s.alive()) {
             return Err("monitor: another session is still open".into());
         }
+        STOPPED.store(false, Ordering::SeqCst);
         let shared = Arc::new(Shared {
             alive: AtomicBool::new(true),
             user_input: AtomicU64::new(0),
