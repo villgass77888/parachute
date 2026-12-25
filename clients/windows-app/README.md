@@ -123,6 +123,9 @@ before it goes on: "Use memory" sends a small part with your requests, and
 - "Apps left out" is for apps it should not learn in. When you share only such
   an app, nothing from your memory goes along either. What it knew about the
   app is deleted, after a question.
+- To stop using one thing without losing it, press its bin and then "Pause".
+  Learning the same again does not end the pause. Pick a group at the top of
+  the list to forget all of it at once, after a question.
 - "Forget everything" deletes the file. It asks first, and a double click does
   not count as the answer.
 - The file is `%LOCALAPPDATA%\Parachute\memory\memory.json`. It is not

@@ -57,6 +57,12 @@ pub const LEFT_OUT: i32 = 278;
 /// Leave this app out and forget what is about it, or not.
 pub const OUT_YES: i32 = 279;
 pub const OUT_NO: i32 = 290;
+/// Instead of deleting an entry.
+pub const PAUSE_ONE: i32 = 291;
+/// Forget the group that is shown.
+pub const CLEAR: i32 = 292;
+pub const CLEAR_SURE: i32 = 293;
+pub const CLEAR_NOT: i32 = 294;
 /// All, then each group.
 pub const GROUP: i32 = 280;
 /// Plus the row.
@@ -313,6 +319,13 @@ impl View<'_> {
         said
     }
 
+    /// What is in the group that is shown; nothing when all of them are.
+    pub fn in_group(&self) -> Vec<&Entry> {
+        let all = &self.memory.entries;
+        let is = |e: &&Entry| self.group == Some(memory::group(e.class));
+        all.iter().filter(is).collect()
+    }
+
     /// It asks for a yes, so it has the buttons for that.
     fn asks(&self) -> Option<(i32, i32, &'static str)> {
         match self.over? {
@@ -499,10 +512,33 @@ fn foot(view: &View) -> Foot {
         };
     }
     if view.over == Some(&Over::Entries) {
+        let these = view.in_group();
+        if let Some(n) = view.group.filter(|_| !these.is_empty() && view.sure) {
+            let which = match these.len() {
+                1 => "Forget this one".into(),
+                many => format!("Forget all {many} in \"{}\"", GROUPS[n].0),
+            };
+            let pinned = if these.iter().any(|e| e.pinned) {
+                ", also what you pinned"
+            } else {
+                ""
+            };
+            return Foot {
+                icon: Some(Icon::Warning),
+                text: format!("{which}{pinned}? This cannot be undone."),
+                ink: Some(Ink::Stopped),
+                buttons: vec![
+                    (CLEAR_SURE, Kind::QuietSmall(None), "Forget"),
+                    (CLEAR_NOT, Kind::QuietSmall(None), "Keep"),
+                ],
+                ..Foot::default()
+            };
+        }
         return Foot {
             text: "What you pin stays. Most of the rest is forgotten after months without use.".into(),
             buttons: match view.row {
                 Some(Row::New) => Vec::new(),
+                None if !these.is_empty() => vec![(CLEAR, Kind::QuietSmall(None), "Forget these")],
                 _ => vec![(ADD, Kind::QuietSmall(None), "Add something")],
             },
             ..Foot::default()
@@ -1490,10 +1526,13 @@ fn entry(b: &mut Body, (at, e, icon): (i32, &Entry, Icon), view: &View) {
     let sure = view.row == Some(Row::Delete(e.id));
     let again = (USE + at, Kind::QuietSmall(None), "Use it");
     // From the right. What keeps it is where the pointer already is.
-    let ask = [
+    let mut ask = vec![
         (KEEP_ONE, Kind::QuietSmall(None), "Keep"),
         (FORGET_ONE, Kind::QuietSmall(None), "Delete"),
     ];
+    if e.counts() {
+        ask.push((PAUSE_ONE, Kind::QuietSmall(None), "Pause"));
+    }
     let wide = |f: &Flow, (_, kind, label): &(i32, Kind, &str)| f.button_width(kind, label);
     let room = match (sure, e.counts()) {
         (true, _) => ask.iter().map(|b2| wide(&b.f, b2) + 4).sum(),
@@ -1705,6 +1744,14 @@ mod tests {
                     ..case.view(Tab::Memory)
                 });
             }
+            for sure in [false, true] {
+                views.push(View {
+                    over: Some(&Over::Entries),
+                    group: Some(2),
+                    sure,
+                    ..case.view(Tab::Memory)
+                });
+            }
             views.push(View {
                 over: Some(&Over::LeftOut),
                 row: Some(Row::LeaveOut(0)),
@@ -1760,6 +1807,9 @@ mod tests {
                     ERASE_NOT,
                     ERASE_SURE,
                     ADD,
+                    CLEAR,
+                    CLEAR_NOT,
+                    CLEAR_SURE,
                 ]
                 .contains(id);
                 let times = seen.iter().filter(|(other, _)| other == id).count();
@@ -2045,6 +2095,42 @@ mod tests {
         let ([x, _, w, _], [kx, _, kw, _]) = (at(&parts, DELETE), at(&asked, KEEP_ONE));
         assert!(kx <= x && x + w <= kx + kw, "a double click keeps it");
         assert!(!asked.iter().any(|p| p.id == DELETE));
+        // What is not used cannot be paused.
+        for e in &case.memory.entries {
+            let asked = of(None, Some(Row::Delete(e.id)));
+            assert_eq!(asked.iter().any(|p| p.id == PAUSE_ONE), e.counts(), "{}", e.text);
+        }
+    }
+
+    #[test]
+    fn a_group_is_forgotten_only_where_it_is_shown_and_after_a_question() {
+        let case = Case::new("openai");
+        let of = |group, sure| {
+            let view = View {
+                over: Some(&Over::Entries),
+                group,
+                sure,
+                ..case.view(Tab::Memory)
+            };
+            let made = foot(&view);
+            (made.text, made.buttons.iter().map(|b| b.0).collect::<Vec<_>>())
+        };
+        assert_eq!(of(None, false).1, [ADD]);
+        assert_eq!(of(None, true).1, [ADD], "not all of them, from here");
+        for (n, (name, _)) in GROUPS.iter().enumerate() {
+            let these: Vec<_> = case
+                .memory
+                .entries
+                .iter()
+                .filter(|e| memory::group(e.class) == n)
+                .collect();
+            assert!(!these.is_empty(), "{name}");
+            assert_eq!(of(Some(n), false).1, [CLEAR]);
+            let (text, buttons) = of(Some(n), true);
+            assert_eq!(buttons, [CLEAR_SURE, CLEAR_NOT]);
+            assert_eq!(text.contains("pinned"), these.iter().any(|e| e.pinned), "{text}");
+            assert!(these.len() == 1 || text.contains(name), "{text}");
+        }
     }
 
     #[test]

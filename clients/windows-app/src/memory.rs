@@ -106,12 +106,16 @@ pub enum Act {
     On { id: u64, seen: String, what: Do },
     /// Delete all that is about this app.
     ForgetApp(String),
+    /// Delete these: the id of each, and what it said on the page.
+    ForgetThese(Vec<(u64, String)>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Do {
     Edit(String),
     Pin(bool),
+    /// Keep it, and do not use it.
+    Pause,
     /// It was paused, or changed by another program: use it again.
     Use,
     Delete,
@@ -206,6 +210,15 @@ impl Keeper {
                 self.failed.retain(|(of, _), _| app_name(of) != app_name(&app));
                 Ok(())
             }
+            // What was changed or learned since stays: nobody saw it.
+            Act::ForgetThese(seen) => {
+                let entries = self.memory.entries().to_vec();
+                let was_seen = |e: &&Entry| seen.iter().any(|(id, text)| (*id, text) == (e.id, &e.text));
+                for e in entries.iter().filter(was_seen) {
+                    self.memory.delete(e.id);
+                }
+                Ok(())
+            }
             Act::On { id, seen, what } => {
                 // Another program may have written the file since the page was
                 // drawn. A yes is for what was on it.
@@ -215,6 +228,7 @@ impl Keeper {
                 match what {
                     Do::Edit(text) => self.memory.edit(id, &text),
                     Do::Pin(on) => self.memory.pin(id, on),
+                    Do::Pause => self.memory.pause(id, true),
                     Do::Use => self.memory.approve(id).and_then(|()| self.memory.pause(id, false)),
                     Do::Delete => {
                         self.memory.delete(id);
@@ -991,5 +1005,36 @@ mod tests {
         assert_eq!(k.look(at(0)).about("excel"), 0);
         s.memory.leave_out("Excel.exe", false);
         assert!(!s.memory.left_out("excel"));
+    }
+    #[test]
+    fn a_pause_holds_when_it_is_learned_again_and_only_what_was_seen_is_forgotten() {
+        let f = Folder::new("pause-and-forget");
+        let mut k = f.keeper();
+        let s = in_app("notepad");
+        steps(&mut k, 1, &s, &[("press f2", None)], Report::Done);
+        let is = |e: &&Entry| e.class == Class::Shortcut;
+        let one = |k: &mut Keeper| k.look(at(0)).entries.iter().find(is).cloned();
+        let e = one(&mut k).unwrap();
+        let on = |what| Act::On {
+            id: e.id,
+            seen: e.text.clone(),
+            what,
+        };
+        k.act(on(Do::Pause), at(0)).unwrap();
+        steps(&mut k, 2, &s, &[("press f2", None)], Report::Done);
+        let again = one(&mut f.keeper()).unwrap();
+        assert!(
+            !again.counts() && again.text != e.text,
+            "learned again, and still paused"
+        );
+
+        // The page still shows what it said before.
+        let seen = |e: &Entry| Act::ForgetThese(vec![(e.id, e.text.clone())]);
+        k.act(seen(&e), at(0)).unwrap();
+        assert!(one(&mut k).is_some(), "nobody saw this one");
+        let others = k.look(at(0)).entries.len() - 1;
+        k.act(seen(&again), at(0)).unwrap();
+        assert!(one(&mut k).is_none());
+        assert_eq!(f.keeper().look(at(0)).entries.len(), others);
     }
 }

@@ -33,7 +33,7 @@ use super::window::{self, Monitor, Spec};
 use crate::ask_box::keep_inside;
 use crate::first_run::SETTLE;
 use crate::hotkey;
-use crate::memory::{Act, Do, Memories};
+use crate::memory::{self, Act, Do, Memories};
 use crate::models::{CHECKS, Form, PROVIDERS, keys};
 use crate::screens;
 use crate::secrets::{Secret, SecretStore};
@@ -537,6 +537,10 @@ impl Open {
         if id != NOTHING {
             self.note.replace(None);
         }
+        // Whatever else is pressed is no answer to a question in the foot.
+        if ![NOTHING, DELETE_SURE, ERASE_SURE, CLEAR_SURE].contains(&id) {
+            self.sure.set(None);
+        }
         let mut how = How::default();
         // This gets the keyboard afterwards.
         let mut focus = None;
@@ -925,6 +929,37 @@ impl Open {
                 if done {
                     self.row.take();
                 }
+            }
+            PAUSE_ONE => {
+                let Some(Row::Delete(id)) = self.row.take() else {
+                    return;
+                };
+                let one = self.memory.borrow().entries.iter().find(|e| e.id == id).cloned();
+                if let Some(e) = one
+                    && self.act(id, &e.text, Do::Pause)
+                {
+                    self.say(Ok("Paused. It stays here, and is not used.".into()));
+                }
+                focus = self.place_of(id, USE);
+            }
+            CLEAR => {
+                self.sure.set(Some(Instant::now()));
+                focus = Some(CLEAR_NOT);
+            }
+            CLEAR_NOT => focus = Some(CLEAR),
+            CLEAR_SURE => {
+                let Some(group) = self.group.get().filter(|_| self.is_sure()) else {
+                    return;
+                };
+                let memory = self.memory.borrow().clone();
+                let these = memory.entries.iter().filter(|e| memory::group(e.class) == group);
+                let result = (self.host.act)(Act::ForgetThese(these.map(|e| (e.id, e.text.clone())).collect()));
+                if result.is_ok() {
+                    self.group.take();
+                    self.part.set((0, 1));
+                }
+                self.say(result.map(|()| "Forgotten.".into()));
+                focus = Some(BACK);
             }
             FORGET_ONE => {
                 let Some(Row::Delete(id)) = self.row.take() else {
