@@ -188,7 +188,7 @@ fn properties(options: D2D1_BITMAP_OPTIONS, dpi: f32) -> D2D1_BITMAP_PROPERTIES1
 pub struct Surface {
     chain: IDXGISwapChain1,
     dc: ID2D1DeviceContext,
-    _shown: (IDCompositionDesktopDevice, IDCompositionTarget, IDCompositionVisual2),
+    shown: (IDCompositionDesktopDevice, IDCompositionTarget, IDCompositionVisual2),
     size: (u32, u32),
     dpi: u32,
 }
@@ -224,7 +224,7 @@ impl Surface {
             let surface = Surface {
                 chain,
                 dc: devices.context()?,
-                _shown: (comp, on, visual),
+                shown: (comp, on, visual),
                 size,
                 dpi,
             };
@@ -264,6 +264,26 @@ impl Surface {
         }
         (self.size, self.dpi) = (size, dpi);
         self.aim()
+    }
+
+    /// From nothing to all of it in a moment. Without it, all of it is there
+    /// at once.
+    pub fn appear(&self) {
+        const TIME: f64 = 0.12;
+        let part = 1.0 / TIME as f32;
+        let (comp, _, visual) = &self.shown;
+        // SAFETY: live objects of this thread.
+        let _ = unsafe {
+            (|| -> Done {
+                let (way, effect) = (comp.CreateAnimation()?, comp.CreateEffectGroup()?);
+                // Fast at first: 1 - (1 - t)^3.
+                way.AddCubic(0.0, 0.0, 3.0 * part, -3.0 * part * part, part * part * part)?;
+                way.End(TIME, 1.0)?;
+                effect.SetOpacity(&way)?;
+                visual.SetEffect(&effect)?;
+                comp.Commit()
+            })()
+        };
     }
 
     /// Width and height at 96 DPI.
@@ -393,6 +413,22 @@ impl Brush<'_> {
     pub fn fill(&self, shape: Shape, brush: &ID2D1Brush) {
         // SAFETY: a structure that outlives the call.
         unsafe { self.0.FillRoundedRectangle(&shape.d2d(), brush) }
+    }
+
+    /// What lies in both the shape and this area.
+    pub fn fill_within(&self, shape: Shape, [x, y, w, h]: [f32; 4], brush: &ID2D1Brush) {
+        let area = D2D_RECT_F {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        // SAFETY: a structure that outlives the call; the clip ends here.
+        unsafe {
+            self.0.PushAxisAlignedClip(&area, D2D1_ANTIALIAS_MODE_ALIASED);
+            self.fill(shape, brush);
+            self.0.PopAxisAlignedClip();
+        }
     }
 
     /// A line of this width just inside the shape.
@@ -736,6 +772,10 @@ impl Halo {
             },
             false => self.window.hide(),
         }
+    }
+
+    pub fn appear(&self) {
+        self.surface.appear();
     }
 
     pub fn hwnd(&self) -> HWND {

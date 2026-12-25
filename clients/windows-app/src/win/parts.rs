@@ -43,6 +43,8 @@ pub struct Painter<'a> {
     pub dc: &'a ID2D1DeviceContext,
     pub letters: &'a Letters,
     pub skin: &'a Skin,
+    /// The whole window; what lies along its edge ends where it is round.
+    pub card: Shape,
 }
 
 const WHITE: Paint = Paint {
@@ -159,6 +161,16 @@ impl Painter<'_> {
                     self.fill(dash, if n < *reached { solid(g.primary) } else { g.dash })?;
                 }
                 Ok(())
+            }
+            Kind::Time(left) => {
+                let all = f32::from(*left).min(1000.0) / 1000.0;
+                let edge = |at: [f32; 4], p: Paint| -> Done {
+                    let b = Brush(self.dc);
+                    b.fill_within(self.card, at, &b.solid(p)?);
+                    Ok(())
+                };
+                edge(at, g.line)?;
+                edge([x, y, w * all, h], solid(g.ember))
             }
             Kind::Text(font, ink) => self.text(&part.text, *font, Fit::Wrap, at, self.ink(*ink)),
             Kind::Middle(font, ink) => self.text(&part.text, *font, Fit::Centre, at, self.ink(*ink)),

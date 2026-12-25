@@ -17,7 +17,7 @@ use super::controls::{Controls, GlassStyle};
 use super::glass::{self, Card, Devices, Glowing, Halo, Shape, Surface, grain, plain_card};
 use super::letters::Letters;
 use super::paint::high_contrast;
-use super::parts::{Painter, Sizes};
+use super::parts::{Painter, Sizes, State};
 use super::window::Window;
 use crate::glass::Look;
 use crate::layout::Page;
@@ -34,8 +34,21 @@ struct Clothes {
     look: Look,
 }
 
+/// What kind of sheet it is; sizes at 96 DPI.
+#[derive(Debug, Clone, Copy)]
+pub struct Form {
+    /// Of its corners.
+    pub radius: i32,
+    /// This much of its top moves the window.
+    pub header: i32,
+    /// Only half the light around it.
+    pub half: bool,
+}
+
 pub struct Sheet {
     pub controls: Controls,
+    /// Of a page without controls: what each part is like.
+    states: RefCell<Option<Vec<State>>>,
     letters: Letters,
     surface: RefCell<Option<Surface>>,
     halo: RefCell<Option<Halo>>,
@@ -46,9 +59,7 @@ pub struct Sheet {
     dpi: Cell<u32>,
     /// Something listens or works: the light is warm.
     live: Cell<bool>,
-    radius: i32,
-    /// The top of the window moves it.
-    header: i32,
+    form: Form,
     /// Last, so that it goes last.
     pub window: Window,
 }
@@ -64,12 +75,12 @@ fn clothes(devices: &Devices) -> Result<Clothes, String> {
 }
 
 impl Sheet {
-    /// `radius` and `header`, by which it is moved, are at 96 DPI.
-    pub fn new(window: Window, dpi: u32, radius: i32, header: i32) -> Result<Sheet, String> {
+    pub fn new(window: Window, dpi: u32, form: Form) -> Result<Sheet, String> {
         let said = |e: windows::core::Error| format!("glass: {e}");
         let devices = Devices::new().map_err(said)?;
         let sheet = Sheet {
             controls: Controls::new(window.hwnd),
+            states: RefCell::new(None),
             letters: Letters::new().map_err(said)?,
             surface: RefCell::new(None),
             halo: RefCell::new(None),
@@ -82,8 +93,7 @@ impl Sheet {
             }),
             dpi: Cell::new(dpi),
             live: Cell::new(false),
-            radius,
-            header,
+            form,
             window,
         };
         sheet.restyle(dpi)?;
@@ -136,6 +146,40 @@ impl Sheet {
         self.repaint();
     }
 
+    /// What is in a window that has no controls at all: the parts are only
+    /// painted. True when the picture is there.
+    pub fn set_painted(&self, page: Page, states: Vec<State>) -> bool {
+        self.states.replace(Some(states));
+        self.page.replace(page);
+        self.paint()
+    }
+
+    /// Where a part of the page is in the window, in pixels.
+    pub fn place_of(&self, id: i32) -> Option<RECT> {
+        let page = self.page.borrow();
+        let part = page.parts.iter().find(|p| p.id == id)?;
+        let [x, y, w, h] = part.at.map(|v| scale(v, self.dpi.get()));
+        Some(RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        })
+    }
+
+    /// It came on screen: let it appear softly. Nothing moves, so everything
+    /// is in its place from the first moment.
+    pub fn appear(&self) {
+        if glass::moves() {
+            if let Some(surface) = self.surface.borrow().as_ref() {
+                surface.appear();
+            }
+            if let Some(halo) = self.halo.borrow().as_ref() {
+                halo.appear();
+            }
+        }
+    }
+
     /// In pixels.
     pub fn size(&self) -> (i32, i32) {
         let (w, h) = self.page.borrow().size;
@@ -174,10 +218,10 @@ impl Sheet {
         if there {
             let glow = Glowing {
                 card: (0.0, 0.0),
-                radius: self.radius as f32,
+                radius: self.form.radius as f32,
                 theme: self.clothes.borrow().theme,
                 live: self.live.get(),
-                half: false,
+                half: self.form.half,
             };
             let at = [r.left, r.top, r.right - r.left, r.bottom - r.top];
             if let Err(e) = halo.follow(at, self.dpi.get(), glow) {
@@ -198,7 +242,8 @@ impl Sheet {
             None => surface.insert(Surface::new(&self.devices.borrow(), self.window.hwnd, size, dpi)?),
         };
         let (page, clothes) = (self.page.borrow(), self.clothes.borrow());
-        let states = self.controls.states(&page);
+        let painted = self.states.borrow().clone();
+        let states = painted.unwrap_or_else(|| self.controls.states(&page));
         surface.frame(|dc| {
             let (w, h) = (page.size.0 as f32, page.size.1 as f32);
             match &clothes.system {
@@ -210,7 +255,7 @@ impl Sheet {
                         None => noise.insert(grain(dc)?),
                     };
                     let card = Card {
-                        shape: Shape([0.0, 0.0, w, h], self.radius as f32),
+                        shape: Shape([0.0, 0.0, w, h], self.form.radius as f32),
                         theme: clothes.theme,
                         live: self.live.get(),
                         alone: self.halo.borrow().is_none(),
@@ -222,31 +267,31 @@ impl Sheet {
                 dc,
                 letters: &self.letters,
                 skin: &clothes.skin,
+                card: Shape([0.0, 0.0, w, h], self.form.radius as f32),
             };
             painter.paint(&page.parts, &states)
         })
     }
 
-    /// Answer WM_PAINT.
-    fn paint(&self) {
+    /// Answer WM_PAINT. False when there is no picture.
+    pub fn paint(&self) -> bool {
         // SAFETY: our own window.
         unsafe {
             let _ = ValidateRect(Some(self.window.hwnd), None);
         }
-        let Err(first) = self.draw() else { return };
+        let Err(first) = self.draw() else { return true };
         // The graphics card may have gone, or its driver was changed: once
         // more, with everything new.
         eprintln!("glass: {first}");
         self.surface.replace(None);
         self.halo.replace(None);
         self.noise.replace(None);
-        let Ok(devices) = Devices::new() else { return };
+        let Ok(devices) = Devices::new() else { return false };
         self.devices.replace(devices);
         self.light();
         self.follow();
-        if let Err(e) = self.draw() {
-            eprintln!("glass: {e}");
-        }
+        let again = self.draw();
+        again.map_err(|e| eprintln!("glass: {e}")).is_ok()
     }
 
     /// The messages that are the same in every sheet. None: it is not one of
@@ -254,7 +299,9 @@ impl Sheet {
     pub fn message(&self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         let point = || ((lparam.0 & 0xFFFF) as i16 as i32, (lparam.0 >> 16) as i16 as i32);
         match msg {
-            WM_PAINT => self.paint(),
+            WM_PAINT => {
+                self.paint();
+            }
             WM_ERASEBKGND => return Some(LRESULT(1)),
             WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => return Some(self.controls.glass_colors(wparam)),
             // `paint` paints the buttons.
@@ -266,7 +313,7 @@ impl Sheet {
                 unsafe {
                     let _ = ScreenToClient(self.window.hwnd, &mut at);
                 }
-                let header = (0..scale(self.header, self.dpi.get())).contains(&at.y);
+                let header = (0..scale(self.form.header, self.dpi.get())).contains(&at.y);
                 let answer = if header { HTCAPTION } else { HTCLIENT };
                 return Some(LRESULT(answer as isize));
             }

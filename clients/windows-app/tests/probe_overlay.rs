@@ -55,8 +55,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_CLICK, CB_SETCURSEL, CB_SHOWDROPDOWN, CBN_SELENDOK, DefWindowProcW, DispatchMessageW, FindWindowExW,
     GetCursorPos, GetDlgItem, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowRect, GetWindowTextLengthW,
-    GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
-    SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
+    GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW,
+    RegisterClassW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
     SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WINDOW_EX_STYLE, WM_CHAR, WM_COMMAND, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP, WindowFromPoint,
@@ -503,6 +503,9 @@ fn the_ask_box_and_the_question_are_in_no_frame() {
             wait: Duration::from_secs(60),
         };
         assert!(pill::ask(question, true));
+        // It has no control a screen reader could read it from.
+        let name = title(own_window(PILL_CLASS));
+        assert_eq!(name, "Parachute asks before it does this: press return (send)");
     };
     for (name, hwnd, show) in [
         (
@@ -523,6 +526,8 @@ fn the_ask_box_and_the_question_are_in_no_frame() {
     mark::hide();
     assert!(!mark::visible());
     mark::close();
+    pill::hide();
+    assert_eq!(title(own_window(PILL_CLASS)), "Parachute asks");
     ask_box::close();
     pill::close();
 }
@@ -575,6 +580,13 @@ fn open_settings(told: &Rc<Told>, keys: &Rc<secrets::Fake>) -> HWND {
     unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 160, 120, 0, 0, flags) }.unwrap();
     settle();
     hwnd
+}
+
+fn title(hwnd: HWND) -> String {
+    let mut text = [0; 300];
+    // SAFETY: a buffer that outlives the call.
+    let length = unsafe { GetWindowTextW(hwnd, &mut text) } as usize;
+    String::from_utf16_lossy(&text[..length])
 }
 
 /// The window of this process: the user's own Parachute may be running too.

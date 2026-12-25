@@ -255,6 +255,7 @@ fn one_of_each() -> Vec<Part> {
         (Kind::Tile(Icon::Warning, Tone::Stopped), "", [48, 48]),
         (Kind::Tile(Icon::Key, Tone::Off), "", [32, 32]),
         (Kind::Dashes(1, 4), "", [160, 4]),
+        (Kind::Time(400), "", [160, 4]),
         (
             Kind::Text(Font::Body, Ink::Text),
             "Some words that wrap in it",
@@ -297,7 +298,14 @@ fn part(d: &Devices, letters: &Letters, skin: &Skin, part: &Part, state: State) 
         parts: vec![part.clone()],
     };
     Picture::draw(d, (200, 100), 96, |dc| {
-        Painter { dc, letters, skin }.paint(&page.parts, &[state])
+        let card = Shape([0.0, 0.0, 200.0, 100.0], 0.0);
+        let painter = Painter {
+            dc,
+            letters,
+            skin,
+            card,
+        };
+        painter.paint(&page.parts, &[state])
     })
 }
 
