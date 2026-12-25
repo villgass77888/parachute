@@ -317,7 +317,7 @@ silently drops the Windows branches in core and the `platform` field.
    .venv\Scripts\python.exe scripts\ci\gate.py leaks
    .venv\Scripts\python.exe scripts\ci\gate.py conflicts
    ```
-   Baseline to hold: 461 Rust tests pass (since PR 6), clippy clean.
+   Baseline to hold: 463 Rust tests pass (since PR 7), clippy clean.
    - **Linux view** (needs yes C once: `rustup target add
      x86_64-unknown-linux-gnu --toolchain 1.98.1`). For every PR that
      touches `clients/core`, `clients/protocol`, `clients/linux` or the new
@@ -722,6 +722,8 @@ the menu closes on an outside click; Quit removes the icon; no console
 window flashes.
 
 ### PR 7: overlay probe
+
+**Built**, in review. Results in the progress log.
 
 **Goal.** Test, before anything is built on them, the three behaviours the
 ask box, the pill and the overlay rest on.

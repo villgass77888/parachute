@@ -50,4 +50,8 @@ rest open windows and click, one process each:
 powershell -ExecutionPolicy Bypass -File clients\windows\scripts\dev.ps1 e2e -OnThisDesktop -Package freefall-windows-app -Test e2e_app
 ```
 
+`-Test probe_overlay` asks Windows what the overlay and the ask box rest on: it
+shows a magenta block for about two seconds and checks that it is in no frame,
+that clicks pass through it and that it never takes the focus.
+
 Quit a running Parachute first.

@@ -494,3 +494,29 @@ the icon is the way in. PR 8 makes the shortcut a setting.
 
 Not done: restarting the real Explorer (it would close the owner's folders; the
 test removes the icon and sends the same message).
+
+---
+
+## Phase 1, PR 7: the overlay probe (25 December 2026)
+
+Branch `windows/p1-07-overlay-probe`, on top of PR 6. One gated test file,
+`clients/windows-app/tests/probe_overlay.rs`; the app itself is unchanged.
+Windows build 26300.10251, main display 1920x1080 at 100 %. 3 runs of 3 gave the
+same results.
+
+The window is the final one: layered, click-through, topmost, never activated,
+no redirection bitmap, drawn by DirectComposition, left out of captures.
+
+| # | Question | Result |
+|---|---|---|
+| 1 | Is it in a full-screen frame? | No: 0 % of its place is its colour. Allowed into the capture, 100 %; excluded again, 0 % |
+| 2 | Do clicks pass through? | Yes. `WindowFromPoint` gives the fixture under it, and a background click by pixel presses the fixture's button |
+| 3 | Does showing or drawing take the focus? | No |
+| 4 | How does `winlist` see it? | See-through and excluded from capture |
+| 5 | Above a maximised window? | Yes, in the window order and on screen (100 % of its colour) |
+
+An ordinary opaque topmost window, as the ask box and the confirmation will be:
+0 % when excluded, 100 % when allowed.
+
+So D3 stands, and the ask box and PRs 16 to 22 can be built as planned. The
+second display and display scaling come in PR 24.
