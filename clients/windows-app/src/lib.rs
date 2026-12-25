@@ -13,6 +13,8 @@ pub mod args;
 pub mod filter;
 pub mod hotkey;
 pub mod ico;
+pub mod secrets;
+pub mod settings;
 pub mod shell;
 pub mod theme;
 pub mod tooltip;

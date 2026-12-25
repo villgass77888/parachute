@@ -4,7 +4,7 @@
 
 use freefall_client_core::protocol::Mode;
 
-use crate::hotkey::Hotkey;
+use crate::settings::Settings;
 use crate::tooltip;
 
 /// The modes the menu offers, in its order.
@@ -43,6 +43,8 @@ pub enum Effect {
     RemoveIcon,
     OpenWindow,
     StopTask,
+    /// The settings changed.
+    SaveSettings,
     Exit,
 }
 
@@ -68,30 +70,40 @@ pub struct Summary {
     pub mode: String,
     pub meaning: &'static str,
     pub shortcut: String,
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Shell {
-    mode: Mode,
+    settings: Settings,
     /// A task runs.
     running: bool,
-    open_key: Hotkey,
     /// Windows gave us the shortcut.
     open_key_set: bool,
+    /// What went wrong last, for the window.
+    problem: Option<String>,
 }
 
 impl Shell {
-    pub fn new(open_key: Hotkey) -> Self {
+    pub fn new(mut settings: Settings) -> Self {
+        // Drive is not built yet, whatever the file says.
+        if settings.mode == Mode::Drive {
+            settings.mode = Mode::DryRun;
+        }
         Shell {
-            mode: Mode::DryRun,
+            settings,
             running: false,
-            open_key,
             open_key_set: false,
+            problem: None,
         }
     }
 
     pub fn mode(&self) -> Mode {
-        self.mode
+        self.settings.mode
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
     }
 
     pub fn running(&self) -> bool {
@@ -100,6 +112,10 @@ impl Shell {
 
     pub fn open_key_registered(&mut self, ok: bool) {
         self.open_key_set = ok;
+    }
+
+    pub fn problem(&mut self, text: String) {
+        self.problem = Some(text);
     }
 
     pub fn on(&mut self, event: Event) -> Vec<Effect> {
@@ -112,8 +128,8 @@ impl Shell {
             Event::Menu(Command::Open) => vec![Effect::OpenWindow],
             Event::Menu(Command::Stop) => self.stop(),
             Event::Menu(Command::Mode(mode)) => {
-                self.mode = mode;
-                vec![Effect::ShowIcon]
+                self.settings.mode = mode;
+                vec![Effect::ShowIcon, Effect::SaveSettings]
             }
             Event::Menu(Command::Settings) => Vec::new(),
             Event::Menu(Command::Quit) => {
@@ -149,14 +165,14 @@ impl Shell {
             label: label.into(),
             command: Some(command),
             enabled: self.allows(command),
-            checked: command == Command::Mode(self.mode),
+            checked: command == Command::Mode(self.mode()),
         }
     }
 
     pub fn menu(&self) -> Vec<Entry> {
         // Windows shows what follows a tab at the right edge, as a shortcut.
         let open = match self.open_key_set {
-            true => format!("Open Parachute\t{}", self.open_key),
+            true => format!("Open Parachute\t{}", self.settings.hotkey_open),
             false => "Open Parachute".to_string(),
         };
         let modes = MODES.map(|mode| {
@@ -178,7 +194,7 @@ impl Shell {
         entries.extend([
             Entry::Item(self.item("Stop", Command::Stop)),
             Entry::Line,
-            Entry::Submenu(format!("Mode: {}", mode_name(self.mode)), modes.to_vec()),
+            Entry::Submenu(format!("Mode: {}", mode_name(self.mode())), modes.to_vec()),
             Entry::Item(self.item("Settings", Command::Settings)),
             Entry::Line,
             Entry::Item(self.item("Quit", Command::Quit)),
@@ -193,18 +209,19 @@ impl Shell {
                 true => "Working on your request".into(),
                 false => "Ready. Nothing is running.".into(),
             },
-            mode: mode_name(self.mode).into(),
-            meaning: mode_meaning(self.mode),
+            mode: mode_name(self.mode()).into(),
+            meaning: mode_meaning(self.mode()),
             shortcut: match self.open_key_set {
-                true => format!("{} opens this window", self.open_key),
-                false => format!("{} is in use by another app", self.open_key),
+                true => format!("{} opens this window", self.settings.hotkey_open),
+                false => format!("{} is in use by another app", self.settings.hotkey_open),
             },
+            problem: self.problem.clone(),
         }
     }
 
     pub fn tooltip(&self) -> String {
         let state = if self.running { "working" } else { "ready" };
-        let text = format!("Parachute: {state}. {}.", mode_name(self.mode));
+        let text = format!("Parachute: {state}. {}.", mode_name(self.mode()));
         tooltip::shorten(&text, tooltip::MAX_UNITS)
     }
 }
@@ -230,12 +247,12 @@ pub fn mode_meaning(mode: Mode) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hotkey::DEFAULT_OPEN;
+    use crate::hotkey::Hotkey;
 
     fn shell(running: bool) -> Shell {
         Shell {
             running,
-            ..Shell::new(DEFAULT_OPEN)
+            ..Shell::new(Settings::default())
         }
     }
 
@@ -286,6 +303,24 @@ mod tests {
     }
 
     #[test]
+    fn the_mode_and_the_shortcut_come_from_the_settings() {
+        let mut s = Shell::new(Settings {
+            mode: Mode::Background,
+            hotkey_open: Hotkey::parse("Ctrl+Shift+F9").unwrap(),
+            ..Settings::default()
+        });
+        s.open_key_registered(true);
+        assert_eq!(s.tooltip(), "Parachute: ready. Background.");
+        assert_eq!(s.summary().shortcut, "Ctrl+Shift+F9 opens this window");
+        let drive = Shell::new(Settings {
+            mode: Mode::Drive,
+            drive_consent: true,
+            ..Settings::default()
+        });
+        assert_eq!(drive.mode(), Mode::DryRun, "not built yet");
+    }
+
+    #[test]
     fn starting_in_the_tray_opens_nothing() {
         assert_eq!(shell(false).on(Event::Started { open: false }), [Effect::ShowIcon]);
         assert_eq!(
@@ -308,7 +343,11 @@ mod tests {
             assert_eq!(s.on(Event::Menu(c)), []);
             assert_eq!(s.mode(), Mode::DryRun, "{c:?}");
         }
-        assert_eq!(s.on(Event::Menu(Command::Mode(Mode::Guide))), [Effect::ShowIcon]);
+        assert_eq!(
+            s.on(Event::Menu(Command::Mode(Mode::Guide))),
+            [Effect::ShowIcon, Effect::SaveSettings]
+        );
+        assert_eq!(s.settings().mode, Mode::Guide);
         assert_eq!(s.mode(), Mode::Guide);
         assert_eq!(s.tooltip(), "Parachute: ready. Guide.");
     }

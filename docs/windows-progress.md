@@ -520,3 +520,32 @@ An ordinary opaque topmost window, as the ask box and the confirmation will be:
 
 So D3 stands, and the ask box and PRs 16 to 22 can be built as planned. The
 second display and display scaling come in PR 24.
+
+---
+
+## Phase 1, PR 8: settings file and Credential Manager (25 December 2026)
+
+Branch `windows/p1-08-settings`, on top of PR 7.
+
+- `settings.rs`: `%APPDATA%\Parachute\settings.json`, version 1, written next to
+  the old file and renamed. A damaged file or another version gives the safe
+  defaults and is kept as `settings.old.json`. A single value that makes no
+  sense gives that value's default. Drive without its consent is dry-run. A test
+  reads the Mac app's own lines, so a change of its safe defaults is noticed.
+- `secrets.rs` and `win/cred_manager.rs`: keys as generic credentials
+  `ai.parachute.app/<NAME>`, on this computer only. A test holds the names to
+  `DEFAULT_KEY_ENVS` in `src/freefall/config.py`.
+- `Secret` is in `freefall-windows` (`secret.rs`), because PR 9's launcher there
+  needs it. It never prints, and its bytes are overwritten when it is dropped.
+- The app now reads its mode and shortcuts from the file and saves the mode. The
+  window says when the file could not be read or a shortcut is taken.
+- `SECURITY.md` says where the Windows app keeps keys.
+
+Not in the brief: the desktop tests give the program a settings folder of its
+own, so they never touch the user's.
+
+**Checks:** 9 tests of the real program on the real desktop, 2 of them new: the
+shortcut and mode from the file, and a made-up key saved, replaced, read and
+deleted in the real Credential Manager under another prefix.
+
+No key can be entered yet: that is PR 11.

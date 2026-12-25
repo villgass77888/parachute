@@ -13,11 +13,21 @@ parachute-app --version
 
 - Click the icon to open the window, right-click it for the menu. Closing the
   window leaves Parachute in the tray; Quit ends it.
-- Ctrl+Alt+Space opens the window too. When another app has that shortcut, the
-  menu and the window say so.
+- Ctrl+Alt+Space opens the window too; `hotkey_open` in the settings file
+  changes it. When another app has the shortcut, the menu and the window say so.
 - Only one Parachute runs. Starting it again brings up the first.
 - Windows 10 version 2004 (build 19041) or later. Older versions cannot keep a
   window out of a capture.
+
+## Settings and keys
+
+Settings are in `%APPDATA%\Parachute\settings.json`. A file that is damaged or
+from another version gives the safe defaults (dry-run, confirmations on, drive
+off) and is kept as `settings.old.json`.
+
+Keys never go in that file. They go in Windows Credential Manager, as
+`ai.parachute.app/<NAME>`, on this computer only. Nothing saves one yet: the
+settings window comes later.
 
 ## How it is built
 
@@ -28,10 +38,13 @@ OS. `src/win/` only calls Windows.
 |---|---|
 | `shell.rs` | the menu, the modes and what each command does |
 | `hotkey.rs` | shortcuts as text; Esc and the usual ones are refused |
+| `settings.rs` | the settings, their defaults and their file |
+| `secrets.rs` | what a key store does, and one in memory for tests |
 | `filter.rs` | which messages never reach a window: the agent's own input |
 | `theme.rs` | colours, sizes and fonts from `assets/parachute/tokens.json` |
 | `tooltip.rs`, `ico.rs`, `args.rs` | the tray text, icon files, the command line |
 | `win/window.rs` | the one function that makes a top-level window |
+| `win/cred_manager.rs` | keys in Windows Credential Manager |
 | `win/app.rs`, `win/tray.rs`, `win/paint.rs` | the message loop, the tray icon and menu, painting |
 
 Two rules hold for every window (plan, "Parachute's own windows"). Each one is
@@ -44,7 +57,7 @@ real pixels on every display. It runs no other tool.
 ## Tests
 
 `cargo test -p freefall-windows-app` runs the tests that need no desktop. The
-rest open windows and click, one process each:
+rest open windows, click, or save a made-up key and delete it, one process each:
 
 ```
 powershell -ExecutionPolicy Bypass -File clients\windows\scripts\dev.ps1 e2e -OnThisDesktop -Package freefall-windows-app -Test e2e_app

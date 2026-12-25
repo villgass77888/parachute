@@ -3,16 +3,20 @@
 //! a time. The others only read the program or its output.
 #![cfg(windows)]
 
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use freefall_windows::keys::EXTRA_INFO;
-use freefall_windows_app::hotkey::DEFAULT_OPEN;
+use freefall_windows_app::hotkey::{DEFAULT_OPEN, Hotkey};
+use freefall_windows_app::secrets::{Secret, SecretStore};
+use freefall_windows_app::settings;
+use freefall_windows_app::win::cred_manager::{self, CredManager};
 use freefall_windows_app::win::{TRAY_CLASS, WINDOW_CLASS, tray};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-    MOUSEINPUT, RegisterHotKey, SendInput, UnregisterHotKey, VK_RETURN, VK_UP,
+    MOUSEINPUT, RegisterHotKey, SendInput, UnregisterHotKey, VK_DOWN, VK_RETURN, VK_RIGHT, VK_UP,
 };
 use windows::Win32::UI::Shell::{
     NIM_DELETE, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
@@ -33,6 +37,17 @@ fn real_desktop() -> bool {
     std::env::var("FREEFALL_WINDOWS_E2E").as_deref() == Ok("1")
 }
 
+/// The settings of the program under test: never the user's own.
+fn app_data() -> PathBuf {
+    std::env::temp_dir().join(format!("parachute-e2e-{}", std::process::id()))
+}
+
+fn program(args: &[&str]) -> Command {
+    let mut c = Command::new(APP);
+    c.args(args).env("APPDATA", app_data());
+    c
+}
+
 /// The program under test; killed when the test ends, however it ends.
 struct App(Child);
 
@@ -41,7 +56,7 @@ impl App {
         // SAFETY: static name.
         let running = unsafe { FindWindowW(TRAY_CLASS, None) };
         assert!(running.is_err(), "quit the Parachute that is running first");
-        let app = App(Command::new(APP).args(args).spawn().unwrap());
+        let app = App(program(args).spawn().unwrap());
         app.window(TRAY_CLASS);
         // The windows are there before the icon and the first message.
         std::thread::sleep(Duration::from_millis(300));
@@ -67,6 +82,7 @@ impl Drop for App {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
+        let _ = std::fs::remove_dir_all(app_data());
     }
 }
 
@@ -210,7 +226,7 @@ fn allow_front(target: HWND, app: &App) {
 #[test]
 fn it_says_its_version_and_refuses_other_arguments() {
     let run = |args: &[&str]| {
-        let out = Command::new(APP).args(args).stdin(Stdio::null()).output().unwrap();
+        let out = program(args).stdin(Stdio::null()).output().unwrap();
         (out.status.code(), String::from_utf8(out.stdout).unwrap())
     };
     let (code, said) = run(&["--version"]);
@@ -275,6 +291,72 @@ fn the_icon_comes_back_and_quit_removes_it() {
 }
 
 #[test]
+fn the_settings_give_the_shortcut_and_keep_the_mode() {
+    if !real_desktop() {
+        return;
+    }
+    let file = settings::path(&app_data());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        r#"{"version": 1, "hotkey_open": "Ctrl+Alt+Shift+F11", "confirm_wait_s": 5}"#,
+    )
+    .unwrap();
+    let app = App::start(&["--tray"]);
+    let key = Hotkey::parse("Ctrl+Alt+Shift+F11").unwrap();
+    // SAFETY: a shortcut of this thread; it is refused, so there is nothing to give back.
+    let taken = unsafe { RegisterHotKey(None, 1, HOT_KEY_MODIFIERS(key.modifiers), key.vk.into()) };
+    assert!(taken.is_err(), "Parachute has the shortcut from the file");
+
+    // From below: Quit, Settings, Mode. In there: Dry-run, Background, Guide.
+    let menu = menu(&app, app.window(TRAY_CLASS), POINT { x: 400, y: 400 });
+    for key in [VK_UP, VK_UP, VK_UP, VK_RIGHT, VK_DOWN, VK_DOWN, VK_RETURN] {
+        post(menu, WM_KEYDOWN, key.0.into(), 0);
+        post(menu, WM_KEYUP, key.0.into(), 0);
+    }
+    let saved = until("the mode in the file", || {
+        std::fs::read_to_string(&file)
+            .ok()
+            .filter(|s| s.contains(r#""mode": "guide""#))
+    });
+    assert!(
+        saved.contains(r#""confirm_wait_s": 5"#) && saved.contains("Ctrl+Alt+Shift+F11"),
+        "{saved}"
+    );
+}
+
+/// Windows Credential Manager itself, under names the app never uses.
+#[test]
+fn a_key_is_saved_read_and_deleted() {
+    if !real_desktop() {
+        return;
+    }
+    let prefix = format!("parachute-test-{}/", std::process::id());
+    assert!(!prefix.starts_with(cred_manager::PREFIX));
+    let store = CredManager::with_prefix(&prefix);
+    let key = |word: &str| Secret::new([word, "made", "up"].join("-")).unwrap();
+    assert_eq!(store.names(), Ok(vec![]));
+    assert_eq!(store.read("OPENAI_API_KEY"), Ok(None));
+    store.save("OPENAI_API_KEY", &key("one")).unwrap();
+    store.save("OPENAI_API_KEY", &key("two")).unwrap();
+    store.save("GEMINI_API_KEY", &key("three")).unwrap();
+    let (read, names) = (store.read("OPENAI_API_KEY"), store.names());
+    let too_long = store.save("DEEPGRAM_API_KEY", &Secret::new("k".repeat(2561)).unwrap());
+    // Nothing stays behind, whatever the answers were.
+    store.delete_all().unwrap();
+    assert_eq!(read, Ok(Some(key("two"))));
+    assert_eq!(
+        names,
+        Ok(vec!["GEMINI_API_KEY".to_string(), "OPENAI_API_KEY".to_string()])
+    );
+    assert!(too_long.is_err());
+    assert_eq!(store.names(), Ok(vec![]));
+    store
+        .delete("OPENAI_API_KEY")
+        .expect("deleting what is not there is fine");
+}
+
+#[test]
 fn a_click_elsewhere_closes_the_menu() {
     if !real_desktop() {
         return;
@@ -298,12 +380,12 @@ fn a_second_launch_brings_up_the_first_and_ends() {
     }
     let app = App::start(&["--tray"]);
     let main = app.window(WINDOW_CLASS);
-    let mut quiet = App(Command::new(APP).arg("--tray").spawn().unwrap());
+    let mut quiet = App(program(&["--tray"]).spawn().unwrap());
     assert_eq!(quiet.exited(), 0);
     assert!(!visible(main), "at sign-in it stays quiet");
     let target = click_target();
     allow_front(target, &app);
-    let mut second = App(Command::new(APP).spawn().unwrap());
+    let mut second = App(program(&[]).spawn().unwrap());
     assert_eq!(second.exited(), 0);
     until("the first one's window", || visible(main).then_some(()));
     until("it to be in front", || {

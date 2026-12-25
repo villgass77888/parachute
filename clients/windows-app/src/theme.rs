@@ -131,6 +131,8 @@ pub struct Palette {
     pub line: Rgb,
     pub text: Rgb,
     pub text_muted: Rgb,
+    /// Stopped, refused, failed.
+    pub stopped: Rgb,
     pub action: Rgb,
     pub action_text: Rgb,
 }
@@ -154,6 +156,7 @@ impl Palette {
                 line: s.window_text,
                 text: s.window_text,
                 text_muted: s.window_text,
+                stopped: s.window_text,
                 action: s.highlight,
                 action_text: s.highlight_text,
             },
@@ -163,6 +166,7 @@ impl Palette {
                 line: tokens.line,
                 text: tokens.ink,
                 text_muted: tokens.ink_muted,
+                stopped: tokens.stopped,
                 action: tokens.emerald,
                 action_text: tokens.white,
             },

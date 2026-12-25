@@ -1,0 +1,393 @@
+//! The app's settings: `%APPDATA%\Parachute\settings.json`. Never a key.
+//!
+//! A file that cannot be read, or that another version wrote, gives the
+//! defaults. So does each single value that makes no sense. The defaults that
+//! keep the user safe are those of the Mac app
+//! (`app/Sources/FreefallApp/AppState.swift`).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+
+use freefall_client_core::protocol::Mode;
+use serde_json::{Value, json};
+
+use crate::hotkey::{DEFAULT_OPEN, Hotkey};
+
+const VERSION: u64 = 1;
+/// How many apps the picker remembers.
+pub const RECENT_APPS: usize = 8;
+/// The confirmation's countdown, in seconds.
+pub const CONFIRM_WAIT_S: std::ops::RangeInclusive<u64> = 1..=10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Capture {
+    Screen,
+    /// Only `Settings::private_app`.
+    App,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Display {
+    Auto,
+    Number(u32),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub mode: Mode,
+    pub capture: Capture,
+    /// An executable's name, as `--private` takes it.
+    pub private_app: Option<String>,
+    /// Newest first.
+    pub recent_private_apps: Vec<String>,
+    pub display: Display,
+    /// The planner, `vendor:model`.
+    pub provider: Option<String>,
+    pub decider: String,
+    pub stt: String,
+    /// Vendor to address.
+    pub base_urls: BTreeMap<String, String>,
+    pub hide_password_managers: bool,
+    pub confirm_risky: bool,
+    pub confirm_wait_s: u64,
+    pub drive_consent: bool,
+    pub hotkey_open: Hotkey,
+    pub hotkey_stop: Option<Hotkey>,
+    pub auto_start_brain: bool,
+    pub launch_at_login: bool,
+    pub draw: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            mode: Mode::DryRun,
+            capture: Capture::Screen,
+            private_app: None,
+            recent_private_apps: Vec::new(),
+            display: Display::Auto,
+            provider: None,
+            decider: "local".into(),
+            stt: "off".into(),
+            base_urls: BTreeMap::new(),
+            hide_password_managers: true,
+            confirm_risky: true,
+            confirm_wait_s: 3,
+            drive_consent: false,
+            hotkey_open: DEFAULT_OPEN,
+            hotkey_stop: None,
+            auto_start_brain: true,
+            launch_at_login: false,
+            draw: true,
+        }
+    }
+}
+
+fn text(v: &Value) -> Option<String> {
+    v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+impl Settings {
+    /// None when the file is no settings file of this version.
+    fn from_json(file: &str) -> Option<Settings> {
+        let v: Value = serde_json::from_str(file).ok()?;
+        if v["version"].as_u64() != Some(VERSION) {
+            return None;
+        }
+        let d = Settings::default();
+        let yes = |name: &str, default: bool| v[name].as_bool().unwrap_or(default);
+        let mut s = Settings {
+            mode: serde_json::from_value(v["mode"].clone()).unwrap_or(d.mode),
+            capture: match v["capture"].as_str() {
+                Some("app") => Capture::App,
+                _ => Capture::Screen,
+            },
+            private_app: text(&v["private_app"]),
+            recent_private_apps: v["recent_private_apps"]
+                .as_array()
+                .map(|apps| apps.iter().filter_map(text).take(RECENT_APPS).collect())
+                .unwrap_or_default(),
+            display: match v["display"].as_u64() {
+                Some(n @ 1..=64) => Display::Number(n as u32),
+                _ => Display::Auto,
+            },
+            provider: text(&v["provider"]),
+            decider: text(&v["decider"]).unwrap_or(d.decider),
+            stt: text(&v["stt"]).unwrap_or(d.stt),
+            base_urls: v["base_urls"]
+                .as_object()
+                .map(|urls| urls.iter().filter_map(|(k, v)| Some((k.clone(), text(v)?))).collect())
+                .unwrap_or_default(),
+            hide_password_managers: yes("hide_password_managers", d.hide_password_managers),
+            confirm_risky: yes("confirm_risky", d.confirm_risky),
+            confirm_wait_s: match v["confirm_wait_s"].as_i64() {
+                Some(n) => n.clamp(*CONFIRM_WAIT_S.start() as i64, *CONFIRM_WAIT_S.end() as i64) as u64,
+                None => d.confirm_wait_s,
+            },
+            drive_consent: yes("drive_consent", d.drive_consent),
+            hotkey_open: v["hotkey_open"]
+                .as_str()
+                .and_then(|k| Hotkey::parse(k).ok())
+                .unwrap_or(d.hotkey_open),
+            hotkey_stop: v["hotkey_stop"].as_str().and_then(|k| Hotkey::parse(k).ok()),
+            auto_start_brain: yes("auto_start_brain", d.auto_start_brain),
+            launch_at_login: yes("launch_at_login", d.launch_at_login),
+            draw: yes("draw", d.draw),
+        };
+        // `capture` "app" stays as it is without a `private_app`: whoever opens a
+        // session asks for one then, and never shares the whole screen instead.
+        if s.hotkey_stop == Some(s.hotkey_open) {
+            s.hotkey_stop = None;
+        }
+        if s.mode == Mode::Drive && !s.drive_consent {
+            s.mode = d.mode;
+        }
+        Some(s)
+    }
+
+    fn to_json(&self) -> String {
+        let v = json!({
+            "version": VERSION,
+            "mode": self.mode,
+            "capture": match self.capture { Capture::Screen => "screen", Capture::App => "app" },
+            "private_app": self.private_app,
+            "recent_private_apps": self.recent_private_apps,
+            "display": match self.display { Display::Auto => json!("auto"), Display::Number(n) => json!(n) },
+            "provider": self.provider,
+            "decider": self.decider,
+            "stt": self.stt,
+            "base_urls": self.base_urls,
+            "hide_password_managers": self.hide_password_managers,
+            "confirm_risky": self.confirm_risky,
+            "confirm_wait_s": self.confirm_wait_s,
+            "drive_consent": self.drive_consent,
+            "hotkey_open": self.hotkey_open.to_string(),
+            "hotkey_stop": self.hotkey_stop.map(|k| k.to_string()),
+            "auto_start_brain": self.auto_start_brain,
+            "launch_at_login": self.launch_at_login,
+            "draw": self.draw,
+        });
+        format!("{v:#}\n")
+    }
+
+    /// Put `app` first in the picker's list.
+    pub fn remember_app(&mut self, app: &str) {
+        self.recent_private_apps.retain(|a| !a.eq_ignore_ascii_case(app));
+        self.recent_private_apps.insert(0, app.to_string());
+        self.recent_private_apps.truncate(RECENT_APPS);
+    }
+}
+
+/// The settings file and what is in it.
+pub struct Store {
+    path: PathBuf,
+    /// There is a file this version cannot read: it is kept, not overwritten.
+    foreign: bool,
+}
+
+impl Store {
+    /// Never fails: at worst these are the defaults, and the second value
+    /// says why.
+    pub fn open(path: PathBuf) -> (Store, Settings, Option<String>) {
+        let (settings, problem) = match fs::read_to_string(&path) {
+            Ok(file) => match Settings::from_json(&file) {
+                Some(s) => (s, None),
+                None => (
+                    Settings::default(),
+                    Some("The settings file could not be read, so the defaults are used.".to_string()),
+                ),
+            },
+            Err(e) if e.kind() == ErrorKind::NotFound => (Settings::default(), None),
+            Err(e) => (
+                Settings::default(),
+                Some(format!(
+                    "The settings file could not be read ({}), so the defaults are used.",
+                    e.kind()
+                )),
+            ),
+        };
+        let foreign = problem.is_some();
+        (Store { path, foreign }, settings, problem)
+    }
+
+    /// The whole file or none of it: written next to the old one, then renamed.
+    pub fn save(&mut self, settings: &Settings) -> Result<(), String> {
+        let fail = |e: std::io::Error| format!("the settings were not saved: {}", e.kind());
+        let folder = self.path.parent().ok_or("the settings have no folder")?;
+        fs::create_dir_all(folder).map_err(fail)?;
+        if self.foreign {
+            fs::rename(&self.path, self.path.with_extension("old.json")).map_err(fail)?;
+            self.foreign = false;
+        }
+        let next = self.path.with_extension("tmp");
+        let mut file = fs::File::create(&next).map_err(fail)?;
+        file.write_all(settings.to_json().as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(fail)?;
+        drop(file);
+        fs::rename(&next, &self.path).map_err(fail)
+    }
+}
+
+/// Where the settings file is, below the user's `%APPDATA%`.
+pub fn path(app_data: &Path) -> PathBuf {
+    app_data.join(crate::NAME).join("settings.json")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder of its own for one test, removed at the end.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Folder {
+            let at = std::env::temp_dir().join(format!("parachute-settings-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&at);
+            Folder(at)
+        }
+        fn file(&self) -> PathBuf {
+            path(&self.0)
+        }
+        fn write(&self, text: &str) {
+            fs::create_dir_all(self.file().parent().unwrap()).unwrap();
+            fs::write(self.file(), text).unwrap();
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn chosen() -> Settings {
+        Settings {
+            mode: Mode::Background,
+            capture: Capture::App,
+            private_app: Some("notepad".into()),
+            recent_private_apps: vec!["notepad".into(), "calc".into()],
+            display: Display::Number(2),
+            provider: Some("ollama:a-model".into()),
+            decider: "openai:a-model".into(),
+            stt: "local".into(),
+            base_urls: [("ollama".to_string(), "http://127.0.0.1:11434/v1".to_string())].into(),
+            hide_password_managers: false,
+            confirm_risky: false,
+            confirm_wait_s: 7,
+            drive_consent: true,
+            hotkey_open: Hotkey::parse("Ctrl+Shift+F9").unwrap(),
+            hotkey_stop: Hotkey::parse("Ctrl+Shift+F10").ok(),
+            auto_start_brain: false,
+            launch_at_login: true,
+            draw: false,
+        }
+    }
+
+    #[test]
+    fn the_defaults_are_the_safe_ones() {
+        let s = Settings::default();
+        assert_eq!(s.mode, Mode::DryRun);
+        assert!(!s.drive_consent && s.confirm_risky && s.hide_password_managers);
+        assert_eq!((s.confirm_wait_s, s.provider, s.decider), (3, None, "local".into()));
+        assert_eq!((s.launch_at_login, s.stt), (false, "off".into()));
+        // The Mac app's own lines, so a change there is noticed here.
+        let mac = include_str!("../../../app/Sources/FreefallApp/AppState.swift");
+        for line in [
+            r#"driveConsent = d.bool(forKey: "driveConsent")"#,
+            r#"confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true"#,
+            r#"let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3"#,
+            "countdown = min(10, max(1, storedCountdown))",
+            r#"hidePasswordManagers = d.object(forKey: "hidePasswordManagers") as? Bool ?? true"#,
+        ] {
+            assert!(mac.contains(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn what_was_saved_comes_back() {
+        let f = Folder::new("round-trip");
+        let (mut store, s, problem) = Store::open(f.file());
+        assert_eq!((s, problem), (Settings::default(), None), "no file yet");
+        for s in [chosen(), Settings::default()] {
+            store.save(&s).unwrap();
+            assert_eq!(Store::open(f.file()).1, s);
+        }
+        let left: Vec<_> = fs::read_dir(f.file().parent().unwrap()).unwrap().collect();
+        assert_eq!(left.len(), 1, "no temp file stays: {left:?}");
+    }
+
+    #[test]
+    fn a_file_that_is_not_ours_gives_the_defaults_and_is_kept() {
+        for (name, text) in [
+            ("broken", "{\"version\": 1, \"drive_consent\": tr"),
+            (
+                "newer",
+                "{\"version\": 2, \"drive_consent\": true, \"confirm_risky\": false}",
+            ),
+            ("older", "{\"drive_consent\": true, \"confirm_risky\": false}"),
+            ("empty", ""),
+        ] {
+            let f = Folder::new(name);
+            f.write(text);
+            let (mut store, s, problem) = Store::open(f.file());
+            assert_eq!(s, Settings::default(), "{name}");
+            assert!(problem.is_some(), "{name}: it says so");
+            store.save(&s).unwrap();
+            let old = f.file().with_extension("old.json");
+            assert_eq!(fs::read_to_string(old).unwrap(), text, "{name}");
+            assert_eq!(Store::open(f.file()).2, None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_value_that_makes_no_sense_is_the_default_and_the_rest_stays() {
+        let s = Settings::from_json(
+            r#"{"version": 1, "mode": "fast", "capture": 3, "display": 0, "confirm_risky": "no", "confirm_wait_s": 99,
+                "hide_password_managers": 0, "drive_consent": 1, "hotkey_open": "Esc", "hotkey_stop": "A",
+                "decider": "", "provider": "ollama:a-model"}"#,
+        )
+        .unwrap();
+        let want = Settings {
+            provider: Some("ollama:a-model".into()),
+            confirm_wait_s: 10,
+            ..Settings::default()
+        };
+        assert_eq!(s, want);
+        let wait = |n: &str| Settings::from_json(&format!("{{\"version\": 1, \"confirm_wait_s\": {n}}}")).unwrap();
+        assert_eq!(
+            ["0", "-5", "1", "10", "11"].map(|n| wait(n).confirm_wait_s),
+            [1, 1, 1, 10, 10]
+        );
+    }
+
+    #[test]
+    fn drive_without_its_consent_is_dry_run() {
+        let mode = |consent: bool| {
+            Settings::from_json(&format!(
+                "{{\"version\": 1, \"mode\": \"drive\", \"drive_consent\": {consent}}}"
+            ))
+            .unwrap()
+            .mode
+        };
+        assert_eq!((mode(false), mode(true)), (Mode::DryRun, Mode::Drive));
+    }
+
+    #[test]
+    fn one_shortcut_does_one_thing() {
+        let s = Settings::from_json(r#"{"version": 1, "hotkey_open": "Ctrl+Alt+Q", "hotkey_stop": "Alt+Ctrl+Q"}"#);
+        assert_eq!(s.unwrap().hotkey_stop, None);
+    }
+
+    #[test]
+    fn the_picker_remembers_eight_apps_once_each() {
+        let mut s = Settings::default();
+        for app in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "B"] {
+            s.remember_app(app);
+        }
+        assert_eq!(s.recent_private_apps, ["B", "i", "h", "g", "f", "e", "d", "c"]);
+    }
+}
