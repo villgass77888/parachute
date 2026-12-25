@@ -19,6 +19,7 @@ pub mod first_run;
 pub mod glass;
 pub mod hotkey;
 pub mod ico;
+pub mod layout;
 pub mod models;
 pub mod overlay;
 pub mod pill;

@@ -1269,3 +1269,25 @@ in a window of its own, text in the design's sizes, and icons from Windows' own 
   click on the light goes to what is under it, and nothing takes the keyboard.
 
 Not tried: Windows 10 and its older icon font, and a graphics card that goes away.
+
+---
+
+Phase 2, branch `windows/ui-04-parts`: buttons, fields and layout of the glass look. The
+app's own windows still have the old look; the next steps move them over one by one.
+
+- `layout.rs` says what is in a window and where, as plain data. The same list makes the
+  real controls and the picture, so the two cannot differ. The ask box is laid out this way
+  already: no overlap, nothing cut off, at four screen heights.
+- The controls stay real ones of Windows, only invisible: Tab, arrows, Space, Enter and
+  screen readers work as before. Fields draw their own text on top of the picture.
+- `win/sheet.rs` holds one such window together: picture, light, controls, dragging, and
+  starting over when the graphics card goes away.
+- High contrast uses only the user's own colours; what cannot be used has Windows' grey.
+- **On the real desktop** (`tests/e2e_parts.rs`, 3 of 3): one of each part, used with keys
+  and pointer. It found two faults, both mended: a field of several lines kept Tab for
+  itself, so the keyboard never got out of an answer; and a screen reader called a field by
+  the heading above it.
+
+Left out: things that move (a soft change under the pointer, a sliding choice). Not tried:
+high contrast switched on for real, another scale than 100 %, Narrator itself, a graphics
+card that really goes away.

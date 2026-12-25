@@ -399,6 +399,75 @@ pub struct SystemColors {
     pub window_text: Rgb,
     pub highlight: Rgb,
     pub highlight_text: Rgb,
+    /// Of what cannot be used.
+    pub gray_text: Rgb,
+}
+
+/// What the parts of a window on glass are painted with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skin {
+    pub glass: Glass,
+    /// In high contrast: what cannot be used has this colour. Otherwise it is
+    /// painted weaker.
+    pub gray: Option<Rgb>,
+}
+
+impl Skin {
+    /// `system` is Some in high contrast: then nothing but the user's colours.
+    pub fn new(theme: Theme, system: Option<SystemColors>) -> Skin {
+        let glass = Glass::get(theme).clone();
+        let Some(s) = system else {
+            return Skin { glass, gray: None };
+        };
+        let whole = |rgb| Paint { rgb, alpha: 1000 };
+        let none = Paint {
+            rgb: s.window,
+            alpha: 0,
+        };
+        let line = whole(s.window_text);
+        Skin {
+            gray: Some(s.gray_text),
+            glass: Glass {
+                text: s.window_text,
+                muted: s.window_text,
+                emerald_text: s.window_text,
+                ember_text: s.window_text,
+                waiting_text: s.window_text,
+                stopped_text: s.window_text,
+                tile_ink: s.window_text,
+                tint: s.window,
+                well: s.window,
+                primary: s.highlight,
+                primary_ink: s.highlight_text,
+                ember: s.highlight,
+                segment_text: s.highlight_text,
+                focus: s.highlight,
+                segment: whole(s.highlight),
+                well_line: line,
+                quiet_line: line,
+                line,
+                edge: line,
+                dash: line,
+                panel: none,
+                panel_strong: none,
+                quiet: none,
+                tile: none,
+                tile_wait: none,
+                tile_stop: none,
+                tile_plain: none,
+                edge_top: none,
+                leak: none,
+                leak_live: none,
+                sheen: none,
+                grain: none,
+                shadow_far: none,
+                shadow_near: none,
+                rim: [none, none],
+                halo_percent: 0,
+                ..glass
+            },
+        }
+    }
 }
 
 impl Palette {
@@ -483,6 +552,29 @@ mod tests {
     }
 
     #[test]
+    fn high_contrast_has_no_colour_but_the_users() {
+        let s = SystemColors {
+            window: Rgb(1, 1, 1),
+            window_text: Rgb(2, 2, 2),
+            highlight: Rgb(3, 3, 3),
+            highlight_text: Rgb(4, 4, 4),
+            gray_text: Rgb(5, 5, 5),
+        };
+        for theme in [Theme::Dark, Theme::Light] {
+            let skin = Skin::new(theme, Some(s));
+            assert_eq!(skin.gray, Some(s.gray_text));
+            // Whatever is added to the look later is looked at too.
+            let all = format!("{:?}", skin.glass);
+            let mut colors = all.split("Rgb(").skip(1).map(|c| c.split(')').next().unwrap());
+            assert!(
+                colors.all(|c| ["1, 1, 1", "2, 2, 2", "3, 3, 3", "4, 4, 4"].contains(&c)),
+                "{all}"
+            );
+            assert_eq!(Skin::new(theme, None).glass, *Glass::get(theme));
+        }
+    }
+
+    #[test]
     fn the_glass_look_reads_and_a_broken_one_says_what_is_missing() {
         let (dark, light) = (Glass::get(Theme::Dark), Glass::get(Theme::Light));
         assert_eq!((dark.tint, light.tint), (Rgb(0x0B, 0x15, 0x12), Rgb(0xF6, 0xFB, 0xF8)));
@@ -554,6 +646,7 @@ mod tests {
             window_text: Rgb(255, 255, 0),
             highlight: Rgb(0, 0, 255),
             highlight_text: Rgb(255, 255, 255),
+            gray_text: Rgb(5, 5, 5),
         };
         let p = Palette::new(Tokens::get(), Some(s));
         assert_eq!((p.canvas, p.card), (s.window, s.window));

@@ -473,6 +473,9 @@ fn the_ask_box_and_the_question_are_in_no_frame() {
         retry: true,
         talk: "Talk",
         shortcut: String::new(),
+        chip: "Working",
+        asked: None,
+        no_model: false,
     };
     ask_box::register().unwrap();
     ask_box::create(ask_box::Host {

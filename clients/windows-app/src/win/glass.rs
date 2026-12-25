@@ -4,6 +4,8 @@
 //!
 //! All measures here are at 96 DPI; Direct2D turns them into pixels.
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use windows::Win32::Foundation::{COLORREF, E_POINTER, HMODULE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BORDER_MODE_SOFT, D2D1_COLOR_F,
@@ -36,15 +38,16 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, LWA_ALPHA, SM_REMOTESESSION, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetLayeredWindowAttributes, SetWindowPos, SystemParametersInfoW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    GetSystemMetrics, LWA_ALPHA, SM_REMOTESESSION, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, SystemParametersInfoW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{BOOL, Interface, PCWSTR, w};
 
 use super::paint;
 use super::window::{self, Spec, Window};
 use crate::glass::{self, AROUND, Device, Facts, GRAIN, Glow, Light, Look, Shadow};
+use crate::settings;
 use crate::theme::{Glass, Paint, Rgb, SystemColors, Theme};
 
 pub const HALO_CLASS: PCWSTR = w!("ParachuteLight");
@@ -310,6 +313,12 @@ impl Shape {
     pub fn inside(self, by: f32) -> Shape {
         let Shape([x, y, w, h], radius) = self;
         Shape([x + by, y + by, w - 2.0 * by, h - 2.0 * by], (radius - by).max(0.0))
+    }
+
+    /// The same `by` further out on each side.
+    pub fn around(self, by: f32) -> Shape {
+        let Shape([x, y, w, h], radius) = self;
+        Shape([x - by, y - by, w + 2.0 * by, h + 2.0 * by], radius + by)
     }
 
     fn d2d(self) -> D2D1_ROUNDED_RECT {
@@ -718,8 +727,13 @@ impl Halo {
 
     pub fn show(&self, yes: bool) {
         match yes {
-            // It is in no capture, so it may be there during one.
-            true => drop(self.window.show_as(true, true)),
+            // It is in no capture, so it may be there during one. It is
+            // above its card already, and above others only where that is.
+            // SAFETY: a window of this thread.
+            true => unsafe {
+                let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+                let _ = SetWindowPos(self.window.hwnd, None, 0, 0, 0, 0, flags);
+            },
             false => self.window.hide(),
         }
     }
@@ -727,6 +741,21 @@ impl Halo {
     pub fn hwnd(&self) -> HWND {
         self.window.hwnd
     }
+}
+
+/// 0 dark, 1 light, 2 as Windows.
+static WANTED: AtomicU8 = AtomicU8::new(0);
+
+/// What the user chose. The windows ask when they are made or styled again.
+pub fn want(look: settings::Look) {
+    WANTED.store(look as u8, Ordering::Relaxed);
+}
+
+/// Dark or light, now.
+pub fn theme() -> Theme {
+    let all = [settings::Look::Dark, settings::Look::Light, settings::Look::System];
+    let wanted = all[usize::from(WANTED.load(Ordering::Relaxed)).min(2)];
+    wanted.theme(windows_is_light())
 }
 
 /// The look for a window now; None when nothing can be drawn.
