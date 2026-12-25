@@ -1,0 +1,510 @@
+//! The UI thread: the hidden window that owns the tray icon, the main window,
+//! the shortcut and the message loop.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use freefall_windows::hooks::{Pumped, pumped};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::{
+    DT_LEFT, DT_SINGLELINE, DT_TOP, DT_VCENTER, DT_WORDBREAK, GetMonitorInfoW, InvalidateRect,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+};
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
+use windows::Win32::UI::HiDpi::{
+    AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_ESCAPE,
+};
+use windows::Win32::UI::Shell::NIN_SELECT;
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, CallNextHookEx, DI_NORMAL, DefWindowProcW, DispatchMessageW, DrawIconEx, FindWindowW,
+    GetCursorPos, GetMessageExtraInfo, GetMessageW, GetWindowThreadProcessId, HHOOK, HICON, ICON_BIG, ICON_SMALL,
+    IsWindowVisible, KillTimer, MSG, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON,
+    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowPos,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WH_MSGFILTER, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_ENTERIDLE,
+    WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_PAINT, WM_SETICON, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_TIMER,
+    WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP, WS_SYSMENU,
+};
+use windows::core::{PCWSTR, w};
+
+use super::paint::{self, Canvas, Look};
+use super::tray::{self, Icon};
+use super::window::{self, Spec, Window};
+use crate::filter;
+use crate::hotkey::DEFAULT_OPEN;
+use crate::shell::{Effect, Event, Shell};
+use crate::theme::{Tokens, scale};
+
+/// The class of the hidden window that owns the tray icon. A second launch
+/// finds the first by it.
+pub const TRAY_CLASS: PCWSTR = w!("ParachuteTray");
+pub const WINDOW_CLASS: PCWSTR = w!("ParachuteWindow");
+/// Posted by a second launch.
+const SHOW_MESSAGE: PCWSTR = w!("ai.parachute.app.show");
+const MUTEX: PCWSTR = w!("Local\\ai.parachute.app.single");
+
+/// What the tray icon sends its window.
+const TRAY_MESSAGE: u32 = WM_APP + 1;
+/// The icon chosen with the keyboard (NIN_SELECT | NINF_KEY in shellapi.h).
+const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
+const HOTKEY_OPEN: i32 = 1;
+/// Explorer did not take the icon: ask again every two seconds.
+const RETRY_ICON: usize = 1;
+const RETRY_MS: u32 = 2000;
+
+/// The main window's inside at 96 DPI.
+const WIDTH: i32 = 420;
+const HEIGHT: i32 = 196;
+const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0);
+
+const APP_ICON: &[u8] = include_bytes!("../../../../assets/parachute/parachute.ico");
+const TRAY_IDLE: &[u8] = include_bytes!("../../../../assets/parachute/tray-idle.ico");
+const TRAY_ACTIVE: &[u8] = include_bytes!("../../../../assets/parachute/tray-active.ico");
+
+/// Only one Parachute runs for a user; the handle says so while it lives.
+struct Single(HANDLE);
+
+impl Drop for Single {
+    fn drop(&mut self) {
+        // SAFETY: made in `single`, closed once.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// None when another Parachute is running.
+fn single() -> Result<Option<Single>, String> {
+    // SAFETY: a static name.
+    unsafe {
+        let handle = CreateMutexW(None, false, MUTEX).map_err(|e| format!("single instance: {e}"))?;
+        let taken = GetLastError() == ERROR_ALREADY_EXISTS;
+        let single = Single(handle);
+        Ok((!taken).then_some(single))
+    }
+}
+
+/// Ask the Parachute that runs to come to the front.
+fn call_the_first() {
+    // It may still be starting.
+    for _ in 0..20 {
+        // SAFETY: static names; the window belongs to the other process and may go away, which only fails.
+        unsafe {
+            if let Ok(first) = FindWindowW(TRAY_CLASS, None) {
+                let mut pid = 0;
+                GetWindowThreadProcessId(first, Some(&mut pid));
+                // This process was started by the user, so it may pass the foreground on.
+                let _ = AllowSetForegroundWindow(pid);
+                let _ = PostMessageW(Some(first), RegisterWindowMessageW(SHOW_MESSAGE), WPARAM(0), LPARAM(0));
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+struct App {
+    shell: RefCell<Shell>,
+    tray: Window,
+    main: Window,
+    look: RefCell<Look>,
+    /// The window's own icons: small, large.
+    icons: RefCell<Option<[Icon; 2]>>,
+    menu_open: Cell<bool>,
+    taskbar_created: u32,
+    show: u32,
+}
+
+thread_local! {
+    static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
+}
+
+/// None while the windows are being made, and again while they go away.
+fn app() -> Option<Rc<App>> {
+    APP.try_with(|a| a.borrow().clone()).ok().flatten()
+}
+
+/// Is the agent posting input, or did it just now? Sessions come with a
+/// later change; until then it never posts.
+fn posted() -> Option<Duration> {
+    None
+}
+
+fn dropped(msg: &MSG) -> bool {
+    // SAFETY: no arguments; the extra value of the message this thread took last.
+    let extra = unsafe { GetMessageExtraInfo() };
+    filter::drop_message(msg.message, extra.0 as usize, posted())
+}
+
+/// Menus and message boxes run their own loop, which `run`'s does not see.
+extern "system" fn modal_filter(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: for a code of 0 or more, Windows passes the message being handled.
+    unsafe {
+        if code >= 0 && dropped(&*(lparam.0 as *const MSG)) {
+            return LRESULT(1);
+        }
+        CallNextHookEx(None, code, wparam, lparam)
+    }
+}
+
+struct Hook(HHOOK);
+
+impl Drop for Hook {
+    fn drop(&mut self) {
+        // SAFETY: set in `run`, removed once.
+        unsafe {
+            let _ = UnhookWindowsHookEx(self.0);
+        }
+    }
+}
+
+/// Run until Quit. `open` shows the window at the start.
+pub fn run(open: bool) -> Result<(), String> {
+    let Some(_single) = single()? else {
+        if open {
+            call_the_first();
+        }
+        return Ok(());
+    };
+    // SAFETY: this thread's own message filter, removed when `_hook` drops.
+    let _hook = Hook(
+        unsafe { SetWindowsHookExW(WH_MSGFILTER, Some(modal_filter), None, GetCurrentThreadId()) }
+            .map_err(|e| format!("message filter: {e}"))?,
+    );
+    window::register(TRAY_CLASS, Some(tray_proc))?;
+    window::register(WINDOW_CLASS, Some(main_proc))?;
+    // Hidden, but top-level: a message-only window never hears that Explorer
+    // started again or that Windows is closing.
+    let tray = window::create(&Spec {
+        class: TRAY_CLASS,
+        title: w!("Parachute"),
+        style: WS_POPUP,
+        ex_style: WS_EX_TOOLWINDOW,
+        rect: [0; 4],
+    })?;
+    let main = window::create(&Spec {
+        class: WINDOW_CLASS,
+        title: w!("Parachute"),
+        style: STYLE,
+        ex_style: WINDOW_EX_STYLE(0),
+        rect: [0, 0, WIDTH, HEIGHT],
+    })?;
+    // SAFETY: static names and our own window.
+    let (taskbar_created, show, key_set, dpi) = unsafe {
+        let key = RegisterHotKey(
+            Some(tray.hwnd),
+            HOTKEY_OPEN,
+            HOT_KEY_MODIFIERS(DEFAULT_OPEN.modifiers) | MOD_NOREPEAT,
+            u32::from(DEFAULT_OPEN.vk),
+        );
+        (
+            RegisterWindowMessageW(w!("TaskbarCreated")),
+            RegisterWindowMessageW(SHOW_MESSAGE),
+            key.is_ok(),
+            GetDpiForWindow(main.hwnd),
+        )
+    };
+    let mut shell = Shell::new(DEFAULT_OPEN);
+    shell.open_key_registered(key_set);
+    let app = Rc::new(App {
+        shell: RefCell::new(shell),
+        tray,
+        main,
+        look: RefCell::new(Look::new(dpi)),
+        icons: RefCell::new(None),
+        menu_open: Cell::new(false),
+        taskbar_created,
+        show,
+    });
+    APP.set(Some(app.clone()));
+    app.window_icons();
+    app.on(Event::Started { open });
+
+    let mut msg = MSG::default();
+    // SAFETY: the message loop of this thread.
+    unsafe {
+        while pumped(GetMessageW(&mut msg, None, 0, 0).0) == Pumped::Message {
+            if dropped(&msg) {
+                continue;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        let _ = UnregisterHotKey(Some(app.tray.hwnd), HOTKEY_OPEN);
+    }
+    tray::remove(app.tray.hwnd);
+    // Before the windows go: their last messages must not come back here.
+    APP.set(None);
+    Ok(())
+}
+
+impl App {
+    fn on(&self, event: Event) {
+        // The borrow ends here: an effect can bring the next event.
+        let effects = self.shell.borrow_mut().on(event);
+        for effect in effects {
+            match effect {
+                Effect::ShowIcon => self.show_icon(),
+                Effect::RemoveIcon => tray::remove(self.tray.hwnd),
+                Effect::OpenWindow => self.open(),
+                Effect::StopTask => {}
+                // SAFETY: ends this thread's message loop.
+                Effect::Exit => unsafe { PostQuitMessage(0) },
+            }
+        }
+        self.repaint();
+    }
+
+    fn repaint(&self) {
+        // SAFETY: a window of this thread.
+        unsafe {
+            let _ = InvalidateRect(Some(self.main.hwnd), None, false);
+        }
+    }
+
+    fn show_icon(&self) {
+        let (tip, running) = {
+            let shell = self.shell.borrow();
+            (shell.tooltip(), shell.running())
+        };
+        let file = if running { TRAY_ACTIVE } else { TRAY_IDLE };
+        // SAFETY: our own window.
+        let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(self.tray.hwnd)) };
+        let shown = Icon::new(file, size).is_ok_and(|icon| tray::show(self.tray.hwnd, TRAY_MESSAGE, &icon, &tip));
+        // SAFETY: our own window and timer.
+        unsafe {
+            if shown {
+                let _ = KillTimer(Some(self.tray.hwnd), RETRY_ICON);
+            } else {
+                SetTimer(Some(self.tray.hwnd), RETRY_ICON, RETRY_MS, None);
+            }
+        }
+    }
+
+    fn window_icons(&self) {
+        // SAFETY: our own window; the old icons live until the new ones are set.
+        unsafe {
+            let dpi = GetDpiForWindow(self.main.hwnd);
+            let icon = |metric| Icon::new(APP_ICON, GetSystemMetricsForDpi(metric, dpi));
+            let (Ok(small), Ok(large)) = (icon(SM_CXSMICON), icon(SM_CXICON)) else {
+                return;
+            };
+            for (which, HICON(handle)) in [(ICON_SMALL, small.0), (ICON_BIG, large.0)] {
+                SendMessageW(
+                    self.main.hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(which as usize)),
+                    Some(LPARAM(handle as isize)),
+                );
+            }
+            *self.icons.borrow_mut() = Some([small, large]);
+        }
+    }
+
+    /// Show the window, in the middle of the screen the pointer is on.
+    fn open(&self) {
+        // SAFETY: our own window and valid out pointers.
+        unsafe {
+            if !IsWindowVisible(self.main.hwnd).as_bool() {
+                let mut at = POINT::default();
+                let _ = GetCursorPos(&mut at);
+                let monitor = MonitorFromPoint(at, MONITOR_DEFAULTTOPRIMARY);
+                let mut info = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                let (mut dpi, mut dpi_y) = (96, 96);
+                let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
+                if GetMonitorInfoW(monitor, &mut info).as_bool() {
+                    let (width, height) = outer(dpi);
+                    let work = info.rcWork;
+                    let _ = SetWindowPos(
+                        self.main.hwnd,
+                        None,
+                        work.left + (work.right - work.left - width) / 2,
+                        work.top + (work.bottom - work.top - height) / 2,
+                        width,
+                        height,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+            // No session exists yet, so nothing captures.
+            if self.main.show(false) {
+                let _ = SetForegroundWindow(self.main.hwnd);
+            }
+        }
+    }
+
+    fn menu(&self, at: POINT) {
+        // A second right click while it is open would nest another one.
+        if self.menu_open.replace(true) {
+            return;
+        }
+        let entries = self.shell.borrow().menu();
+        let chosen = tray::choose(self.tray.hwnd, at, &entries);
+        self.menu_open.set(false);
+        if let Some(command) = chosen {
+            self.on(Event::Menu(command));
+        }
+    }
+
+    fn draw(&self, c: &Canvas) {
+        let t = Tokens::get();
+        let look = c.look;
+        let summary = self.shell.borrow().summary();
+        let [_, small, gap, margin, _] = t.space.map(|s| look.px(s));
+        let logo = look.px(40);
+        if let Ok(icon) = Icon::new(APP_ICON, logo) {
+            // SAFETY: a live device context and icon.
+            unsafe {
+                let _ = DrawIconEx(c.dc, margin, margin, icon.0, logo, logo, 0, None, DI_NORMAL);
+            }
+        }
+        let left = margin + logo + gap;
+        let line = |top: i32, height: i32| RECT {
+            left,
+            top,
+            right: c.width - margin,
+            bottom: top + height,
+        };
+        let one = DT_LEFT | DT_SINGLELINE | DT_VCENTER;
+        let title = look.px(26);
+        c.text("Parachute", &look.title, look.palette.text, line(margin, title), one);
+        let state = line(margin + title, look.px(18));
+        c.text(&summary.state, &look.caption, look.palette.text_muted, state, one);
+
+        let card = RECT {
+            left: margin,
+            top: margin + logo + margin,
+            right: c.width - margin,
+            bottom: c.height - margin - look.px(18) - small,
+        };
+        c.card(card);
+        let inside = |top: i32, bottom: i32| RECT {
+            left: card.left + gap,
+            top,
+            right: card.right - gap,
+            bottom,
+        };
+        let heading = card.top + small + look.px(22);
+        c.text(
+            &summary.mode,
+            &look.heading,
+            look.palette.text,
+            inside(card.top + small, heading),
+            one,
+        );
+        c.text(
+            summary.meaning,
+            &look.body,
+            look.palette.text,
+            inside(heading, card.bottom - small),
+            DT_LEFT | DT_TOP | DT_WORDBREAK,
+        );
+        let foot = RECT {
+            left: margin,
+            top: c.height - margin - look.px(18),
+            right: c.width - margin,
+            bottom: c.height - margin,
+        };
+        c.text(&summary.shortcut, &look.caption, look.palette.text_muted, foot, one);
+    }
+}
+
+/// The main window with its frame, at `dpi`.
+fn outer(dpi: u32) -> (i32, i32) {
+    let mut r = RECT {
+        right: scale(WIDTH, dpi),
+        bottom: scale(HEIGHT, dpi),
+        ..Default::default()
+    };
+    // SAFETY: a valid in and out structure.
+    unsafe {
+        let _ = AdjustWindowRectExForDpi(&mut r, STYLE, false, WINDOW_EX_STYLE(0), dpi);
+    }
+    (r.right - r.left, r.bottom - r.top)
+}
+
+/// The two halves of a packed point: screen coordinates, so signed.
+fn point(packed: usize) -> POINT {
+    POINT {
+        x: i32::from(packed as u16 as i16),
+        y: i32::from((packed >> 16) as u16 as i16),
+    }
+}
+
+extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let Some(app) = app() else {
+        // SAFETY: default handling.
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    };
+    match msg {
+        TRAY_MESSAGE => match (lparam.0 & 0xFFFF) as u32 {
+            WM_CONTEXTMENU => app.menu(point(wparam.0)),
+            NIN_SELECT | NIN_KEYSELECT => app.on(Event::Activated),
+            _ => {}
+        },
+        WM_HOTKEY if wparam.0 == HOTKEY_OPEN as usize => app.on(Event::Activated),
+        // Our menu is a window too: keep it out of every capture.
+        // SAFETY: Windows passes the menu's window.
+        WM_ENTERIDLE => unsafe {
+            let _ = SetWindowDisplayAffinity(HWND(lparam.0 as *mut _), WDA_EXCLUDEFROMCAPTURE);
+        },
+        WM_TIMER if wparam.0 == RETRY_ICON => app.show_icon(),
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => app.show_icon(),
+        WM_ENDSESSION if wparam.0 != 0 => tray::remove(hwnd),
+        m if m == app.taskbar_created => app.on(Event::TaskbarCreated),
+        m if m == app.show => app.on(Event::SecondLaunch),
+        // SAFETY: default handling for everything else.
+        _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+    LRESULT(0)
+}
+
+extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let Some(app) = app() else {
+        // SAFETY: default handling.
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    };
+    match msg {
+        WM_PAINT => paint::paint(hwnd, &app.look.borrow(), |c| app.draw(c)),
+        // WM_PAINT covers all of it.
+        WM_ERASEBKGND => return LRESULT(1),
+        // Closing the window leaves the app in the tray.
+        WM_CLOSE => app.main.hide(),
+        WM_KEYDOWN if wparam.0 == usize::from(VK_ESCAPE.0) => app.main.hide(),
+        WM_DPICHANGED => {
+            *app.look.borrow_mut() = Look::new((wparam.0 & 0xFFFF) as u32);
+            // SAFETY: Windows passes the rectangle it suggests.
+            unsafe {
+                let r = *(lparam.0 as *const RECT);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            app.window_icons();
+            app.repaint();
+        }
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
+            let dpi = app.look.borrow().dpi;
+            *app.look.borrow_mut() = Look::new(dpi);
+            app.repaint();
+        }
+        // SAFETY: default handling for everything else.
+        _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+    LRESULT(0)
+}

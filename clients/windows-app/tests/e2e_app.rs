@@ -1,0 +1,389 @@
+//! The real program. The tests that open windows, click or send keys need
+//! `FREEFALL_WINDOWS_E2E=1` and one process each: only one Parachute runs at
+//! a time. The others only read the program or its output.
+#![cfg(windows)]
+
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use freefall_windows::keys::EXTRA_INFO;
+use freefall_windows_app::hotkey::DEFAULT_OPEN;
+use freefall_windows_app::win::{TRAY_CLASS, WINDOW_CLASS, tray};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEINPUT, RegisterHotKey, SendInput, UnregisterHotKey, VK_RETURN, VK_UP,
+};
+use windows::Win32::UI::Shell::{
+    NIM_DELETE, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, CreateWindowExW, DispatchMessageW, FindWindowExW, FindWindowW, GetCursorPos,
+    GetForegroundWindow, GetTitleBarInfo, GetWindowDisplayAffinity, GetWindowRect, GetWindowThreadProcessId,
+    HWND_TOPMOST, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW, RegisterWindowMessageW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SetCursorPos, SetWindowPos, TITLEBARINFO, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CLOSE,
+    WM_CONTEXTMENU, WM_KEYDOWN, WM_KEYUP, WS_BORDER, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WindowFromPoint,
+};
+use windows::core::{PCWSTR, w};
+
+const APP: &str = env!("CARGO_BIN_EXE_parachute-app");
+const TRAY_MESSAGE: u32 = WM_APP + 1;
+
+fn real_desktop() -> bool {
+    std::env::var("FREEFALL_WINDOWS_E2E").as_deref() == Ok("1")
+}
+
+/// The program under test; killed when the test ends, however it ends.
+struct App(Child);
+
+impl App {
+    fn start(args: &[&str]) -> App {
+        // SAFETY: static name.
+        let running = unsafe { FindWindowW(TRAY_CLASS, None) };
+        assert!(running.is_err(), "quit the Parachute that is running first");
+        let app = App(Command::new(APP).args(args).spawn().unwrap());
+        app.window(TRAY_CLASS);
+        // The windows are there before the icon and the first message.
+        std::thread::sleep(Duration::from_millis(300));
+        app
+    }
+
+    fn window(&self, class: PCWSTR) -> HWND {
+        until("its window", || find(class, self.0.id()))
+    }
+
+    fn exited(&mut self) -> i32 {
+        until("the exit", || self.0.try_wait().unwrap()).code().unwrap()
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        if let Ok(None) = self.0.try_wait() {
+            // Killed, the icon would stay until the pointer crosses it.
+            if let Some(tray) = find(TRAY_CLASS, self.0.id()) {
+                tray::remove(tray);
+            }
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+fn until<T>(what: &str, mut get: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(t) = get() {
+            return t;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "waited 5 s for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn find(class: PCWSTR, pid: u32) -> Option<HWND> {
+    let mut after = None;
+    loop {
+        // SAFETY: a static name; a window that goes away ends the search.
+        unsafe {
+            let hwnd = FindWindowExW(None, after, class, None).ok()?;
+            let mut owner = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut owner));
+            if owner == pid {
+                return Some(hwnd);
+            }
+            after = Some(hwnd);
+        }
+    }
+}
+
+fn post(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) {
+    // SAFETY: a message with no pointers.
+    unsafe { PostMessageW(Some(hwnd), msg, WPARAM(wparam), LPARAM(lparam)) }.unwrap();
+}
+
+fn visible(hwnd: HWND) -> bool {
+    // SAFETY: any handle may be asked.
+    unsafe { IsWindowVisible(hwnd) }.as_bool()
+}
+
+fn excluded(hwnd: HWND) -> bool {
+    let mut affinity = 0;
+    // SAFETY: a valid out pointer.
+    unsafe { GetWindowDisplayAffinity(hwnd, &mut affinity) }.is_ok() && affinity == WDA_EXCLUDEFROMCAPTURE.0
+}
+
+fn icon_in_tray(owner: HWND) -> bool {
+    let id = NOTIFYICONIDENTIFIER {
+        cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        hWnd: owner,
+        uID: tray::ICON_ID,
+        ..Default::default()
+    };
+    // SAFETY: a sized structure.
+    unsafe { Shell_NotifyIconGetRect(&id) }.is_ok()
+}
+
+fn menu(app: &App, tray: HWND, at: POINT) -> HWND {
+    let packed = (at.x as u16 as usize) | (at.y as u16 as usize) << 16;
+    post(tray, TRAY_MESSAGE, packed, WM_CONTEXTMENU as isize);
+    until("the menu", || find(w!("#32768"), app.0.id()).filter(|m| visible(*m)))
+}
+
+/// Click `on` at `at` as the user (`extra` 0) or as the agent, then put the
+/// pointer back. Never clicks when something else is there.
+fn click(on: HWND, at: POINT, extra: usize) {
+    let button = |flags: MOUSE_EVENT_FLAGS| INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: flags,
+                dwExtraInfo: extra,
+                ..Default::default()
+            },
+        },
+    };
+    // SAFETY: input records that outlive the call.
+    unsafe {
+        let mut before = POINT::default();
+        GetCursorPos(&mut before).unwrap();
+        SetCursorPos(at.x, at.y).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let mut now = POINT::default();
+        GetCursorPos(&mut now).unwrap();
+        assert!(now == at && WindowFromPoint(at) == on, "another window is in the way");
+        for flags in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
+            assert_eq!(SendInput(&[button(flags)], size_of::<INPUT>() as i32), 1);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = SetCursorPos(before.x, before.y);
+    }
+}
+
+/// A window of this test, to click on. It goes with this thread.
+fn click_target() -> HWND {
+    // SAFETY: a system class.
+    unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST,
+            w!("BUTTON"),
+            w!("click target"),
+            WS_POPUP | WS_VISIBLE | WS_BORDER,
+            60,
+            60,
+            160,
+            120,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+    .unwrap()
+}
+
+/// This thread's window messages.
+fn pump() {
+    let mut msg = MSG::default();
+    // SAFETY: this thread's own messages.
+    unsafe {
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+/// Windows lets only the program the user touched last come to the front. A
+/// real click on the tray gives that to the app; here a click on our own
+/// window gives it to us, and we pass it on.
+fn allow_front(target: HWND, app: &App) {
+    click(target, POINT { x: 140, y: 120 }, 0);
+    until("our window in front", || {
+        pump();
+        // SAFETY: no arguments.
+        (unsafe { GetForegroundWindow() } == target).then_some(())
+    });
+    // SAFETY: a process id.
+    unsafe { AllowSetForegroundWindow(app.0.id()) }.unwrap();
+}
+
+#[test]
+fn it_says_its_version_and_refuses_other_arguments() {
+    let run = |args: &[&str]| {
+        let out = Command::new(APP).args(args).stdin(Stdio::null()).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    };
+    let (code, said) = run(&["--version"]);
+    assert_eq!(
+        (code, said.trim()),
+        (Some(0), concat!("Parachute ", env!("CARGO_PKG_VERSION")))
+    );
+    let (code, said) = run(&["--text", "open notepad"]);
+    assert_eq!(code, Some(2));
+    assert!(said.contains("--tray or --version"), "{said}");
+}
+
+#[test]
+fn the_program_has_no_console_and_carries_its_manifest() {
+    let exe = std::fs::read(APP).unwrap();
+    let u32_at = |at: usize| u32::from_le_bytes(exe[at..at + 4].try_into().unwrap()) as usize;
+    let optional = u32_at(0x3C) + 24;
+    let subsystem = u16::from_le_bytes(exe[optional + 68..optional + 70].try_into().unwrap());
+    assert_eq!(subsystem, 2, "a window program: no console flashes up");
+    let has = |text: &str| exe.windows(text.len()).any(|w| w == text.as_bytes());
+    assert!(has(">PerMonitorV2<") && has("Microsoft.Windows.Common-Controls"));
+    // The tests carry the same one, so they see the screen as the app does.
+    freefall_windows::win::require_physical_pixels().unwrap();
+}
+
+#[test]
+fn the_icon_comes_back_and_quit_removes_it() {
+    if !real_desktop() {
+        return;
+    }
+    let mut app = App::start(&["--tray"]);
+    let tray = app.window(TRAY_CLASS);
+    until("the icon", || icon_in_tray(tray).then_some(()));
+    assert!(!visible(app.window(WINDOW_CLASS)), "--tray opens no window");
+    assert!(excluded(tray) && excluded(app.window(WINDOW_CLASS)));
+
+    // As when Explorer starts again: the icon is gone, then the message comes.
+    let gone = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: tray,
+        uID: tray::ICON_ID,
+        ..Default::default()
+    };
+    // SAFETY: a sized structure; a static name.
+    let created = unsafe {
+        assert!(Shell_NotifyIconW(NIM_DELETE, &gone).as_bool());
+        RegisterWindowMessageW(w!("TaskbarCreated"))
+    };
+    assert!(!icon_in_tray(tray));
+    post(tray, created, 0, 0);
+    until("the icon again", || icon_in_tray(tray).then_some(()));
+
+    // Quit is the last line of the menu.
+    let menu = menu(&app, tray, POINT { x: 400, y: 400 });
+    until("a menu no capture sees", || excluded(menu).then_some(()));
+    for key in [VK_UP, VK_RETURN] {
+        post(menu, WM_KEYDOWN, key.0.into(), 0);
+        post(menu, WM_KEYUP, key.0.into(), 0);
+    }
+    assert_eq!(app.exited(), 0);
+    assert!(!icon_in_tray(tray));
+}
+
+#[test]
+fn a_click_elsewhere_closes_the_menu() {
+    if !real_desktop() {
+        return;
+    }
+    let app = App::start(&["--tray"]);
+    let tray = app.window(TRAY_CLASS);
+    let elsewhere = click_target();
+    allow_front(elsewhere, &app);
+    let menu = menu(&app, tray, POINT { x: 500, y: 400 });
+    click(elsewhere, POINT { x: 140, y: 120 }, 0);
+    until("the menu to close", || {
+        pump();
+        (!visible(menu)).then_some(())
+    });
+}
+
+#[test]
+fn a_second_launch_brings_up_the_first_and_ends() {
+    if !real_desktop() {
+        return;
+    }
+    let app = App::start(&["--tray"]);
+    let main = app.window(WINDOW_CLASS);
+    let mut quiet = App(Command::new(APP).arg("--tray").spawn().unwrap());
+    assert_eq!(quiet.exited(), 0);
+    assert!(!visible(main), "at sign-in it stays quiet");
+    let target = click_target();
+    allow_front(target, &app);
+    let mut second = App(Command::new(APP).spawn().unwrap());
+    assert_eq!(second.exited(), 0);
+    until("the first one's window", || visible(main).then_some(()));
+    until("it to be in front", || {
+        pump();
+        // SAFETY: no arguments.
+        (unsafe { GetForegroundWindow() } == main).then_some(())
+    });
+    post(main, WM_CLOSE, 0, 0);
+    until("the window to close", || (!visible(main)).then_some(()));
+    assert!(
+        icon_in_tray(app.window(TRAY_CLASS)),
+        "closing the window is not quitting"
+    );
+    post(app.window(TRAY_CLASS), TRAY_MESSAGE, 0, NIN_SELECT as isize);
+    until("a click on the icon to open it", || visible(main).then_some(()));
+}
+
+#[test]
+fn the_agents_own_click_does_nothing_here() {
+    if !real_desktop() {
+        return;
+    }
+    let app = App::start(&[]);
+    let main = app.window(WINDOW_CLASS);
+    until("the window", || visible(main).then_some(()));
+    let mut bar = TITLEBARINFO {
+        cbSize: size_of::<TITLEBARINFO>() as u32,
+        ..Default::default()
+    };
+    let mut r = RECT::default();
+    // SAFETY: valid out structures. Above everything, so the clicks land on it.
+    unsafe {
+        SetWindowPos(
+            main,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+        .unwrap();
+        GetTitleBarInfo(main, &mut bar).unwrap();
+        GetWindowRect(main, &mut r).unwrap();
+    }
+    // In the middle of the close button.
+    let half = (bar.rcTitleBar.bottom - bar.rcTitleBar.top) / 2;
+    let close = POINT {
+        x: bar.rcTitleBar.right - half,
+        y: bar.rcTitleBar.top + half,
+    };
+    assert!(close.x < r.right && close.y > r.top);
+    click(main, close, EXTRA_INFO);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(visible(main), "a tagged click never reaches the window");
+    click(main, close, 0);
+    until("the user's click to close it", || (!visible(main)).then_some(()));
+}
+
+#[test]
+fn the_shortcut_is_registered_or_the_menu_says_it_is_taken() {
+    if !real_desktop() {
+        return;
+    }
+    // SAFETY: a shortcut of this thread, given back at once.
+    let free = || unsafe {
+        let ok = RegisterHotKey(
+            None,
+            1,
+            HOT_KEY_MODIFIERS(DEFAULT_OPEN.modifiers),
+            u32::from(DEFAULT_OPEN.vk),
+        )
+        .is_ok();
+        let _ = UnregisterHotKey(None, 1);
+        ok
+    };
+    let before = free();
+    println!("{DEFAULT_OPEN} is free on this PC: {before}");
+    let app = App::start(&["--tray"]);
+    assert!(!free(), "Parachute has it, or the app that had it before");
+    drop(app);
+    assert_eq!(free(), before, "given back at the end");
+}

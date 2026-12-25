@@ -463,3 +463,34 @@ The desktop tests press Esc as the user would. The first version sent it to the
 app in front, which was the one running the tests, and stopped the work. They
 now swallow their own key presses after the hooks have seen them, so no app
 gets them.
+
+---
+
+## Phase 1, PR 6: the tray app's skeleton (25 December 2026)
+
+Branch `windows/p1-06-app-skeleton`, on top of PR 5. New crate
+`clients/windows-app`, program `parachute-app.exe`. No session, no brain yet.
+
+- Tray icon and menu, a small window, the shortcut, one instance only,
+  `--tray` and `--version`. The look comes from `assets/parachute/tokens.json`.
+- `Cargo.lock` gains this crate and nothing else. `build.rs` is the workspace's
+  first build script: it only passes the manifest to the linker.
+- The message loop drops the agent's own input. Menus and message boxes run a
+  loop of their own, which that one never sees, so a message filter hook on
+  the same thread covers them with the same function.
+- A menu is a window too. It is taken out of captures as soon as it is shown.
+
+**Found by the tests on the real screen:** Quit crashed, because the windows'
+last messages reached the app while it was being taken down. Fixed.
+
+**Checks:** 23 unit tests, and 7 tests of the real program: the icon comes back
+after the message Explorer sends when it starts, Quit removes it, a click
+elsewhere closes the menu, a second launch brings up the first, a click tagged
+as the agent's does nothing while the same click from the user closes the
+window, no console, the manifest is inside.
+
+**On this PC Ctrl+Alt+Space is already taken by another app**, so the app says so and
+the icon is the way in. PR 8 makes the shortcut a setting.
+
+Not done: restarting the real Explorer (it would close the owner's folders; the
+test removes the icon and sends the same message).

@@ -129,12 +129,15 @@ jobs:
         # and the DPI state of a fresh process. The tests that open many
         # sessions in one process do so themselves.
         run: |
-          e2e() { rustup run "$RUST_TOOLCHAIN" cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows --test e2e_windows -- "$@"; }
-          tests=$(e2e --list --format terse | sed -n 's/: test$//p')
-          [ -n "$tests" ] || { echo "no e2e tests listed"; exit 1; }
-          for t in $tests; do
-            echo "== $t"
-            e2e --exact "$t" --test-threads=1 --nocapture
+          for suite in "freefall-windows e2e_windows" "freefall-windows-app e2e_app"; do
+            read -r package file <<< "$suite"
+            e2e() { rustup run "$RUST_TOOLCHAIN" cargo test --locked --manifest-path clients/Cargo.toml -p "$package" --test "$file" -- "$@"; }
+            tests=$(e2e --list --format terse | sed -n 's/: test$//p')
+            [ -n "$tests" ] || { echo "no tests listed in $file"; exit 1; }
+            for t in $tests; do
+              echo "== $t"
+              e2e --exact "$t" --test-threads=1 --nocapture
+            done
           done
 
   # The Linux client's real backends against a virtual display, and the

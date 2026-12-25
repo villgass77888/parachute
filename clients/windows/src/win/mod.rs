@@ -46,15 +46,22 @@ pub fn init() -> Result<(), String> {
         if hr.is_err() {
             return Err(format!("COM: {}", windows::core::Error::from(hr)));
         }
-        // Capture, element rects and input all assume physical pixels.
-        if !AreDpiAwarenessContextsEqual(
+    }
+    require_physical_pixels()
+}
+
+/// Capture, element rects and input all assume physical pixels: an error
+/// unless this thread runs per-monitor DPI aware (v2).
+pub fn require_physical_pixels() -> Result<(), String> {
+    // SAFETY: no pointers; reads this thread's own setting.
+    let aware = unsafe {
+        AreDpiAwarenessContextsEqual(
             GetThreadDpiAwarenessContext(),
             DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
         )
-        .as_bool()
-        {
-            return Err("display scaling: this program does not run per-monitor DPI aware (v2)".into());
-        }
+    };
+    if !aware.as_bool() {
+        return Err("display scaling: this program does not run per-monitor DPI aware (v2)".into());
     }
     Ok(())
 }
