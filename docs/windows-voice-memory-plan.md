@@ -977,6 +977,17 @@ the disk write with its own `Store` pattern in M2.
 **Must not change:** anything outside the new folder and `lib.rs`'s module
 list. Core gets no regex crate.
 
+**As built**, where it differs from the text above:
+
+- A number, a single letter or a key that differs makes another entry, also
+  when 80 % of the words are the same: "F2 changes the date" is not "F3
+  changes the date". Shortcuts merge only when they are the same.
+- Any 9 digits are refused, also in groups ("98765 43210"). That includes
+  every card number, so there is no Luhn check.
+- The file may be 1 MB. 300 entries in a script that takes three or four
+  bytes a letter do not fit in 256 KB.
+- The seal covers the whole entry, its counters too, not only id and text.
+
 ---
 
 ### PR G1: the gate refuses lines aimed at Parachute's own folders
