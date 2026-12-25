@@ -317,7 +317,7 @@ silently drops the Windows branches in core and the `platform` field.
    .venv\Scripts\python.exe scripts\ci\gate.py leaks
    .venv\Scripts\python.exe scripts\ci\gate.py conflicts
    ```
-   Baseline to hold: 431 Rust tests pass (since PR 5), clippy clean.
+   Baseline to hold: 461 Rust tests pass (since PR 6), clippy clean.
    - **Linux view** (needs yes C once: `rustup target add
      x86_64-unknown-linux-gnu --toolchain 1.98.1`). For every PR that
      touches `clients/core`, `clients/protocol`, `clients/linux` or the new
@@ -656,6 +656,8 @@ refused. Unit tests for every new pure decision.
 starts with a fresh arbiter and an empty queue.
 
 ### PR 6: app skeleton
+
+**Built**, in review. Results in the progress log.
 
 **Goal.** A program that sits in the tray. No brain, no session yet.
 
