@@ -2,12 +2,13 @@
 
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW,
-    COLOR_WINDOWTEXT, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush, DC_BRUSH,
-    DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-    DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetStockObject, GetSysColor, HBRUSH,
-    HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, ReleaseDC, RoundRect, SRCCOPY, SYS_COLOR_INDEX,
-    SelectObject, SetBkColor, SetBkMode, SetDCBrushColor, SetTextColor, TRANSPARENT,
+    BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
+    COLOR_WINDOW, COLOR_WINDOWTEXT, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
+    CreateSolidBrush, DC_BRUSH, DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
+    GetStockObject, GetSysColor, GetTextMetricsW, HBRUSH, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
+    PS_SOLID, ReleaseDC, RoundRect, SRCCOPY, SYS_COLOR_INDEX, SelectObject, SetBkColor, SetBkMode, SetDCBrushColor,
+    SetTextColor, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, SPI_GETHIGHCONTRAST, SystemParametersInfoW};
@@ -46,6 +47,7 @@ pub fn high_contrast() -> Option<SystemColors> {
         window_text: system(COLOR_WINDOWTEXT),
         highlight: system(COLOR_HIGHLIGHT),
         highlight_text: system(COLOR_HIGHLIGHTTEXT),
+        gray_text: system(COLOR_GRAYTEXT),
     })
 }
 
@@ -72,6 +74,30 @@ impl Font {
     }
 }
 
+/// In the tokens' family; `size` is at 96 DPI.
+pub fn font(size: i32, weight: i32, dpi: u32) -> Font {
+    let family = HSTRING::from(&Tokens::get().font);
+    // SAFETY: a string that outlives the call. A null font only means the system's own.
+    Font(unsafe {
+        CreateFontW(
+            -scale(size, dpi),
+            0,
+            0,
+            0,
+            weight,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            0,
+            &family,
+        )
+    })
+}
+
 /// What a window is painted with. Make it again when the DPI or the system
 /// colours change.
 pub struct Look {
@@ -86,28 +112,7 @@ pub struct Look {
 impl Look {
     pub fn new(dpi: u32) -> Look {
         let t = Tokens::get();
-        let family = HSTRING::from(&t.font);
-        let font = |size: i32, weight: i32| {
-            // SAFETY: a string that outlives the call. A null font only means the system's own.
-            Font(unsafe {
-                CreateFontW(
-                    -scale(size, dpi),
-                    0,
-                    0,
-                    0,
-                    weight,
-                    0,
-                    0,
-                    0,
-                    DEFAULT_CHARSET,
-                    OUT_DEFAULT_PRECIS,
-                    CLIP_DEFAULT_PRECIS,
-                    CLEARTYPE_QUALITY,
-                    0,
-                    &family,
-                )
-            })
-        };
+        let font = |size: i32, weight: i32| font(size, weight, dpi);
         Look {
             dpi,
             palette: palette(),
@@ -291,4 +296,37 @@ pub fn paint(hwnd: HWND, look: &Look, draw: impl FnOnce(&Canvas)) {
         let _ = DeleteDC(dc);
         let _ = EndPaint(hwnd, &ps);
     }
+}
+
+/// In an empty field, after it painted itself: what it is for.
+pub fn hint(hwnd: HWND, text: &str, font: HFONT, ink: Rgb, ground: Rgb) {
+    let mut r = RECT::default();
+    // SAFETY: a control of this thread; its device context goes back with the
+    // old font in it.
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut r);
+        let dc = GetDC(Some(hwnd));
+        let old = SelectObject(dc, HGDIOBJ(font.0));
+        SetTextColor(dc, color(ink));
+        SetBkColor(dc, color(ground));
+        // One point in, where the first letter will be.
+        r.left += 1;
+        draw_text(dc, text, &mut r, DT_SINGLELINE | DT_END_ELLIPSIS);
+        SelectObject(dc, old);
+        ReleaseDC(Some(hwnd), dc);
+    }
+}
+
+/// How high a line of a control with this font is.
+pub fn line_height(hwnd: HWND, font: HFONT) -> i32 {
+    let mut m = TEXTMETRICW::default();
+    // SAFETY: as above, with a valid out pointer.
+    unsafe {
+        let dc = GetDC(Some(hwnd));
+        let old = SelectObject(dc, HGDIOBJ(font.0));
+        let _ = GetTextMetricsW(dc, &mut m);
+        SelectObject(dc, old);
+        ReleaseDC(Some(hwnd), dc);
+    }
+    m.tmHeight
 }

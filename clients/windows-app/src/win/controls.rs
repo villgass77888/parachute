@@ -2,32 +2,48 @@
 //! Enter, Esc and a screen reader work; only colours and buttons are ours.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use freefall_windows::hooks::WM_KEYDOWN;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{HDC, InvalidateRect};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{HDC, HFONT, InvalidateRect};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::UI::Accessibility::{CAccPropServices, IAccPropServices, PROPID_ACC_NAME};
 use windows::Win32::UI::Controls::{
-    COMBOBOXINFO, DRAWITEMSTRUCT, EM_SCROLLCARET, EM_SETLIMITTEXT, EM_SETSEL, GetComboBoxInfo, ODS_DISABLED, ODS_FLAGS,
-    ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED,
+    BST_CHECKED, COMBOBOXINFO, DRAWITEMSTRUCT, EM_GETFIRSTVISIBLELINE, EM_GETLINECOUNT, EM_LINESCROLL, EM_SCROLL,
+    EM_SCROLLCARET, EM_SETLIMITTEXT, EM_SETSEL, GetComboBoxInfo, ODS_DISABLED, ODS_FLAGS, ODS_FOCUS, ODS_NOFOCUSRECT,
+    ODS_SELECTED, WM_MOUSELEAVE,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus, VK_RETURN, VK_SPACE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetFocus, SetFocus, TME_LEAVE, TME_QUERY, TRACKMOUSEEVENT, TrackMouseEvent, VK_RETURN, VK_SPACE,
+};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BM_GETCHECK, BM_SETCHECK, BM_SETDONTCLICK, BN_CLICKED, BN_DOUBLECLICKED, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON,
-    BS_OWNERDRAW, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CB_SETITEMHEIGHT, CBS_DROPDOWNLIST, CS_DROPSHADOW,
-    CreateWindowExW, DestroyWindow, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD, ES_READONLY, GCL_STYLE,
-    GetClassLongPtrW, GetDlgCtrlID, GetWindowTextLengthW, GetWindowTextW, HMENU, IDCANCEL, IDOK, IsDialogMessageW, MSG,
-    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetClassLongPtrW, SetWindowDisplayAffinity, SetWindowPos,
-    SetWindowTextW, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COPY, WM_SETFONT, WS_CHILD, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL,
+    BM_GETCHECK, BM_GETSTATE, BM_SETCHECK, BM_SETDONTCLICK, BM_SETSTATE, BN_CLICKED, BN_DOUBLECLICKED, BS_AUTOCHECKBOX,
+    BS_AUTORADIOBUTTON, BS_OWNERDRAW, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CB_SETITEMHEIGHT, CBS_DROPDOWNLIST,
+    CHILDID_SELF, CS_DROPSHADOW, CreateWindowExW, DLGC_WANTALLKEYS, DestroyWindow, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
+    ES_MULTILINE, ES_PASSWORD, ES_READONLY, GCL_STYLE, GetClassLongPtrW, GetClientRect, GetCursorPos, GetDlgCtrlID,
+    GetParent, GetWindowTextLengthW, GetWindowTextW, HMENU, HWND_TOP, IDCANCEL, IDOK, IsDialogMessageW, LWA_ALPHA, MSG,
+    OBJID_CLIENT, SB_PAGEDOWN, SB_PAGEUP, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetClassLongPtrW,
+    SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowPos, SetWindowTextW, UISF_HIDEFOCUS,
+    WDA_EXCLUDEFROMCAPTURE, WHEEL_DELTA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CAPTURECHANGED, WM_CHAR, WM_CLEAR, WM_COPY,
+    WM_CUT, WM_DESTROY, WM_ENABLE, WM_ERASEBKGND, WM_GETDLGCODE, WM_GETFONT, WM_IME_ENDCOMPOSITION, WM_KILLFOCUS,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_PASTE, WM_QUERYUISTATE,
+    WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_UNDO, WM_UPDATEUISTATE, WS_CHILD, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    WS_GROUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL, WindowFromPoint,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
 use super::paint::{self, Button, Canvas, Font, Look};
+use super::parts::State;
 use super::window;
-use crate::theme::{Style, Tokens};
+use crate::layout::{self, Page, Part};
+use crate::theme::{Glass, Rgb, Style, Tokens, scale};
 
 /// Text that shows `&` as it is (SS_NOPREFIX in winuser.h).
 const NO_PREFIX: u32 = 0x80;
+/// In the answer to BM_GETSTATE (BST_PUSHED in winuser.h).
+const PUSHED: u32 = 4;
 /// Text without an id.
 const PLAIN: i32 = -1;
 /// A field's frame is this much larger than the field, at 96 DPI.
@@ -53,6 +69,8 @@ enum Kind {
     /// Text to read and copy.
     Area,
     Other,
+    /// Painted on glass by `win::parts`.
+    Glass,
 }
 
 struct Control {
@@ -61,12 +79,39 @@ struct Control {
     kind: Kind,
     label: String,
     rect: RECT,
+    /// On glass: what it is.
+    part: Option<Part>,
 }
 
 /// The controls of one window. They go when it clears them or goes itself.
 pub struct Controls {
     parent: HWND,
     all: RefCell<Vec<Control>>,
+    glass: RefCell<Option<GlassStyle>>,
+}
+
+/// The letters and colours of what is typed on glass: these controls draw
+/// themselves.
+pub struct GlassStyle {
+    dpi: u32,
+    font: Font,
+    large: Font,
+    text: Rgb,
+    muted: Rgb,
+    well: Rgb,
+}
+
+impl GlassStyle {
+    pub fn new(dpi: u32, glass: &Glass) -> GlassStyle {
+        GlassStyle {
+            dpi,
+            font: paint::font(glass.types.body.size, 400, dpi),
+            large: paint::font(glass.types.field.size, 400, dpi),
+            text: glass.text,
+            muted: glass.muted,
+            well: glass.well,
+        }
+    }
 }
 
 /// What WM_COMMAND says.
@@ -98,6 +143,7 @@ impl Controls {
         Controls {
             parent,
             all: RefCell::default(),
+            glass: RefCell::default(),
         }
     }
 
@@ -155,6 +201,7 @@ impl Controls {
             kind,
             label: label.into(),
             rect: r,
+            part: None,
         });
         Some(hwnd)
     }
@@ -333,7 +380,8 @@ impl Controls {
     }
 
     pub fn is_button(&self, id: i32) -> bool {
-        let is = |c: &Control| c.id == id && matches!(c.kind, Kind::Button(_));
+        let glass = |c: &Control| c.part.as_ref().is_some_and(|p| p.kind.is_button());
+        let is = |c: &Control| c.id == id && (matches!(c.kind, Kind::Button(_)) || glass(c));
         self.all.borrow().iter().any(is)
     }
 
@@ -359,7 +407,9 @@ impl Controls {
 
     fn field_rect(&self, id: i32) -> Option<RECT> {
         let all = self.all.borrow();
-        all.iter().find(|c| c.id == id && c.kind == Kind::Field).map(|c| c.rect)
+        let typed = |c: &Control| matches!(&c.part, Some(p) if matches!(p.kind, layout::Kind::Field(_)));
+        let is = |c: &&Control| c.id == id && (c.kind == Kind::Field || typed(c));
+        all.iter().find(is).map(|c| c.rect)
     }
 
     pub fn set(&self, id: i32, text: &str) {
@@ -462,6 +512,243 @@ impl Controls {
         }
     }
 
+    /// Letters and colours for [`Controls::show`]. Call it before, and again
+    /// when the scale or the look changes.
+    pub fn style(&self, new: GlassStyle) {
+        let old = self.glass.replace(Some(new));
+        let all = self.all.borrow();
+        for c in all.iter().filter(|c| c.part.is_some()) {
+            self.dress(c);
+        }
+        // The controls have the new letters now.
+        drop(old);
+    }
+
+    /// Give a field its letters, its hint and the colours of that.
+    fn dress(&self, c: &Control) {
+        let glass = self.glass.borrow();
+        let (Some(g), Some(part)) = (glass.as_ref(), &c.part) else {
+            return;
+        };
+        let (font, hint, name) = match &part.kind {
+            layout::Kind::Field(f) if f.large => (&g.large, f.hint.as_str(), part.text.as_str()),
+            layout::Kind::Field(f) => (&g.font, f.hint.as_str(), part.text.as_str()),
+            layout::Kind::Area(name) => (&g.font, "", *name),
+            _ => return,
+        };
+        spoken(c.hwnd, Some(name));
+        let hint = Hint {
+            text: hint.into(),
+            font: font.handle(),
+            ink: g.muted,
+            ground: g.well,
+        };
+        HINTS.with_borrow_mut(|all| all.insert(c.hwnd.0 as isize, hint));
+        // SAFETY: our own control; the font lives until `style` gives another
+        // or the window is gone.
+        unsafe {
+            let font = WPARAM(font.handle().0 as usize);
+            SendMessageW(c.hwnd, WM_SETFONT, Some(font), Some(LPARAM(1)));
+        }
+    }
+
+    /// Make the window's controls those of `page`. What stays keeps what is
+    /// typed in it, and the keyboard.
+    pub fn show(&self, page: &Page) {
+        let dpi = self.glass.borrow().as_ref().map_or(96, |g| g.dpi);
+        let mut old = self.all.take();
+        let mut all: Vec<Control> = Vec::new();
+        let mut before: Option<bool> = None;
+        for part in page.parts.iter().filter(|p| p.kind.is_control()) {
+            let fits = |c: &Control| {
+                let same = |p: &Part| p.id == part.id && p.kind.same_control(&part.kind);
+                c.part.as_ref().is_some_and(same)
+            };
+            let kept = old.iter().position(fits).map(|n| old.remove(n));
+            let choice = part.kind.is_choice();
+            // The first of a few choices begins a group; so does what follows.
+            let group = !choice || before != Some(true);
+            before = Some(choice);
+            let Some(mut c) = kept.or_else(|| self.make_part(part, group)) else {
+                continue;
+            };
+            let [x, y, w, h] = part.inside().map(|v| scale(v, dpi));
+            let after = all.last().map(|c| c.hwnd);
+            let was = c.part.replace(part.clone());
+            c.rect = RECT {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            };
+            // SAFETY: our own controls, and strings that outlive the calls.
+            unsafe {
+                // Tab goes by this order.
+                let _ = SetWindowPos(c.hwnd, after.or(Some(HWND_TOP)), x, y, w, h, SWP_NOACTIVATE);
+                let _ = EnableWindow(c.hwnd, !part.off);
+                let typed = matches!(part.kind, layout::Kind::Field(_));
+                if !typed && was.as_ref().map(|p| &p.text) != Some(&part.text) {
+                    // Windows breaks lines in a field as it does in `\r\n` text.
+                    let text = part.text.replace("\r\n", "\n").replace('\n', "\r\n");
+                    let _ = SetWindowTextW(c.hwnd, &HSTRING::from(text));
+                }
+                if choice || part.kind == layout::Kind::Switch {
+                    SendMessageW(c.hwnd, BM_SETCHECK, Some(WPARAM(part.on.into())), None);
+                }
+            }
+            if was.map(|p| p.kind) != Some(part.kind.clone()) {
+                self.dress(&c);
+            }
+            all.push(c);
+        }
+        self.all.replace(all);
+        for c in old {
+            // SAFETY: a control of our own window.
+            unsafe {
+                let _ = DestroyWindow(c.hwnd);
+            }
+        }
+        repaint(self.parent);
+    }
+
+    fn make_part(&self, part: &Part, group: bool) -> Option<Control> {
+        use layout::Kind as P;
+        // Windows cuts a hole into the picture where a control is that does
+        // not let it through.
+        let mut ex = WS_EX_TRANSPARENT;
+        let mut style = WS_CHILD | WS_VISIBLE;
+        if group {
+            style |= WS_GROUP;
+        }
+        if part.kind.is_used() {
+            style |= WS_TABSTOP;
+        }
+        let (class, own, typed) = match &part.kind {
+            k if k.is_button() => (w!("BUTTON"), BS_OWNERDRAW as u32, false),
+            k if k.is_choice() => (w!("BUTTON"), BS_AUTORADIOBUTTON as u32, false),
+            P::Switch => (w!("BUTTON"), BS_AUTOCHECKBOX as u32, false),
+            P::Field(f) => {
+                let dots = if f.secret { ES_PASSWORD } else { 0 };
+                (w!("EDIT"), (ES_AUTOHSCROLL | dots) as u32, true)
+            }
+            P::Area(_) => (w!("EDIT"), (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32, true),
+            _ => (w!("STATIC"), NO_PREFIX, false),
+        };
+        if typed {
+            // It draws itself, on a surface of its own above the picture.
+            ex = WS_EX_LAYERED;
+        }
+        // SAFETY: a system class and a string that outlives the call; the
+        // procedures are static, and the control goes with our window.
+        unsafe {
+            let hwnd = CreateWindowExW(
+                ex,
+                class,
+                None,
+                style | WINDOW_STYLE(own),
+                0,
+                0,
+                0,
+                0,
+                Some(self.parent),
+                Some(HMENU(part.id as isize as *mut _)),
+                Some(window::instance()),
+                None,
+            )
+            .ok()?;
+            if typed {
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+                SendMessageW(hwnd, EM_SETLIMITTEXT, Some(WPARAM(LONGEST)), None);
+                let _ = SetWindowSubclass(hwnd, Some(field_proc), 1, 0);
+            } else if part.kind.is_used() {
+                // Tab must not choose, see `check`.
+                SendMessageW(hwnd, BM_SETDONTCLICK, Some(WPARAM(1)), None);
+                let _ = SetWindowSubclass(hwnd, Some(button_proc), 1, 0);
+            }
+            Some(Control {
+                hwnd,
+                id: part.id,
+                kind: Kind::Glass,
+                label: String::new(),
+                rect: RECT::default(),
+                part: None,
+            })
+        }
+    }
+
+    /// What each part of `page`, as shown last, is like now.
+    pub fn states(&self, page: &Page) -> Vec<State> {
+        let (mut at, focus) = (POINT::default(), self.focused_hwnd());
+        // SAFETY: a valid out pointer, and any place may be asked for its window.
+        let under = unsafe {
+            let known = GetCursorPos(&mut at).is_ok();
+            known.then(|| WindowFromPoint(at))
+        };
+        let all = self.all.borrow();
+        let mut controls = all.iter();
+        let state = |part: &Part| {
+            if !part.kind.is_control() {
+                return State::default();
+            }
+            let Some(c) = controls.next() else {
+                return State::default();
+            };
+            let ask = |msg: u32| {
+                // SAFETY: our own control; no pointers.
+                unsafe { SendMessageW(c.hwnd, msg, None, None) }.0 as u32
+            };
+            let typed = matches!(part.kind, layout::Kind::Field(_) | layout::Kind::Area(_));
+            let button = part.kind.is_used() && !typed;
+            State {
+                focus: part.kind.is_used() && focus == c.hwnd && (typed || ask(WM_QUERYUISTATE) & UISF_HIDEFOCUS == 0),
+                down: button && ask(BM_GETSTATE) & PUSHED != 0,
+                over: button && under == Some(c.hwnd),
+                on: button && ask(BM_GETCHECK) == BST_CHECKED.0,
+                seen: if matches!(part.kind, layout::Kind::Area(_)) {
+                    seen(c.hwnd)
+                } else {
+                    None
+                },
+            }
+        };
+        page.parts.iter().map(state).collect()
+    }
+
+    fn focused_hwnd(&self) -> HWND {
+        // SAFETY: no arguments.
+        unsafe { GetFocus() }
+    }
+
+    /// Answer WM_CTLCOLORSTATIC and WM_CTLCOLOREDIT on glass.
+    pub fn glass_colors(&self, wparam: WPARAM) -> LRESULT {
+        let glass = self.glass.borrow();
+        let Some(g) = glass.as_ref() else { return LRESULT(0) };
+        LRESULT(paint::control_colors(HDC(wparam.0 as *mut _), g.text, g.well).0 as isize)
+    }
+
+    /// The left button went down at this place of the window: beside the lines
+    /// of an area it scrolls them a page. True when it was there.
+    pub fn strip(&self, page: &Page, (x, y): (i32, i32)) -> bool {
+        let dpi = self.glass.borrow().as_ref().map_or(96, |g| g.dpi);
+        for part in page.parts.iter().filter(|p| matches!(p.kind, layout::Kind::Area(_))) {
+            let [left, top, w, h] = part.at.map(|v| scale(v, dpi));
+            let strip = scale(layout::STRIP + 6, dpi);
+            let there = (left + w - strip..left + w).contains(&x) && (top..top + h).contains(&y);
+            if let (true, Some(hwnd)) = (there, self.get(part.id)) {
+                let half = seen(hwnd).map_or(0.5, |(from, to)| (from + to) / 2.0);
+                let up = ((y - top) as f32) < half * h as f32;
+                // SAFETY: our own control; no pointers.
+                unsafe {
+                    let page = if up { SB_PAGEUP } else { SB_PAGEDOWN };
+                    SendMessageW(hwnd, EM_SCROLL, Some(WPARAM(page.0 as usize)), None);
+                }
+                repaint(self.parent);
+                return true;
+            }
+        }
+        false
+    }
+
     /// Tab, Enter and Esc. True when `msg` is done with.
     pub fn takes(&self, msg: &MSG) -> bool {
         let held = msg.message == WM_KEYDOWN && msg.lParam.0 & (1 << 30) != 0;
@@ -474,4 +761,165 @@ impl Controls {
         // SAFETY: a message of this thread and our own window.
         unsafe { IsDialogMessageW(self.parent, msg) }.as_bool()
     }
+}
+
+/// How much fits in a field.
+const LONGEST: usize = 2000;
+
+struct Hint {
+    text: String,
+    font: HFONT,
+    ink: Rgb,
+    ground: Rgb,
+}
+
+thread_local! {
+    /// By the field it is in.
+    static HINTS: RefCell<HashMap<isize, Hint>> = RefCell::default();
+}
+
+/// The picture under the controls has to change.
+fn repaint(parent: HWND) {
+    // SAFETY: a window of this thread, or none.
+    unsafe {
+        let _ = InvalidateRect(Some(parent), None, false);
+    }
+}
+
+fn repaint_parent(hwnd: HWND) {
+    // SAFETY: any handle may be asked.
+    if let Ok(parent) = unsafe { GetParent(hwnd) } {
+        repaint(parent);
+    }
+}
+
+/// What a screen reader calls a field: the text in it is not its name, and by
+/// itself Windows takes the words before it. Without this it still works.
+fn spoken(hwnd: HWND, name: Option<&str>) {
+    // SAFETY: our own control, a class of Windows, and strings and a list that
+    // outlive the calls.
+    unsafe {
+        let made: windows::core::Result<IAccPropServices> =
+            CoCreateInstance(&CAccPropServices, None, CLSCTX_INPROC_SERVER);
+        let Ok(props) = made else { return };
+        let (object, itself) = (OBJID_CLIENT.0 as u32, CHILDID_SELF);
+        let _ = match name {
+            Some(name) => props.SetHwndPropStr(hwnd, object, itself, PROPID_ACC_NAME, &HSTRING::from(name)),
+            None => props.ClearHwndProps(hwnd, object, itself, &[PROPID_ACC_NAME]),
+        };
+    }
+}
+
+/// Which part of its lines an area shows; None when it shows all.
+fn seen(hwnd: HWND) -> Option<(f32, f32)> {
+    let mut r = RECT::default();
+    // SAFETY: our own control and a valid out pointer; the device context goes
+    // back with the old font in it.
+    unsafe {
+        let ask = |msg: u32| SendMessageW(hwnd, msg, None, None).0 as i32;
+        let (first, all) = (ask(EM_GETFIRSTVISIBLELINE), ask(EM_GETLINECOUNT));
+        GetClientRect(hwnd, &mut r).ok()?;
+        let high = paint::line_height(hwnd, HFONT(ask_font(hwnd)));
+        let fit = r.bottom / high.max(1);
+        (all > fit && fit > 0).then(|| {
+            let part = |n: i32| (n as f32 / all as f32).min(1.0);
+            (part(first), part(first + fit))
+        })
+    }
+}
+
+fn ask_font(hwnd: HWND) -> *mut core::ffi::c_void {
+    // SAFETY: our own control; no pointers.
+    unsafe { SendMessageW(hwnd, WM_GETFONT, None, None) }.0 as *mut _
+}
+
+/// Before the procedure of a button, a choice or a switch: whatever changes
+/// what it looks like has to be painted by its window.
+extern "system" fn button_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    match msg {
+        WM_MOUSEMOVE => {
+            let mut ask = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_QUERY,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            // SAFETY: a sized structure that outlives the calls.
+            unsafe {
+                let _ = TrackMouseEvent(&mut ask);
+                if !ask.dwFlags.contains(TME_LEAVE) {
+                    // The pointer has just come.
+                    (ask.dwFlags, ask.hwndTrack) = (TME_LEAVE, hwnd);
+                    let _ = TrackMouseEvent(&mut ask);
+                    repaint_parent(hwnd);
+                }
+            }
+        }
+        // There is nothing under it to wipe.
+        WM_ERASEBKGND => return LRESULT(1),
+        _ => {}
+    }
+    // SAFETY: the procedure that was there before.
+    let answer = unsafe { DefSubclassProc(hwnd, msg, w, l) };
+    let changes = [
+        WM_SETFOCUS,
+        WM_KILLFOCUS,
+        WM_MOUSELEAVE,
+        WM_LBUTTONDOWN,
+        WM_LBUTTONUP,
+        WM_CAPTURECHANGED,
+        WM_ENABLE,
+        WM_UPDATEUISTATE,
+        BM_SETSTATE,
+        BM_SETCHECK,
+    ];
+    if changes.contains(&msg) {
+        repaint_parent(hwnd);
+    }
+    answer
+}
+
+/// Before the procedure of a field or an area.
+extern "system" fn field_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    if msg == WM_DESTROY {
+        spoken(hwnd, None);
+    }
+    if msg == WM_MOUSEWHEEL {
+        // Without a scroll bar of Windows' own the wheel does nothing.
+        let lines = -((w.0 >> 16) as u16 as i16 as isize) * 3 / WHEEL_DELTA as isize;
+        // SAFETY: our own control; no pointers.
+        unsafe { SendMessageW(hwnd, EM_LINESCROLL, None, Some(LPARAM(lines))) };
+        return LRESULT(0);
+    }
+    // SAFETY: the procedure that was there before.
+    let answer = unsafe { DefSubclassProc(hwnd, msg, w, l) };
+    match msg {
+        // One with a few lines would keep Tab, Enter and Esc for itself.
+        WM_GETDLGCODE => return LRESULT(answer.0 & !(DLGC_WANTALLKEYS as isize)),
+        WM_PAINT => {
+            // SAFETY: our own control.
+            let empty = unsafe { GetWindowTextLengthW(hwnd) } == 0;
+            // Not there any more when the thread ends.
+            let _ = HINTS.try_with(|all| {
+                if let Some(hint) = all
+                    .borrow()
+                    .get(&(hwnd.0 as isize))
+                    .filter(|h| empty && !h.text.is_empty())
+                {
+                    paint::hint(hwnd, &hint.text, hint.font, hint.ink, hint.ground);
+                }
+            });
+        }
+        WM_NCDESTROY => {
+            let _ = HINTS.try_with(|all| all.borrow_mut().remove(&(hwnd.0 as isize)));
+        }
+        // A letter wipes only its own place: the rest of the hint would stay.
+        WM_CHAR | WM_SETTEXT | WM_PASTE | WM_CUT | WM_CLEAR | WM_UNDO | WM_KEYDOWN | WM_IME_ENDCOMPOSITION => {
+            repaint(hwnd);
+            repaint_parent(hwnd);
+        }
+        WM_SETFOCUS | WM_KILLFOCUS | EM_LINESCROLL | EM_SCROLL | EM_SCROLLCARET => repaint_parent(hwnd),
+        _ => {}
+    }
+    answer
 }

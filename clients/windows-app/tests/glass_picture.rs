@@ -6,9 +6,11 @@
 mod picture;
 
 use freefall_windows_app::glass::{Device, Icon};
-use freefall_windows_app::theme::{Glass, Paint, Rgb, SystemColors, Theme, contrast};
+use freefall_windows_app::layout::{Dot, Field, Font, Ink, Kind, Page, Part, Tone};
+use freefall_windows_app::theme::{Glass, Paint, Rgb, Skin, SystemColors, Theme, contrast};
 use freefall_windows_app::win::glass::{Brush, Card, Devices, Glowing, REACH, Shape, grain, plain_card};
 use freefall_windows_app::win::letters::{Fit, Letters};
+use freefall_windows_app::win::parts::{Painter, State};
 use picture::Picture;
 use windows::Win32::Graphics::Direct2D::{ID2D1Brush, ID2D1DeviceContext};
 
@@ -153,6 +155,7 @@ fn high_contrast_shows_only_the_users_colours() {
         window_text: Rgb(255, 255, 0),
         highlight: Rgb(0, 0, 255),
         highlight_text: Rgb(255, 255, 255),
+        gray_text: Rgb(0, 255, 0),
     };
     for d in devices() {
         let p = Picture::draw(&d, (200, 100), 96, |dc| {
@@ -229,5 +232,135 @@ fn letters_and_every_icon_are_drawn_inside_their_box() {
             all.iter().map(|p| p.0).max().unwrap(),
         );
         assert!((left + right).abs_diff(119) <= 2, "in the middle: {left} to {right}");
+    }
+}
+
+/// One of each part, each at the same place.
+fn one_of_each() -> Vec<Part> {
+    let field = |large| {
+        Kind::Field(Field {
+            large,
+            secret: false,
+            hint: String::new(),
+            room: 0,
+        })
+    };
+    let kinds = [
+        (Kind::Panel(18), "", [160, 60]),
+        (Kind::Bar, "", [160, 40]),
+        (Kind::Line, "", [160, 1]),
+        (Kind::Mark, "", [28, 28]),
+        (Kind::Tile(Icon::Look, Tone::Good), "", [32, 32]),
+        (Kind::Tile(Icon::Lock, Tone::Waiting), "", [36, 36]),
+        (Kind::Tile(Icon::Warning, Tone::Stopped), "", [48, 48]),
+        (Kind::Tile(Icon::Key, Tone::Off), "", [32, 32]),
+        (Kind::Dashes(1, 4), "", [160, 4]),
+        (
+            Kind::Text(Font::Body, Ink::Text),
+            "Some words that wrap in it",
+            [100, 40],
+        ),
+        (
+            Kind::Middle(Font::Sub, Ink::Muted),
+            "Some words that wrap in it",
+            [100, 40],
+        ),
+        (Kind::Chip(Dot::Live), "Working", [96, 24]),
+        (Kind::Keys, "Ctrl+Alt opens it", [170, 22]),
+        (Kind::Main(None), "Save", [90, 40]),
+        (Kind::Quiet(Some(Icon::Copy)), "Copy", [90, 40]),
+        (Kind::QuietSmall(None), "Retry", [90, 32]),
+        (Kind::Round(Icon::Send), "Send", [40, 40]),
+        (Kind::IconButton(Icon::Close), "Close", [36, 36]),
+        (Kind::Segment, "Guide", [90, 32]),
+        (Kind::Entry(Icon::Key), "Keys", [160, 40]),
+        (Kind::Filter, "Tasks", [80, 32]),
+        (Kind::Switch, "Remember", [44, 24]),
+        (field(true), "What to do", [160, 56]),
+        (field(false), "A key", [160, 40]),
+        (Kind::Area("Lines"), "", [160, 60]),
+    ];
+    let part = |(kind, text, [w, h]): (Kind, &str, [i32; 2])| Part {
+        id: 1,
+        kind,
+        text: text.into(),
+        at: [20, 20, w, h],
+        on: false,
+        off: false,
+    };
+    kinds.into_iter().map(part).collect()
+}
+
+fn part(d: &Devices, letters: &Letters, skin: &Skin, part: &Part, state: State) -> Picture {
+    let page = Page {
+        size: (200, 100),
+        parts: vec![part.clone()],
+    };
+    Picture::draw(d, (200, 100), 96, |dc| {
+        Painter { dc, letters, skin }.paint(&page.parts, &[state])
+    })
+}
+
+/// Left, top, right and bottom of what is painted.
+fn painted(p: &Picture) -> Option<[usize; 4]> {
+    let all = (0..p.height).flat_map(|y| (0..p.width).map(move |x| (x, y)));
+    let mut all = all.filter(|(x, y)| p.at(*x, *y)[3] > 0);
+    let (x, y) = all.next()?;
+    Some(all.fold([x, y, x, y], |[l, t, r, b], (x, y)| {
+        [l.min(x), t.min(y), r.max(x), b.max(y)]
+    }))
+}
+
+#[test]
+fn each_part_is_painted_where_its_control_is_and_shows_its_state() {
+    let letters = Letters::new().unwrap();
+    for d in devices() {
+        for theme in [Theme::Dark, Theme::Light] {
+            let skin = Skin::new(theme, None);
+            for p in one_of_each() {
+                let name = format!("{theme:?} {:?}", p.kind);
+                let look = |p: &Part, state| part(&d, &letters, &skin, p, state);
+                let at_rest = look(&p, State::default());
+                let within = |picture: &Picture, more: i32| {
+                    let [l, t, r, b] = painted(picture)
+                        .unwrap_or_else(|| panic!("{name}: nothing"))
+                        .map(|v| v as i32);
+                    let [x, y, w, h] = p.at;
+                    let inside = l >= x - more && t >= y - more && r < x + w + more && b < y + h + more;
+                    assert!(inside, "{name}: {l}, {t} to {r}, {b}");
+                };
+                within(&at_rest, 1);
+                if !p.kind.is_used() {
+                    continue;
+                }
+                // The keyboard is on it: a ring around it, which can be seen.
+                let focus = State {
+                    focus: true,
+                    ..State::default()
+                };
+                let focused = look(&p, focus);
+                within(&focused, 5);
+                assert!(focused.points != at_rest.points, "{name}: focus");
+                if p.kind.is_button() || p.kind.is_choice() {
+                    let over = State {
+                        over: true,
+                        ..State::default()
+                    };
+                    assert!(look(&p, over).points != at_rest.points, "{name}: pointer");
+                    let off = Part { off: true, ..p.clone() };
+                    // There is no entry or filter that is off.
+                    if !matches!(p.kind, Kind::Entry(_) | Kind::Filter) {
+                        assert!(look(&off, State::default()).points != at_rest.points, "{name}: off");
+                    }
+                }
+                if p.kind.is_choice() || p.kind == Kind::Switch {
+                    let on = State {
+                        on: true,
+                        ..State::default()
+                    };
+                    assert!(look(&p, on).points != at_rest.points, "{name}: on");
+                }
+            }
+        }
     }
 }

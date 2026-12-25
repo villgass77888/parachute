@@ -24,6 +24,8 @@ const LARGE: i32 = 20;
 pub enum Fit {
     /// As many lines as it needs.
     Wrap,
+    /// The same, with every line in the middle.
+    Centre,
     /// One line, with "…" where it is cut.
     Cut,
     /// One line in the middle, both ways.
@@ -95,7 +97,8 @@ impl Letters {
         let format = self.make(family, size, kind.weight)?;
         // Every line is as high as the design says, whatever the font wants:
         // Segoe UI reaches 1.08 above the line it stands on and 0.25 below.
-        let base = (line - 1.33 * size) / 2.0 + 1.08 * size;
+        // On a low line the letters move up rather than lose their feet.
+        let base = ((line - 1.33 * size) / 2.0 + 1.08 * size).min(line - 0.27 * size);
         // SAFETY: no pointers.
         unsafe { format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line, base) }?;
         self.formats.borrow_mut().insert(kind, format.clone());
@@ -117,7 +120,10 @@ impl Letters {
                     .cast::<IDWriteTextLayout1>()?
                     .SetCharacterSpacing(0.0, more, 0.0, all)?;
             }
-            if fit != Fit::Wrap {
+            if fit == Fit::Centre {
+                layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            }
+            if matches!(fit, Fit::Cut | Fit::Middle) {
                 layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                 let cut = DWRITE_TRIMMING {
                     granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,

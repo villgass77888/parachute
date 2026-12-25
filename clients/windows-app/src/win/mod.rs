@@ -4,7 +4,7 @@
 mod app;
 pub mod ask_box;
 pub mod autostart;
-mod controls;
+pub mod controls;
 pub mod cred_manager;
 pub mod engine;
 pub mod glass;
@@ -13,8 +13,10 @@ pub mod mark;
 pub mod overlay;
 mod pages;
 mod paint;
+pub mod parts;
 pub mod pill;
 pub mod settings_window;
+pub mod sheet;
 pub mod tray;
 pub mod window;
 

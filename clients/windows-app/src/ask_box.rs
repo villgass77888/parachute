@@ -4,8 +4,11 @@
 use freefall_client_core::protocol::Mode;
 use freefall_windows::winlist::{RawWindow, SHELL_CLASSES};
 
+use crate::glass::{self, Icon};
+use crate::layout::{self, Dot, Flow, Font, Ink, Kind, Measure, PLAIN, Page, Tone};
 use crate::screens::sentence;
 use crate::session::Scope;
+use crate::shell::{MODES, mode_name};
 use crate::tooltip;
 
 /// Everything in the box but the request being typed.
@@ -25,7 +28,286 @@ pub struct View {
     /// What the button that opens the microphone says.
     pub talk: &'static str,
     pub shortcut: String,
+    /// The state in one word.
+    pub chip: &'static str,
+    /// What the user asked, while that is worked on.
+    pub asked: Option<String>,
+    /// Nothing can be asked yet.
+    pub no_model: bool,
 }
+
+pub const TITLE: i32 = 200;
+pub const FIELD: i32 = 201;
+pub const SEND: i32 = 202;
+/// What the mode is, while it cannot be changed.
+pub const MODE: i32 = 203;
+pub const SETTINGS: i32 = 204;
+pub const MEANING: i32 = 205;
+pub const WHO: i32 = 206;
+pub const STATE: i32 = 207;
+pub const STOP: i32 = 208;
+pub const ANSWER: i32 = 209;
+pub const COPY: i32 = 210;
+pub const PROBLEM: i32 = 211;
+pub const RETRY: i32 = 212;
+pub const SHORTCUT: i32 = 213;
+pub const TALK: i32 = 214;
+pub const CLOSE: i32 = 215;
+pub const CHIP: i32 = 216;
+pub const ASKED: i32 = 217;
+/// One for each of [`MODES`], in their order.
+pub const MODE_FIRST: i32 = 220;
+
+/// Opens the settings, beside the words that no model is chosen.
+pub const PICK: i32 = 218;
+
+pub const WIDTH: i32 = 440;
+/// The top of the box, to move it by.
+pub const HEADER: i32 = 56;
+/// The answer scrolls when it is higher, or when the screen is too small.
+const ANSWER_MOST: i32 = 220;
+const ANSWER_LEAST: i32 = 68;
+/// Of a long request, only so much is shown again.
+const ASKED_MOST: i32 = 80;
+
+/// The order of Tab and of screen readers. What is not here comes first.
+const ORDER: [i32; 22] = [
+    TITLE,
+    FIELD,
+    SEND,
+    TALK,
+    ASKED,
+    MODE,
+    MODE_FIRST,
+    MODE_FIRST + 1,
+    MODE_FIRST + 2,
+    MODE_FIRST + 3,
+    SETTINGS,
+    MEANING,
+    WHO,
+    STATE,
+    PICK,
+    STOP,
+    ANSWER,
+    COPY,
+    PROBLEM,
+    RETRY,
+    SHORTCUT,
+    CLOSE,
+];
+
+/// All of the box, for a screen that is `work` high without the taskbar.
+/// `copied`: the answer it shows is on the clipboard.
+pub fn page(view: &View, copied: bool, m: &dyn Measure, work: i32) -> Page {
+    let normal = arrange(view, copied, m, false, ANSWER_MOST);
+    if !glass::compact(normal.size.1, work) {
+        return normal;
+    }
+    let small = arrange(view, copied, m, true, ANSWER_MOST);
+    match small.size.1 + 24 - work {
+        over if over > 0 => arrange(view, copied, m, true, (ANSWER_MOST - over).max(ANSWER_LEAST)),
+        _ => small,
+    }
+}
+
+fn arrange(view: &View, copied: bool, m: &dyn Measure, compact: bool, answer_most: i32) -> Page {
+    let (top, side) = if compact { (14, 18) } else { (20, 24) };
+    let mut f = Flow::new(m, compact, (side, WIDTH - side), top);
+    let (left, right) = (f.left, f.right);
+    let one_line = |font: Font, text: &str| m.size(font, text, 1000).0;
+
+    let y = f.y;
+    f.put(PLAIN, Kind::Mark, "", [left, y + 4, 28, 28]);
+    let name = [left + 40, y + 8, one_line(Font::Heading, "Parachute") + 2, 20];
+    f.put(PLAIN, Kind::Text(Font::Heading, Ink::Text), "Parachute", name);
+    let (close, gear) = ([right - 36, y, 36, 36], [right - 76, y, 36, 36]);
+    f.put(CLOSE, Kind::IconButton(Icon::Close), "Close", close);
+    f.put(SETTINGS, Kind::IconButton(Icon::Gear), "Settings", gear);
+    let dot = if view.busy { Dot::Live } else { Dot::Ready };
+    let wide = layout::chip_width(m, view.chip, dot);
+    f.put(CHIP, Kind::Chip(dot), view.chip, [gear[0] - 8 - wide, y + 6, wide, 24]);
+    f.y += 36;
+    f.gap(20);
+
+    if view.busy {
+        f.text(STATE, Font::Title, Ink::Text, &view.state);
+        f.gap(12);
+    } else if !compact {
+        f.text(TITLE, Font::Title, Ink::Text, ASK);
+        f.gap(12);
+    }
+
+    let y = f.y;
+    let (hint, room) = if view.busy {
+        ("One request at a time", 56)
+    } else {
+        ("Type it, or press the microphone", 100)
+    };
+    let field = layout::Field {
+        large: true,
+        secret: false,
+        hint: hint.into(),
+        room,
+    };
+    f.put(FIELD, Kind::Field(field), ASK, [left, y, right - left, 56]);
+    let mut talk = [right - 46, y + 10, 36, 36];
+    if !view.busy {
+        f.put(SEND, Kind::Round(Icon::Send), "Send", [right - 48, y + 8, 40, 40]);
+        talk[0] = right - 92;
+    }
+    f.put(TALK, Kind::IconButton(Icon::Microphone), view.talk, talk);
+    f.y += 56;
+
+    if view.busy {
+        if let Some(asked) = &view.asked {
+            f.gap(12);
+            let (y, wide) = (f.y, right - left - 32);
+            let high = f.height(Font::Body, asked, wide).min(ASKED_MOST);
+            f.put(
+                PLAIN,
+                Kind::Panel(16),
+                "",
+                [left, y, right - left, 12 + 16 + 4 + high + 12],
+            );
+            let label = [left + 16, y + 12, wide, 16];
+            f.put(PLAIN, Kind::Text(Font::Label, Ink::Muted), "You asked", label);
+            let words = [left + 16, y + 32, wide, high];
+            f.put(ASKED, Kind::Text(Font::Body, Ink::Text), asked, words);
+            f.y += high + 44;
+        }
+        f.gap(12);
+        let y = f.y;
+        let name = mode_name(view.mode);
+        let wide = layout::chip_width(m, name, Dot::None);
+        f.put(MODE, Kind::Chip(Dot::None), name, [left, y, wide, 24]).on = true;
+        let words = left + wide + 12;
+        let high = f.height(Font::Sub, view.meaning, right - words);
+        let at = [words, y + 3, right - words, high];
+        f.put(MEANING, Kind::Text(Font::Sub, Ink::Muted), view.meaning, at);
+        f.y += (high + 3).max(24);
+    } else {
+        f.gap(16);
+        let modes = MODES.map(|mode| {
+            let n = MODE_FIRST + MODES.iter().position(|m| *m == mode).unwrap_or_default() as i32;
+            // Drive cannot be chosen here (`Shell::allows`).
+            (n, mode_name(mode), mode == view.mode, mode == Mode::Drive)
+        });
+        f.segments(&modes);
+        f.gap(12);
+        f.text(MEANING, Font::Sub, Ink::Muted, view.meaning);
+    }
+    f.gap(16);
+    f.strip(WHO, Icon::Look, &view.who);
+
+    if !view.answer.is_empty() {
+        f.gap(16);
+        let y = f.y;
+        let label = "Parachute says";
+        let wide = one_line(Font::Label, label) + 2;
+        f.put(PLAIN, Kind::Text(Font::Label, Ink::Muted), label, [left, y, wide, 16]);
+        if !view.busy {
+            // It ends where the box ends.
+            let wide = one_line(Font::Caption, &view.state).min(right - left - wide - 16) + 1;
+            let at = [right - wide, y, wide, 16];
+            f.put(STATE, Kind::Text(Font::Caption, Ink::Muted), &view.state, at);
+        }
+        f.y += 16;
+        f.gap(8);
+        // Windows' own letters in the control are a little wider than ours.
+        let wide = (right - left - 18 - 6 - layout::STRIP) * 24 / 25;
+        let high = (f.height(Font::Body, &view.answer, wide) + 28).min(answer_most);
+        let at = [left, f.y, right - left, high];
+        f.put(ANSWER, Kind::Area(label), &view.answer, at);
+        f.y += high;
+    }
+    if let Some(problem) = &view.problem {
+        f.gap(12);
+        let y = f.y;
+        let retry = view.retry.then_some(Kind::QuietSmall(None));
+        let end = right - 12 - retry.as_ref().map_or(0, |kind| f.button_width(kind, "Retry") + 12);
+        let words = left + 12 + 32 + 12;
+        let high = f.height(Font::Sub, problem, end - words);
+        let inner = high.max(32);
+        f.put(PLAIN, Kind::Panel(16), "", [left, y, right - left, inner + 24]);
+        let tile = [left + 12, y + 12 + (inner - 32) / 2, 32, 32];
+        f.put(PLAIN, Kind::Tile(Icon::Warning, Tone::Stopped), "", tile);
+        let at = [words, y + 12 + (inner - high) / 2, end - words, high];
+        f.put(PROBLEM, Kind::Text(Font::Sub, Ink::Stopped), problem, at);
+        if let Some(kind) = retry {
+            f.button(RETRY, kind, "Retry", right - 12, (y + 12 + (inner - 32) / 2, 32));
+        }
+        f.y += inner + 24;
+    }
+    f.gap(16);
+
+    let (mut end, mut line) = (right, layout::CAP_HEIGHT);
+    if view.busy || !view.answer.is_empty() {
+        line = 32;
+        let y = f.y;
+        end = if view.busy {
+            f.button(STOP, Kind::QuietSmall(Some(Icon::Stop)), "Stop", right, (y, line))
+        } else {
+            let (icon, label) = if copied {
+                (Icon::Tick, "Copied")
+            } else {
+                (Icon::Copy, "Copy")
+            };
+            f.button(COPY, Kind::QuietSmall(Some(icon)), label, right, (y, line))
+        } - 12;
+    }
+    let text = if view.busy {
+        "Esc Esc stops it too"
+    } else {
+        &view.shortcut
+    };
+    let mut keys_from = left;
+    if !view.busy && view.answer.is_empty() {
+        // The state, and the keys behind it where both fit.
+        let y = f.y;
+        let pick = view.no_model.then_some(Kind::QuietSmall(Some(Icon::Gear)));
+        let room = end - left - pick.as_ref().map_or(0, |kind| f.button_width(kind, "Settings") + 12);
+        let state = one_line(Font::Caption, &view.state) + 1;
+        let keys = layout::keys_width(m, text);
+        let beside = pick.is_none() && state + 16 + keys <= room;
+        let wide = if beside { state } else { room };
+        let high = f.height(Font::Caption, &view.state, wide);
+        let row = if pick.is_some() { high.max(32) } else { high.max(line) };
+        let at = [left, y + (row - high) / 2, wide, high];
+        f.put(STATE, Kind::Text(Font::Caption, Ink::Muted), &view.state, at);
+        if let Some(kind) = pick {
+            f.button(PICK, kind, "Settings", right, (y, 32));
+        }
+        if beside {
+            keys_from = end - keys;
+        } else {
+            f.y += row;
+            f.gap(8);
+        }
+    }
+    let y = f.y;
+    if layout::keys_width(m, text) <= end - keys_from {
+        let at = [
+            keys_from,
+            y + (line - layout::CAP_HEIGHT) / 2,
+            end - keys_from,
+            layout::CAP_HEIGHT,
+        ];
+        f.put(SHORTCUT, Kind::Keys, text, at);
+        f.y += line;
+    } else {
+        let high = f.height(Font::Caption, text, end - keys_from);
+        let row = line.max(high);
+        let at = [keys_from, y + (row - high) / 2, end - keys_from, high];
+        f.put(SHORTCUT, Kind::Text(Font::Caption, Ink::Muted), text, at);
+        f.y += row;
+    }
+    let place = |id: i32| ORDER.iter().position(|o| *o == id).map_or(0, |n| n + 1);
+    f.parts.sort_by_key(|p| place(p.id));
+    f.page(WIDTH, top)
+}
+
+/// The box asks this, and its field has it as its name.
+const ASK: &str = "What should Parachute do?";
 
 /// "A", "A and B", "A, B and C".
 fn list(names: &[String]) -> String {
@@ -123,6 +405,8 @@ pub fn keep_inside(at: (i32, i32), work: Sides, size: (i32, i32)) -> (i32, i32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::fake;
+    use crate::shell::mode_meaning;
 
     fn screen() -> Scope {
         Scope::Screen(crate::screens::Shared {
@@ -133,6 +417,146 @@ mod tests {
 
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()
+    }
+
+    fn view() -> View {
+        View {
+            mode: Mode::DryRun,
+            meaning: mode_meaning(Mode::DryRun),
+            who: "Screen 1 and what you type go to Anthropic.".into(),
+            state: "Ready. Nothing is running.".into(),
+            busy: false,
+            answer: String::new(),
+            problem: None,
+            retry: false,
+            talk: "Talk",
+            shortcut: "Ctrl+Alt+Space opens this box".into(),
+            chip: "Ready",
+            asked: None,
+            no_model: false,
+        }
+    }
+
+    fn views() -> Vec<(&'static str, View)> {
+        let answer = View {
+            state: "Done. Nothing is running.".into(),
+            chip: "Done",
+            answer: "I would open Budget 2026 in Excel and add a row.\nThis was a dry run.".into(),
+            ..view()
+        };
+        let working = View {
+            state: "Working on your request".into(),
+            chip: "Working",
+            busy: true,
+            asked: Some("Add last month's electric bill to my budget sheet.".into()),
+            ..view()
+        };
+        let long = "Many words that go on and on. ".repeat(40);
+        vec![
+            ("idle", view()),
+            (
+                "two shortcuts",
+                View {
+                    shortcut: "Ctrl+Alt+Space opens this box. Hold Ctrl+Alt+Shift+V to talk".into(),
+                    ..view()
+                },
+            ),
+            (
+                "no model",
+                View {
+                    state: "No model yet. Choose Settings to pick one.".into(),
+                    no_model: true,
+                    ..view()
+                },
+            ),
+            (
+                "long answer and problem",
+                View {
+                    answer: long.clone(),
+                    problem: Some(long[..200].into()),
+                    retry: true,
+                    who: long[..300].into(),
+                    ..answer.clone()
+                },
+            ),
+            ("answer", answer),
+            (
+                "working and an answer",
+                View {
+                    asked: Some(long.clone()),
+                    answer: "So far.".into(),
+                    ..working.clone()
+                },
+            ),
+            ("working", working),
+            (
+                "problem",
+                View {
+                    problem: Some("The model did not answer.".into()),
+                    ..view()
+                },
+            ),
+        ]
+    }
+
+    #[test]
+    fn everything_in_the_box_has_its_own_place() {
+        // The height of 1080 pixels without the taskbar at 100, 125 and 150 %,
+        // and of a small screen at 150 %.
+        for work in [1032, 816, 672, 464] {
+            for (name, view) in views() {
+                let page = page(&view, false, &fake::Letters, work);
+                fake::check(&page, &format!("{name}, {work}"));
+                // The last: words that no real request makes so long.
+                if !name.starts_with("long") && !name.contains("and an") {
+                    assert!(page.size.1 + 24 <= work, "{name}: {} in {work}", page.size.1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_box_is_as_high_as_it_was_drawn() {
+        let high = |n: usize, work| page(&views()[n].1, false, &fake::Letters, work).size.1;
+        assert_eq!(high(0, 1032), 388);
+        assert!(high(0, 400) < 300, "small on a small screen: {}", high(0, 400));
+    }
+
+    #[test]
+    fn who_receives_data_and_the_mode_are_always_there_in_full() {
+        for (name, view) in views() {
+            for work in [1032, 464] {
+                let page = page(&view, false, &fake::Letters, work);
+                for (id, text) in [(WHO, view.who.as_str()), (MEANING, view.meaning)] {
+                    let part = page.parts.iter().find(|p| p.id == id).unwrap();
+                    assert_eq!(part.text, text, "{name}");
+                    let font = match part.kind {
+                        Kind::Text(font, _) => font,
+                        _ => panic!("{name}: {part:?}"),
+                    };
+                    assert_eq!(fake::Letters.size(font, text, part.at[2]).1, part.at[3], "{name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_can_be_pressed_is_what_can_be_done_now() {
+        let ids = |view: &View| {
+            let page = page(view, false, &fake::Letters, 1032);
+            let used = page.parts.iter().filter(|p| p.kind.is_used() && !p.off);
+            used.map(|p| p.id).collect::<Vec<_>>()
+        };
+        let modes = [MODE_FIRST, MODE_FIRST + 1, MODE_FIRST + 2];
+        let idle = [&[FIELD, SEND, TALK], &modes[..], &[SETTINGS, CLOSE]].concat();
+        assert_eq!(ids(&view()), idle, "Drive cannot be chosen");
+        let all = views();
+        let find = |name: &str| &all.iter().find(|v| v.0 == name).unwrap().1;
+        assert_eq!(ids(find("working")), [FIELD, TALK, SETTINGS, STOP, CLOSE]);
+        let answer = [&[FIELD, SEND, TALK], &modes[..], &[SETTINGS, ANSWER, COPY, CLOSE]].concat();
+        assert_eq!(ids(find("answer")), answer);
+        assert!(ids(find("no model")).contains(&PICK));
+        assert!(!ids(find("problem")).contains(&RETRY));
     }
 
     #[test]

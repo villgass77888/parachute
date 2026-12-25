@@ -992,6 +992,19 @@ impl Shell {
             meaning: mode_meaning(self.mode()),
             shortcut,
             problem: self.problem.clone(),
+            chip: match &self.task {
+                _ if matches!(self.talk, Talk::Opening | Talk::Listening) => "Listening",
+                Task::Running { .. } if self.question().is_some() => "Waiting",
+                Task::Running { .. } => "Working",
+                Task::Stopping { .. } => "Stopping",
+                Task::Waiting(_) => "Waiting",
+                Task::None => self.ended,
+            },
+            asked: match &self.task {
+                Task::Running { text, .. } => text.clone().or_else(|| p.heard.clone()),
+                _ => None,
+            },
+            no_model: matches!(self.task, Task::None) && self.settings.provider.is_none(),
         }
     }
 
