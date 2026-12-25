@@ -55,7 +55,7 @@ pub fn disclosure(a: &Args) -> String {
     };
     format!(
         "Parachute is sharing {what} with the brain at {} until this run ends. \
-         Windows draws a yellow border around what is shared. Press Esc twice to stop everything. \
+         Windows draws a colored border around what is shared. Press Esc twice to stop everything. \
          Esc twice may not reach Parachute while a window running as administrator has focus; \
          click another window first, or close this terminal to stop.",
         a.brain

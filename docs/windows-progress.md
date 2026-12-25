@@ -702,3 +702,54 @@ in 2 ms, before that thread goes on. The next request gets a new brain.
 **Not seen here:** a real lock, sleep or shutdown with a task running. The
 messages were sent to the program by the test instead. There is no field for a
 request yet, so nothing runs from the app's own windows before PR 13.
+
+---
+
+## Phase 1, PR 13: the ask box (25 December 2026)
+
+Branch `windows/p1-13-ask-box`, on top of PR 12. Milestone 1: type a request,
+watch it run, stop it.
+
+- `ask_box.rs` and `win/ask_box.rs` in the app: a small topmost tool window
+  above the tray, made by the one window helper. It replaces the plain window of
+  PR 6 and keeps its class name.
+- `shell.rs`: `view()` is all the box shows. Three new effects say when it hides,
+  comes back quietly, or gives the keyboard back.
+- The posted command carries whether the agent made it, so a tagged Enter or
+  click does nothing even if it got past the message filter.
+- `Shield`, which keeps a test's own Esc presses from every app, is now in
+  `clients/windows/tests/common/shield.rs`, shared by both crates.
+
+**Measured on this PC:**
+- A dry run typed into the box with the demo model, on this computer only: 2.6 s
+  with the start of the brain, 0.3 s for the next one.
+- Esc twice stops in dry-run, background and guide after 105 to 110 ms. One Esc,
+  and Esc twice from the agent, do not.
+- Windows' border around the captured screen is gone 7 to 14 ms after a task ends,
+  and is back with the next request.
+- The box is in no frame: only what is behind it shows (100 %). Allowed into the
+  capture it is there (20 % left), so the check looks at the right place.
+- With the test window's button right under the box, a background click presses
+  it. The box comes back over it and takes no keyboard.
+
+**Found by the screen tests, fixed:**
+- Shown without activating, the box came up behind another topmost window. It now
+  goes on top each time.
+- The brain's start notes were repeated in every answer. One brain says them once.
+- The border is not yellow on this build of Windows but salmon, and it does not
+  follow the accent colour. The texts now say "a colored border".
+- A step the user interrupted was reported as `bad_command: ...`. It now says
+  that Parachute stopped because you used the mouse or the keyboard.
+
+**Decided here:**
+- In background the box stays hidden until the task ends, also when the brain says
+  something midway. The brief had it reopen then, but a click finds its window by
+  what is on top, so the box would cover the target. The tray menu opens it at any
+  time; it hides again when you click elsewhere.
+- Drive is not in the mode list before PR 27.
+- While a task runs, Stop takes the place of Send and the mode cannot change.
+- The box goes back to its corner each time it opens.
+
+**Not seen here:** another display scale, high contrast, or a screen reader. The
+brain does not pass on a task's closing words, only what it says aloud, so a
+silent task ends with "Done" and no answer.

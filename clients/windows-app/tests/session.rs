@@ -6,9 +6,11 @@
 //! test. Only the fixture's window is captured.
 #![cfg(windows)]
 
+use std::cell::RefCell;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -20,9 +22,21 @@ use freefall_windows_app::brain_log::Log;
 use freefall_windows_app::consent::Consent;
 use freefall_windows_app::session::{Job, Msg, Plan, Report, Scope, Sessions, Told, plan};
 use freefall_windows_app::settings::{Capture, Settings};
+use freefall_windows_app::shell::{Effect, Event as Happened, Shell};
 use freefall_windows_app::supervisor::{self, ASKED, Event, Ready, RealHost, Status, Supervisor};
+use freefall_windows_app::win::ask_box::{self, FIELD, SEND};
 use freefall_windows_app::win::engine::{self, Engine, Real};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, FindWindowW, GA_ROOT, GetAncestor, GetDlgItem, GetForegroundWindow, GetWindowRect,
+    IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, SendMessageW, SetWindowTextW, WM_COMMAND, WindowFromPoint,
+};
+use windows::core::w;
+
+#[path = "../../windows/tests/common/shield.rs"]
+mod shield;
+use shield::Shield;
 
 const FIXTURE: &str = "freefall-fixture";
 const LONG: Duration = Duration::from_secs(60);
@@ -95,9 +109,13 @@ impl Drop for Program {
 }
 
 fn fixture() -> Program {
+    fixture_at(120, 120)
+}
+
+fn fixture_at(x: i32, y: i32) -> Program {
     let me = std::env::current_exe().unwrap();
     let exe = me.parent().unwrap().with_file_name(format!("{FIXTURE}.exe"));
-    let p = Program::start(Command::new(exe).args(["--topmost", "--report-name"]));
+    let p = Program::start(Command::new(exe).args(["--topmost", "--report-name", "--at", &format!("{x},{y}")]));
     assert!(p.line().starts_with("ready"));
     let start = Instant::now();
     while find_target(FIXTURE).is_err() {
@@ -109,6 +127,11 @@ fn fixture() -> Program {
 
 /// A brain whose model reads its answers from `script`.
 fn scripted(folder: &Folder, script: &str) -> (Program, Ready) {
+    slow(folder, script, 0)
+}
+
+/// The same, thinking for `ms` before each answer.
+fn slow(folder: &Folder, script: &str, ms: u32) -> (Program, Ready) {
     let file = folder.0.join("script.txt");
     std::fs::write(&file, script).unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
@@ -118,7 +141,8 @@ fn scripted(folder: &Folder, script: &str) -> (Program, Ready) {
             .args(["--provider", "fake:scripted", "--data-dir"])
             .arg(&folder.0)
             .current_dir(&root)
-            .env("FREEFALL_FAKE_SCRIPT_FILE", file),
+            .env("FREEFALL_FAKE_SCRIPT_FILE", file)
+            .env("FREEFALL_FAKE_TTFT_MS", ms.to_string()),
     );
     let port = p.line().trim().strip_prefix("PORT ").expect("a port").to_string();
     let ready = Ready {
@@ -366,5 +390,241 @@ fn a_stop_is_quick_and_the_next_request_gets_a_new_session() {
     }
     std::thread::sleep(Duration::from_secs(1));
     assert!(fx.1.try_recv().is_err(), "nothing was pressed after the stop");
+    assert!(sessions.quit(Duration::from_secs(5)));
+}
+
+/// Esc twice, as the user presses it. No app sees these presses.
+#[test]
+fn esc_twice_stops_in_every_mode() {
+    if !real_desktop() {
+        return;
+    }
+    let folder = Folder::new("esc");
+    let shield = Shield::start();
+    let fx = fixture();
+    // Not a `wait` step: in dry-run one Esc already ends that.
+    let (_brain, ready) = slow(&folder, "press #3\ndone \"pressed\"\n", 8000);
+    let (sessions, heard) = sessions(&folder);
+    let inbox = sessions.inbox();
+    let say = |status| inbox.send(Msg::Brain(status)).unwrap();
+    for (run, mode) in [(1, Mode::DryRun), (2, Mode::Background), (3, Mode::Guide)] {
+        sessions.ask(job(run, Plan { mode, ..background() }));
+        say(Status::For(run));
+        say(Status::Ready(ready.clone()));
+        loop {
+            match heard.recv_timeout(LONG).unwrap() {
+                Told::Run(n, Report::Status(_)) if n == run => break,
+                Told::Run(_, report) => assert!(!report.is_the_end(), "{mode:?}: {report:?}"),
+                Told::Died(why) => panic!("{why}"),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(700));
+        // One press of a key is not a stop, and does not end the task.
+        shield.escape(0);
+        let alone = heard.recv_timeout(Duration::from_millis(1200));
+        assert!(
+            !matches!(alone, Ok(Told::Run(_, ref r)) if r.is_the_end()),
+            "{mode:?}: {alone:?}"
+        );
+        // The agent's own do not count.
+        shield.escape(freefall_windows::keys::EXTRA_INFO);
+        shield.escape(freefall_windows::keys::EXTRA_INFO);
+        let quiet = heard.recv_timeout(Duration::from_millis(500));
+        assert!(
+            !matches!(quiet, Ok(Told::Run(_, ref r)) if r.is_the_end()),
+            "{mode:?}: {quiet:?}"
+        );
+        let asked = Instant::now();
+        shield.escape(0);
+        shield.escape(0);
+        let all = to_the_end(&heard, run);
+        println!("{mode:?}: stopped after {} ms", asked.elapsed().as_millis());
+        assert_eq!(all.last(), Some(&Report::Stopped), "{mode:?}: {all:?}");
+        assert!(asked.elapsed() < Duration::from_secs(1));
+    }
+    assert!(fx.1.try_recv().is_err(), "nothing was pressed");
+    assert!(sessions.quit(Duration::from_secs(5)));
+}
+
+/// The border Windows draws while it captures the main screen, as the colour
+/// of a point in it.
+fn edge() -> u32 {
+    // SAFETY: the screen's device context, given back.
+    unsafe {
+        let dc = GetDC(None);
+        let c = GetPixel(dc, 960, 1);
+        ReleaseDC(None, dc);
+        c.0
+    }
+}
+
+#[test]
+fn the_capture_border_is_there_only_while_a_task_runs() {
+    if !real_desktop() {
+        return;
+    }
+    let folder = Folder::new("border");
+    let (_brain, ready) = scripted(&folder, "wait 1500\ndone \"looked\"\n");
+    let (sessions, heard) = sessions(&folder);
+    let inbox = sessions.inbox();
+    let say = |status| inbox.send(Msg::Brain(status)).unwrap();
+    let before = edge();
+    for run in 1..=2 {
+        let plan = Plan {
+            mode: Mode::DryRun,
+            scope: Scope::Screen(1),
+            hide_password_managers: true,
+        };
+        sessions.ask(job(run, plan));
+        say(Status::For(run));
+        say(Status::Ready(ready.clone()));
+        let start = Instant::now();
+        while edge() == before {
+            assert!(start.elapsed() < LONG, "{run}: no border while it looks");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let all = to_the_end(&heard, run);
+        assert_eq!(all.last(), Some(&Report::Done), "{all:?}");
+        let end = Instant::now();
+        while edge() != before {
+            assert!(end.elapsed() < Duration::from_secs(1), "{run}: the border stays");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        println!(
+            "request {run}: the border was gone {} ms after the end",
+            end.elapsed().as_millis()
+        );
+        // The session is still open, and captures nothing.
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(edge(), before);
+    }
+    assert!(sessions.quit(Duration::from_secs(5)));
+}
+
+/// This thread's window messages.
+fn pump() {
+    let mut msg = MSG::default();
+    // SAFETY: this thread's own messages.
+    unsafe {
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+/// The real shell, box and session thread, with the app that is worked in
+/// right under the box. In between only the effects are carried out, as
+/// `win::app` does.
+#[test]
+fn background_clicks_where_the_ask_box_was() {
+    if !real_desktop() {
+        return;
+    }
+    let folder = Folder::new("corner");
+    let shell = Rc::new(RefCell::new(Shell::new(Settings {
+        // A name that is not the demo's. The brain below is the scripted one.
+        provider: Some("openai:not-used".into()),
+        mode: Mode::Background,
+        capture: Capture::App,
+        private_app: Some(FIXTURE.into()),
+        ..Settings::default()
+    })));
+    let effects: Rc<RefCell<Vec<Effect>>> = Rc::default();
+    ask_box::register().unwrap();
+    let (view, tell, to_do) = (shell.clone(), shell.clone(), effects.clone());
+    ask_box::create(ask_box::Host {
+        view: Box::new(move || view.borrow().view()),
+        tell: Box::new(move |event| {
+            let more = tell.borrow_mut().on(event);
+            to_do.borrow_mut().extend(more);
+        }),
+    })
+    .unwrap();
+    // SAFETY: static name; a window of this thread; a valid out pointer.
+    let (hwnd, r) = unsafe {
+        let hwnd = FindWindowW(ask_box::WINDOW_CLASS, None).unwrap();
+        let mut r = RECT::default();
+        ask_box::show_quietly(false);
+        GetWindowRect(hwnd, &mut r).unwrap();
+        (hwnd, r)
+    };
+    // SAFETY: any handle may be asked.
+    let visible = || unsafe { IsWindowVisible(hwnd) }.as_bool();
+    // SAFETY: a point; no arguments.
+    let (at, front) = (
+        |p| unsafe { GetAncestor(WindowFromPoint(p), GA_ROOT) },
+        || unsafe { GetForegroundWindow() },
+    );
+
+    // The middle of the fixture's button (clients/windows/src/bin/fixture.rs).
+    let button = POINT { x: 171, y: 128 };
+    let spot = POINT {
+        x: r.left + 60,
+        y: r.bottom - 30,
+    };
+    let fx = fixture_at(spot.x - button.x, spot.y - button.y);
+    // It comes up above another topmost window.
+    ask_box::show_quietly(false);
+    pump();
+    assert!(visible() && at(spot) == hwnd, "the box is over the button");
+
+    let script = format!("click {} {}\ndone \"clicked\"\n", button.x, button.y);
+    let (_brain, ready) = scripted(&folder, &script);
+    let (sessions, heard) = sessions(&folder);
+    let inbox = sessions.inbox();
+    let before = front();
+    // SAFETY: controls of this thread and a static string.
+    unsafe {
+        SetWindowTextW(GetDlgItem(Some(hwnd), FIELD).unwrap(), w!("press the button")).unwrap();
+        SendMessageW(hwnd, WM_COMMAND, Some(WPARAM(SEND as usize)), Some(LPARAM(0)));
+    }
+    let start = Instant::now();
+    let mut sent = None;
+    loop {
+        assert!(start.elapsed() < LONG);
+        pump();
+        for told in heard.try_iter() {
+            let Told::Run(run, report) = told else {
+                panic!("{told:?}")
+            };
+            println!("{report:?}");
+            assert!(
+                !matches!(report, Report::Step(Err(_)) | Report::Failed(_)),
+                "{report:?}"
+            );
+            assert!(!visible(), "it stays away while the task runs");
+            let more = shell.borrow_mut().on(Happened::Session(run, report));
+            effects.borrow_mut().extend(more);
+        }
+        let now = effects.take();
+        for effect in now {
+            match effect {
+                Effect::LeaveBox { sent, hide } => {
+                    assert!(hide);
+                    ask_box::leave(&sent, hide);
+                }
+                Effect::Run { run, text, plan } => {
+                    assert!(!visible(), "it hides first");
+                    sent = Some(text.clone());
+                    sessions.ask(Job { text, ..job(run, plan) });
+                    inbox.send(Msg::Brain(Status::For(run))).unwrap();
+                    inbox.send(Msg::Brain(Status::Ready(ready.clone()))).unwrap();
+                }
+                Effect::ShowQuietly => ask_box::show_quietly(shell.borrow().running()),
+                Effect::ShowIcon => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        ask_box::refresh();
+        if sent.is_some() && !shell.borrow().running() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(sent.as_deref(), Some("press the button"));
+    assert!(fx.line().starts_with("pressed"), "the click arrived under the box");
+    assert!(visible() && at(spot) == hwnd, "and the box is back");
+    assert_eq!(front(), before, "without taking the keyboard");
+    ask_box::close();
     assert!(sessions.quit(Duration::from_secs(5)));
 }

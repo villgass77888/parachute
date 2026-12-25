@@ -5,19 +5,20 @@ use std::cell::RefCell;
 
 use freefall_windows::hooks::WM_KEYDOWN;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::HDC;
+use windows::Win32::Graphics::Gdi::{HDC, InvalidateRect};
 use windows::Win32::UI::Controls::{
-    COMBOBOXINFO, DRAWITEMSTRUCT, EM_SETLIMITTEXT, EM_SETSEL, GetComboBoxInfo, ODS_DISABLED, ODS_FLAGS, ODS_FOCUS,
-    ODS_NOFOCUSRECT, ODS_SELECTED,
+    COMBOBOXINFO, DRAWITEMSTRUCT, EM_SCROLLCARET, EM_SETLIMITTEXT, EM_SETSEL, GetComboBoxInfo, ODS_DISABLED, ODS_FLAGS,
+    ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_RETURN, VK_SPACE};
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BM_SETDONTCLICK, BN_CLICKED, BN_DOUBLECLICKED, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON,
     BS_OWNERDRAW, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CB_SETITEMHEIGHT, CBS_DROPDOWNLIST, CS_DROPSHADOW,
-    CreateWindowExW, DestroyWindow, ES_AUTOHSCROLL, ES_PASSWORD, GCL_STYLE, GetClassLongPtrW, GetDlgCtrlID,
-    GetWindowTextLengthW, GetWindowTextW, HMENU, IDCANCEL, IDOK, IsDialogMessageW, MSG, SendMessageW, SetClassLongPtrW,
-    SetWindowDisplayAffinity, SetWindowTextW, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETFONT,
-    WS_CHILD, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    CreateWindowExW, DestroyWindow, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD, ES_READONLY, GCL_STYLE,
+    GetClassLongPtrW, GetDlgCtrlID, GetWindowTextLengthW, GetWindowTextW, HMENU, IDCANCEL, IDOK, IsDialogMessageW, MSG,
+    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetClassLongPtrW, SetWindowDisplayAffinity, SetWindowPos,
+    SetWindowTextW, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COPY, WM_SETFONT, WS_CHILD, WS_TABSTOP,
+    WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -32,11 +33,25 @@ const PLAIN: i32 = -1;
 /// A field's frame is this much larger than the field, at 96 DPI.
 const FRAME: i32 = 7;
 
+/// Where the field itself goes in its frame `r`.
+fn inside_frame(look: &Look, r: RECT) -> RECT {
+    let (across, line) = (look.px(FRAME), look.px(18));
+    let top = r.top + (r.bottom - r.top - line) / 2;
+    RECT {
+        left: r.left + across,
+        top,
+        right: r.right - across,
+        bottom: top + line,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Text(Style),
     Button(Button),
     Field,
+    /// Text to read and copy.
+    Area,
     Other,
 }
 
@@ -87,7 +102,15 @@ impl Controls {
     }
 
     pub fn clear(&self) {
-        for c in self.all.take() {
+        self.clear_but(&[]);
+    }
+
+    /// Remove all but these.
+    pub fn clear_but(&self, keep: &[i32]) {
+        let (kept, gone) = self.all.take().into_iter().partition(|c| keep.contains(&c.id));
+        self.all.replace(kept);
+        let gone: Vec<Control> = gone;
+        for c in gone {
             // SAFETY: a control of our own window.
             unsafe {
                 let _ = DestroyWindow(c.hwnd);
@@ -163,14 +186,7 @@ impl Controls {
         if password {
             style |= ES_PASSWORD as u32;
         }
-        let (across, line) = (look.px(FRAME), look.px(18));
-        let top = r.top + (r.bottom - r.top - line) / 2;
-        let inside = RECT {
-            left: r.left + across,
-            top,
-            right: r.right - across,
-            bottom: top + line,
-        };
+        let inside = inside_frame(look, r);
         if let Some(hwnd) = self.make((w!("EDIT"), Kind::Field), text, style, id, inside, &look.body) {
             // SAFETY: our own control; no pointers.
             unsafe {
@@ -178,6 +194,74 @@ impl Controls {
             }
             if let Some(c) = self.all.borrow_mut().last_mut() {
                 c.rect = r;
+            }
+        }
+    }
+
+    /// Give a field another frame, with what is typed in it.
+    pub fn move_field(&self, look: &Look, id: i32, r: RECT) {
+        let Some(hwnd) = self.get(id) else { return };
+        if let Some(c) = self.all.borrow_mut().iter_mut().find(|c| c.id == id) {
+            c.rect = r;
+        }
+        let r = inside_frame(look, r);
+        // SAFETY: our own control.
+        unsafe {
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+            let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, flags);
+        }
+    }
+
+    /// Lines to read, select and copy, in a frame.
+    pub fn area(&self, look: &Look, text: &str, id: i32, r: RECT, scrolls: bool) {
+        let mut style = (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32 | WS_TABSTOP.0;
+        if scrolls {
+            style |= WS_VSCROLL.0;
+        }
+        let (across, down) = (look.px(FRAME), look.px(FRAME));
+        let inside = RECT {
+            left: r.left + across,
+            top: r.top + down,
+            right: r.right - if scrolls { look.px(3) } else { across },
+            bottom: r.bottom - down,
+        };
+        if self
+            .make((w!("EDIT"), Kind::Area), text, style, id, inside, &look.body)
+            .is_some()
+            && let Some(c) = self.all.borrow_mut().last_mut()
+        {
+            c.rect = r;
+        }
+    }
+
+    /// Show the last lines of an area.
+    pub fn to_the_end(&self, id: i32) {
+        let Some(hwnd) = self.get(id) else { return };
+        // SAFETY: our own control; no pointers.
+        unsafe {
+            let end = GetWindowTextLengthW(hwnd).max(0) as usize;
+            SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(end)), Some(LPARAM(end as isize)));
+            SendMessageW(hwnd, EM_SCROLLCARET, None, None);
+        }
+    }
+
+    /// Put all of an area on the clipboard, as Ctrl+C does.
+    pub fn copy_all(&self, id: i32) {
+        let Some(hwnd) = self.get(id) else { return };
+        // SAFETY: our own control; no pointers.
+        unsafe {
+            SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            SendMessageW(hwnd, WM_COPY, None, None);
+            SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(usize::MAX)), Some(LPARAM(0)));
+        }
+    }
+
+    /// Choose a line of a list. Nobody is told, as when the user does it.
+    pub fn choose(&self, id: i32, n: Option<usize>) {
+        if let Some(hwnd) = self.get(id) {
+            // SAFETY: our own control; no pointers. -1 is none.
+            unsafe {
+                SendMessageW(hwnd, CB_SETCURSEL, Some(WPARAM(n.unwrap_or(usize::MAX))), None);
             }
         }
     }
@@ -270,9 +354,16 @@ impl Controls {
 
     pub fn set(&self, id: i32, text: &str) {
         if let Some(hwnd) = self.get(id) {
+            // A button is painted with its label.
+            if let Some(c) = self.all.borrow_mut().iter_mut().find(|c| c.id == id)
+                && let Kind::Button(_) = c.kind
+            {
+                c.label = text.into();
+            }
             // SAFETY: our own control and a string that outlives the call.
             unsafe {
                 let _ = SetWindowTextW(hwnd, &HSTRING::from(text));
+                let _ = InvalidateRect(Some(hwnd), None, false);
             }
         }
     }
@@ -318,7 +409,8 @@ impl Controls {
     pub fn frames(&self, c: &Canvas) {
         let p = &c.look.palette;
         let focused = self.focused();
-        for field in self.all.borrow().iter().filter(|c| c.kind == Kind::Field) {
+        let framed = |c: &&Control| matches!(c.kind, Kind::Field | Kind::Area);
+        for field in self.all.borrow().iter().filter(framed) {
             let (line, width) = if field.id == focused {
                 (p.action, 2)
             } else {
@@ -336,7 +428,7 @@ impl Controls {
         let (ink, behind) = match kind {
             Some(Kind::Text(Style::Muted)) => (p.text_muted, p.canvas),
             Some(Kind::Text(Style::Problem)) => (p.stopped, p.canvas),
-            Some(Kind::Field) => (p.text, p.card),
+            Some(Kind::Field | Kind::Area) => (p.text, p.card),
             _ => (p.text, p.canvas),
         };
         LRESULT(paint::control_colors(HDC(wparam.0 as *mut _), ink, behind).0 as isize)

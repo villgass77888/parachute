@@ -95,7 +95,7 @@ pub fn sharing(plan: &Plan) -> String {
         Scope::Screen(n) => format!("Parachute sees screen {n} while a task runs."),
         Scope::App(name) => format!("Parachute sees only the windows of {name} while a task runs."),
     };
-    format!("{what} Windows draws a yellow border around it. Press Esc twice to stop.")
+    format!("{what} Windows draws a colored border around it. Press Esc twice to stop.")
 }
 
 /// The core's settings for a session. `scope` is `plan.scope`, found on screen.
@@ -251,6 +251,8 @@ pub struct Worker<C: Connect> {
     idle: Duration,
     /// The request the supervisor's words are about, and its brain.
     brain: (u64, Option<Ready>),
+    /// The brain whose notes the user has read. One brain says them once.
+    noted: Option<Ready>,
     waiting: Option<Job>,
     live: Option<Live<C::Link>>,
 }
@@ -264,6 +266,7 @@ impl<C: Connect> Worker<C> {
             log,
             idle: IDLE,
             brain: (0, None),
+            noted: None,
             waiting: None,
             live: None,
         }
@@ -302,10 +305,13 @@ impl<C: Connect> Worker<C> {
                 if self.live.as_ref().is_some_and(|l| l.ready != ready) {
                     self.end(BRAIN_ENDED);
                 }
-                if let Some(run) = self.waits_for_brain() {
+                if let Some(run) = self.waits_for_brain()
+                    && self.noted.as_ref() != Some(&ready)
+                {
                     for note in &ready.notes {
                         self.say(run, Report::Note(note.clone()));
                     }
+                    self.noted = Some(ready.clone());
                 }
                 self.brain.1 = Some(ready);
             }
@@ -660,6 +666,23 @@ mod tests {
 
     fn ends(heard: &Heard) -> Vec<(u64, Report)> {
         heard.borrow().iter().filter(|(_, r)| r.is_the_end()).cloned().collect()
+    }
+
+    #[test]
+    fn a_brain_says_its_notes_once() {
+        let stage = Stage::default();
+        let (mut w, heard) = worker(&stage);
+        let noting = |port| Ready {
+            notes: vec!["a key is missing".into()],
+            ..ready(port)
+        };
+        for (run, port, times) in [(1, 1, 1), (2, 1, 1), (3, 2, 2)] {
+            ask(&mut w, run, Mode::DryRun);
+            w.on(Msg::Brain(Status::Ready(noting(port))));
+            turns(&mut w, &stage);
+            let notes = |r: &&(u64, Report)| r.1 == Report::Note("a key is missing".into());
+            assert_eq!(heard.borrow().iter().filter(notes).count(), times, "{run}");
+        }
     }
 
     #[test]

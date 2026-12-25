@@ -1,5 +1,5 @@
-//! The UI thread: the hidden window that owns the tray icon, the main window,
-//! the shortcut and the message loop.
+//! The UI thread: the hidden window that owns the tray icon, the shortcuts and
+//! the message loop.
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -11,36 +11,30 @@ use freefall_client_core::consent::Request;
 use freefall_windows::hooks::{Pumped, pumped};
 use freefall_windows::win::input;
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
-use windows::Win32::Graphics::Gdi::{DT_LEFT, DT_SINGLELINE, DT_TOP, DT_VCENTER, DT_WORDBREAK, InvalidateRect};
 use windows::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
 };
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_ESCAPE,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
 use windows::Win32::UI::Shell::NIN_SELECT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CallNextHookEx, DI_NORMAL, DefWindowProcW, DispatchMessageW, DrawIconEx, FindWindowExW,
-    FindWindowW, GetMessageExtraInfo, GetMessageW, GetWindowThreadProcessId, HHOOK, ICON_BIG, ICON_SMALL,
-    IsWindowVisible, KillTimer, MSG, MSGF_MENU, PBT_APMSUSPEND, PostMessageW, PostQuitMessage, RegisterWindowMessageW,
-    SM_CXICON, SM_CXSMICON, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer,
-    SetWindowDisplayAffinity, SetWindowPos, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-    WDA_EXCLUDEFROMCAPTURE, WH_MSGFILTER, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_ENTERIDLE, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_PAINT,
-    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETICON, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_TIMER,
-    WM_WTSSESSION_CHANGE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP, WS_SYSMENU, WTS_CONSOLE_DISCONNECT,
-    WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
+    AllowSetForegroundWindow, CallNextHookEx, DefWindowProcW, DispatchMessageW, FindWindowExW, FindWindowW,
+    GetMessageExtraInfo, GetMessageW, GetWindowThreadProcessId, HHOOK, ICON_BIG, ICON_SMALL, KillTimer, MSG, MSGF_MENU,
+    PBT_APMSUSPEND, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON, SendMessageW,
+    SetTimer, SetWindowDisplayAffinity, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+    WDA_EXCLUDEFROMCAPTURE, WH_MSGFILTER, WM_APP, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_ENTERIDLE,
+    WM_HOTKEY, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETICON, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE,
+    WS_EX_TOOLWINDOW, WS_POPUP, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
 };
 use windows::core::{PCWSTR, w};
 
+use super::ask_box;
 use super::cred_manager::CredManager;
 use super::engine::{self, Engine};
 use super::pages;
-use super::paint::{self, Canvas, Look};
 use super::settings_window::{self, Host};
 use super::tray::{self, Icon};
 use super::window::{self, Spec, Window};
@@ -51,12 +45,10 @@ use crate::session::{Job, Plan, Report, Told};
 use crate::settings::{self, Settings, Store};
 use crate::shell::{Effect, Event, Shell};
 use crate::supervisor::{self, Change, Setup};
-use crate::theme::{Tokens, scale};
 
 /// The class of the hidden window that owns the tray icon. A second launch
 /// finds the first by it.
 pub const TRAY_CLASS: PCWSTR = w!("ParachuteTray");
-pub const WINDOW_CLASS: PCWSTR = w!("ParachuteWindow");
 /// Posted by a second launch.
 const SHOW_MESSAGE: PCWSTR = w!("ai.parachute.app.show");
 const MUTEX: PCWSTR = w!("Local\\ai.parachute.app.single");
@@ -72,11 +64,6 @@ const HOTKEY_STOP: i32 = 2;
 /// Explorer did not take the icon: ask again every two seconds.
 const RETRY_ICON: usize = 1;
 const RETRY_MS: u32 = 2000;
-
-/// The main window's inside at 96 DPI.
-const WIDTH: i32 = 420;
-const HEIGHT: i32 = 196;
-const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0);
 
 const APP_ICON: &[u8] = include_bytes!("../../../../assets/parachute/parachute.ico");
 const TRAY_IDLE: &[u8] = include_bytes!("../../../../assets/parachute/tray-idle.ico");
@@ -136,10 +123,6 @@ struct App {
     /// make wrong.
     setup: RefCell<Option<Setup>>,
     tray: Window,
-    main: Window,
-    look: RefCell<Look>,
-    /// The window's own icons: small, large.
-    icons: RefCell<Option<[Icon; 2]>>,
     menu_open: Cell<bool>,
     taskbar_created: u32,
     show: u32,
@@ -214,7 +197,7 @@ pub fn run(open: bool) -> Result<(), String> {
             .map_err(|e| format!("message filter: {e}"))?,
     );
     window::register(TRAY_CLASS, Some(tray_proc))?;
-    window::register(WINDOW_CLASS, Some(main_proc))?;
+    ask_box::register()?;
     pages::register()?;
     settings_window::register()?;
     // Hidden, but top-level: a message-only window never hears that Explorer
@@ -226,19 +209,11 @@ pub fn run(open: bool) -> Result<(), String> {
         ex_style: WS_EX_TOOLWINDOW,
         rect: [0; 4],
     })?;
-    let main = window::create(&Spec {
-        class: WINDOW_CLASS,
-        title: w!("Parachute"),
-        style: STYLE,
-        ex_style: WINDOW_EX_STYLE(0),
-        rect: [0, 0, WIDTH, HEIGHT],
-    })?;
-    // SAFETY: static names and our own window.
-    let (taskbar_created, show, dpi) = unsafe {
+    // SAFETY: static names.
+    let (taskbar_created, show) = unsafe {
         (
             RegisterWindowMessageW(w!("TaskbarCreated")),
             RegisterWindowMessageW(SHOW_MESSAGE),
-            GetDpiForWindow(main.hwnd),
         )
     };
     let app_data = std::env::var_os("APPDATA").ok_or("Windows names no folder for settings (APPDATA)")?;
@@ -272,22 +247,28 @@ pub fn run(open: bool) -> Result<(), String> {
         engine,
         setup: RefCell::new(None),
         tray,
-        main,
-        look: RefCell::new(Look::new(dpi)),
-        icons: RefCell::new(None),
         menu_open: Cell::new(false),
         taskbar_created,
         show,
     });
     APP.set(Some(app.clone()));
-    app.window_icons();
+    ask_box::create(ask_box::Host {
+        view: Box::new({
+            let app = app.clone();
+            move || app.shell.borrow().view()
+        }),
+        tell: Box::new({
+            let app = app.clone();
+            move |event| app.on(event)
+        }),
+    })?;
     app.on(Event::Started { open });
 
     let mut msg = MSG::default();
     // SAFETY: the message loop of this thread.
     unsafe {
         while pumped(GetMessageW(&mut msg, None, 0, 0).0) == Pumped::Message {
-            if dropped(&msg) || pages::takes(&msg) || settings_window::takes(&msg) {
+            if dropped(&msg) || pages::takes(&msg) || settings_window::takes(&msg) || ask_box::takes(&msg) {
                 continue;
             }
             let _ = TranslateMessage(&msg);
@@ -302,6 +283,7 @@ pub fn run(open: bool) -> Result<(), String> {
     app.engine.quit();
     pages::close();
     settings_window::close();
+    ask_box::close();
     // Before the windows go: their last messages must not come back here.
     APP.set(None);
     Ok(())
@@ -353,7 +335,10 @@ impl App {
             match effect {
                 Effect::ShowIcon => self.show_icon(),
                 Effect::RemoveIcon => tray::remove(self.tray.hwnd),
-                Effect::OpenWindow => self.open(),
+                Effect::OpenWindow => ask_box::open(self.running()),
+                Effect::ShowQuietly => ask_box::show_quietly(self.running()),
+                Effect::LeaveBox { sent, hide } => ask_box::leave(&sent, hide),
+                Effect::HideBox => ask_box::hide(),
                 Effect::AskConsent(request) => self.ask(request),
                 Effect::OpenSettings => self.open_settings(),
                 Effect::CheckConsent => self.on(Event::ConsentDue),
@@ -375,7 +360,11 @@ impl App {
                 Effect::Exit => unsafe { PostQuitMessage(0) },
             }
         }
-        self.repaint();
+        ask_box::refresh();
+    }
+
+    fn running(&self) -> bool {
+        self.shell.borrow().running()
     }
 
     /// What these settings run with. The keys are read now.
@@ -456,13 +445,6 @@ impl App {
         }
     }
 
-    fn repaint(&self) {
-        // SAFETY: a window of this thread.
-        unsafe {
-            let _ = InvalidateRect(Some(self.main.hwnd), None, false);
-        }
-    }
-
     fn show_icon(&self) {
         let (tip, running) = {
             let shell = self.shell.borrow();
@@ -479,12 +461,6 @@ impl App {
             } else {
                 SetTimer(Some(self.tray.hwnd), RETRY_ICON, RETRY_MS, None);
             }
-        }
-    }
-
-    fn window_icons(&self) {
-        if let Some(icons) = window_icons(self.main.hwnd) {
-            *self.icons.borrow_mut() = Some(icons);
         }
     }
 
@@ -533,7 +509,7 @@ impl App {
 
     /// Ask who may receive data. The answer comes back as an event.
     fn ask(&self, request: Request) {
-        let running = self.shell.borrow().running();
+        let running = self.running();
         let consent = Consent::new(self.consent_file.clone());
         let store = Box::new(move |names: &[String]| consent.record(names));
         let closed = Box::new(|stored| {
@@ -550,20 +526,6 @@ impl App {
         }
     }
 
-    /// Show the window, in the middle of the screen the pointer is on.
-    fn open(&self) {
-        // SAFETY: our own window and valid out pointers.
-        unsafe {
-            if !IsWindowVisible(self.main.hwnd).as_bool() {
-                let at = window::pointer_monitor();
-                at.centre(self.main.hwnd, STYLE, scale(WIDTH, at.dpi), scale(HEIGHT, at.dpi));
-            }
-            if self.main.show(self.shell.borrow().running()) {
-                let _ = SetForegroundWindow(self.main.hwnd);
-            }
-        }
-    }
-
     fn menu(&self, at: POINT) {
         // A second right click while it is open would nest another one.
         if self.menu_open.replace(true) {
@@ -575,72 +537,6 @@ impl App {
         if let Some(command) = chosen {
             self.on(Event::Menu(command));
         }
-    }
-
-    fn draw(&self, c: &Canvas) {
-        let t = Tokens::get();
-        let look = c.look;
-        let summary = self.shell.borrow().summary();
-        let [_, small, gap, margin, _] = t.space.map(|s| look.px(s));
-        let logo = look.px(40);
-        if let Ok(icon) = Icon::new(APP_ICON, logo) {
-            // SAFETY: a live device context and icon.
-            unsafe {
-                let _ = DrawIconEx(c.dc, margin, margin, icon.0, logo, logo, 0, None, DI_NORMAL);
-            }
-        }
-        let left = margin + logo + gap;
-        let line = |top: i32, height: i32| RECT {
-            left,
-            top,
-            right: c.width - margin,
-            bottom: top + height,
-        };
-        let one = DT_LEFT | DT_SINGLELINE | DT_VCENTER;
-        let title = look.px(26);
-        c.text("Parachute", &look.title, look.palette.text, line(margin, title), one);
-        let state = line(margin + title, look.px(18));
-        c.text(&summary.state, &look.caption, look.palette.text_muted, state, one);
-
-        let card = RECT {
-            left: margin,
-            top: margin + logo + margin,
-            right: c.width - margin,
-            bottom: c.height - margin - look.px(18) - small,
-        };
-        c.card(card);
-        let inside = |top: i32, bottom: i32| RECT {
-            left: card.left + gap,
-            top,
-            right: card.right - gap,
-            bottom,
-        };
-        let heading = card.top + small + look.px(22);
-        c.text(
-            &summary.mode,
-            &look.heading,
-            look.palette.text,
-            inside(card.top + small, heading),
-            one,
-        );
-        c.text(
-            summary.meaning,
-            &look.body,
-            look.palette.text,
-            inside(heading, card.bottom - small),
-            DT_LEFT | DT_TOP | DT_WORDBREAK,
-        );
-        let foot = RECT {
-            left: margin,
-            top: c.height - margin - look.px(18),
-            right: c.width - margin,
-            bottom: c.height - margin,
-        };
-        let (note, ink) = match &summary.problem {
-            Some(problem) => (problem, look.palette.stopped),
-            None => (&summary.shortcut, look.palette.text_muted),
-        };
-        c.text(note, &look.caption, ink, foot, one);
     }
 }
 
@@ -697,47 +593,6 @@ extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
         }
         m if m == app.taskbar_created => app.on(Event::TaskbarCreated),
         m if m == app.show => app.on(Event::SecondLaunch),
-        // SAFETY: default handling for everything else.
-        _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
-    }
-    LRESULT(0)
-}
-
-extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    let Some(app) = app() else {
-        // SAFETY: default handling.
-        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
-    };
-    match msg {
-        WM_PAINT => paint::paint(hwnd, &app.look.borrow(), |c| app.draw(c)),
-        // WM_PAINT covers all of it.
-        WM_ERASEBKGND => return LRESULT(1),
-        // Closing the window leaves the app in the tray.
-        WM_CLOSE => app.main.hide(),
-        WM_KEYDOWN if wparam.0 == usize::from(VK_ESCAPE.0) => app.main.hide(),
-        WM_DPICHANGED => {
-            *app.look.borrow_mut() = Look::new((wparam.0 & 0xFFFF) as u32);
-            // SAFETY: Windows passes the rectangle it suggests.
-            unsafe {
-                let r = *(lparam.0 as *const RECT);
-                let _ = SetWindowPos(
-                    hwnd,
-                    None,
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-            }
-            app.window_icons();
-            app.repaint();
-        }
-        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
-            let dpi = app.look.borrow().dpi;
-            *app.look.borrow_mut() = Look::new(dpi);
-            app.repaint();
-        }
         // SAFETY: default handling for everything else.
         _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }

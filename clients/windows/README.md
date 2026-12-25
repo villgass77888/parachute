@@ -15,7 +15,7 @@ APP` (the executable name, e.g. `notepad`) binds the session to the topmost
 running instance of that app (pid plus process creation time). Background
 mode needs `--private APP`: it only acts on the bound app, and a full-screen
 session binds none. The client prints what it shares before the first
-frame, and Windows draws its yellow capture border around it while the run
+frame, and Windows draws its colored capture border around it while the run
 lasts. `--private WindowsTerminal` is refused: its tabs can hold other
 programs, so the agent could see or type into the wrong one. Start a shell in
 a console window of its own (`conhost.exe powershell`) and name the shell.
