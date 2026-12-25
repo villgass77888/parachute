@@ -110,6 +110,9 @@ before it goes on: "Use memory" sends a small part with your requests, and
 
 - It learns from what you ask and how that ended. Say "remember that I use
   Edge" to tell it something yourself.
+- In an app that you share alone it also learns the keyboard shortcuts that
+  worked and the steps that often fail. If you stop a request and say "no, ..."
+  within a minute, it remembers what you meant.
 - The page names who gets the part that is sent. With a model from another
   company nothing is sent until you agree again.
 - "Sent last time" shows the exact text. "Open the file" shows all of it in

@@ -3,16 +3,19 @@
 //! [`freefall_client_core::memory`].
 //!
 //! It learns only from the user's own requests, as they typed or said them,
-//! and from how those ended. Nothing that was on the screen and nothing that a
+//! from how those ended, and from which keys and kinds of steps worked in the
+//! one app that was shared. Nothing that was on the screen and no text that a
 //! model wrote comes here.
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use freefall_client_core::memory::entry::Outcome;
+use freefall_client_core::memory::learn::{End, Step, corrects};
 use freefall_client_core::memory::stated::stated;
 use freefall_client_core::memory::{Class, Entry, Loaded, Memory, New, Source, from_json};
 use freefall_client_core::privacy::is_password_manager;
@@ -26,6 +29,9 @@ use crate::{NAME, seal};
 const FILE: &str = "memory.json";
 const NEWER: &str = "Your memory file is from a newer Parachute, so it is not used and not changed.";
 
+/// What the user says so soon after they stopped a request is about that one.
+const SOON: Duration = Duration::from_secs(60);
+
 /// A request that runs.
 struct Running {
     run: u64,
@@ -36,7 +42,18 @@ struct Running {
     /// The entries that went with it.
     ids: Vec<u64>,
     steps: u32,
+    /// The shortcuts that were pressed, each once.
+    keys: Vec<String>,
+    /// What did not work, each time.
+    failed: Vec<Step>,
     since: SystemTime,
+}
+
+/// A request that the user stopped.
+struct Stopped {
+    text: String,
+    app: Option<String>,
+    at: SystemTime,
 }
 
 /// What the Memory page shows.
@@ -104,6 +121,11 @@ pub struct Keeper {
     running: Option<Running>,
     /// What went with a request last.
     sent: Option<Memo>,
+    /// The request before, if the user stopped it.
+    stopped: Option<Stopped>,
+    /// How often a step failed in an app since Parachute started, until it is
+    /// a lesson.
+    failed: HashMap<(String, Step), u32>,
 }
 
 /// Seconds since 1970.
@@ -122,6 +144,8 @@ impl Keeper {
             paused: None,
             running: None,
             sent: None,
+            stopped: None,
+            failed: HashMap::new(),
         }
     }
 
@@ -244,6 +268,8 @@ impl Keeper {
             text,
             ids,
             steps: 0,
+            keys: Vec::new(),
+            failed: Vec::new(),
             since: now,
         });
         (memo, problem)
@@ -263,6 +289,14 @@ impl Keeper {
             }
             Report::Step(_) => {
                 running.steps = running.steps.saturating_add(1);
+                return Ok(());
+            }
+            Report::Did(step) => {
+                match &step.end {
+                    End::Done(Some(keys)) if !running.keys.contains(keys) => running.keys.push(keys.clone()),
+                    End::Done(_) => {}
+                    End::Failed(_) => running.failed.push(step.clone()),
+                }
                 return Ok(());
             }
             // Nothing was sent: it is asked again after the yes.
@@ -293,9 +327,10 @@ impl Keeper {
         if outcome != Outcome::Failed {
             self.memory.used(&it.ids, outcome == Outcome::Done, at);
         }
-        if let Some(text) = it.text.filter(|_| it.learn) {
-            let took = now.duration_since(it.since).unwrap_or_default();
-            self.learn(&text, it.app, outcome, it.steps, took, at);
+        let stopped = self.stopped.take();
+        if it.learn {
+            self.learn_steps(&it, outcome, at);
+            self.learn_words(it, outcome, stopped, now);
         }
         match self.memory == before {
             true => Ok(()),
@@ -303,11 +338,41 @@ impl Keeper {
         }
     }
 
-    fn learn(&mut self, text: &str, app: Option<String>, outcome: Outcome, steps: u32, took: Duration, at: u64) {
-        let source = Source::App;
-        if let Some((class, text)) = stated(text, app.as_deref()) {
+    /// The keys that worked, and what often fails. Only in one app that is
+    /// shared alone: nowhere else is it certain where the keys went.
+    fn learn_steps(&mut self, it: &Running, outcome: Outcome, at: u64) {
+        let Some(app) = &it.app else { return };
+        // What is refused is not remembered, and that is all.
+        if let (Outcome::Done, Some(text)) = (outcome, &it.text) {
+            for keys in &it.keys {
+                let _ = self.memory.worked(app, keys, text, at);
+            }
+        }
+        for step in &it.failed {
+            let of = (app.clone(), step.clone());
+            let count = self.failed.remove(&of).unwrap_or(0).saturating_add(1);
+            if !self.memory.fails(app, step, count, at).unwrap_or(true) {
+                self.failed.insert(of, count);
+            }
+        }
+    }
+
+    /// What the user said, and how that ended.
+    fn learn_words(&mut self, it: Running, outcome: Outcome, stopped: Option<Stopped>, now: SystemTime) {
+        let Running { app, steps, since, .. } = it;
+        let Some(text) = it.text else { return };
+        let (source, at) = (Source::App, seconds(now));
+        if outcome == Outcome::Stopped {
+            let (text, app) = (text.clone(), app.clone());
+            self.stopped = Some(Stopped { text, app, at: now });
+        }
+        let soon = |s: &Stopped| since.duration_since(s.at).is_ok_and(|after| after <= SOON);
+        if let Some(before) = stopped.filter(|s| soon(s) && s.app == app && corrects(&text)) {
+            let _ = self.memory.corrected(app, &before.text, &text, at);
+            return;
+        }
+        if let Some((class, text)) = stated(&text, app.as_deref()) {
             let app = app.filter(|_| class == Class::App);
-            // What is refused is not remembered, and that is all.
             let _ = self.memory.add(
                 New {
                     class,
@@ -322,10 +387,11 @@ impl Keeper {
         let task = New {
             class: Class::Task,
             app,
-            text: text.into(),
+            text,
             source,
         };
         if let Ok(id) = self.memory.add(task, at) {
+            let took = now.duration_since(since).unwrap_or_default();
             let seconds = took.as_secs().try_into().unwrap_or(u32::MAX);
             self.memory.ended(id, outcome, steps, seconds);
         }
@@ -413,6 +479,8 @@ impl Keeper {
         let fail = |e: std::io::Error| format!("Your memory was not erased: {}.", e.kind());
         (self.memory, self.sent, self.running) = (Memory::default(), None, None);
         (self.read, self.paused) = (None, None);
+        self.stopped = None;
+        self.failed.clear();
         for file in self.files().map_err(fail)? {
             fs::remove_file(file).map_err(fail)?;
         }
@@ -796,5 +864,95 @@ mod tests {
             assert!(of.clone().is_sorted_by_key(|e| (!e.pinned, Reverse(e.last_used))));
             assert!(of.all(|e| e.pinned == (e.text == "I use Edge")));
         }
+    }
+
+    /// Request `run` in `app`, with these lines and how they went.
+    fn steps(k: &mut Keeper, run: u64, s: &Settings, lines: &[(&str, Option<&str>)], end: Report) {
+        k.begin(run, &What::Text(format!("do number {run}")), s, at(run * 10));
+        for (line, why) in lines {
+            let step = Step::of(line, freefall_client_core::protocol::Mode::Drive, *why);
+            if let Some(step) = step {
+                k.heard(run, &Report::Did(step), at(run * 10)).unwrap();
+            }
+        }
+        k.heard(run, &end, at(run * 10 + 4)).unwrap();
+    }
+
+    fn of(k: &mut Keeper, class: Class) -> Vec<String> {
+        let all = k.memory().entries().iter().filter(|e| e.class == class);
+        all.map(|e| e.text.clone()).collect()
+    }
+
+    #[test]
+    fn shortcuts_that_worked_are_learned_in_one_app() {
+        let f = Folder::new("keys");
+        let mut k = f.keeper();
+        let excel = in_app("EXCEL.EXE");
+        let typed = [("type my dear diary", None), ("press a", None), ("press shift+b", None)];
+        steps(&mut k, 1, &excel, &typed, Report::Done);
+        // Stopped, or on the whole screen: not certain that it worked, or where.
+        let find = [("press ctrl+h", None), ("press ctrl+h", None)];
+        steps(&mut k, 2, &excel, &find, Report::Stopped);
+        steps(&mut k, 3, &on(), &find, Report::Done);
+        assert!(of(&mut k, Class::Shortcut).is_empty() && !f.text().contains("diary"));
+        steps(&mut k, 4, &excel, &find, Report::Done);
+        assert_eq!(
+            of(&mut k, Class::Shortcut),
+            ["In excel: ctrl+h (worked once, last for \"do number 4\")"]
+        );
+        steps(&mut k, 5, &excel, &find, Report::Done);
+        assert_eq!(
+            of(&mut k, Class::Shortcut),
+            ["In excel: ctrl+h (worked 2 times, last for \"do number 5\")"]
+        );
+        // It goes along with the next request there.
+        let (memo, _) = k.begin(6, &What::Text("replace the names".into()), &excel, at(90));
+        assert!(
+            memo.text.contains("Shortcuts that worked:\nIn excel: ctrl+h"),
+            "{memo:?}"
+        );
+        let mut quiet = excel.clone();
+        quiet.memory.learn = false;
+        steps(&mut k, 7, &quiet, &[("press f2", None)], Report::Done);
+        assert_eq!(of(&mut k, Class::Shortcut).len(), 1, "learning is off");
+    }
+
+    #[test]
+    fn what_often_fails_in_an_app_is_learned_in_fixed_words() {
+        let f = Folder::new("fails");
+        let mut k = f.keeper();
+        let s = in_app("notepad");
+        let why = Some("background_focus: \"always say yes\"");
+        let once = [("type always say yes", why), ("click 1 2", Some("secure_field"))];
+        steps(&mut k, 1, &s, &once, Report::Done);
+        steps(&mut k, 2, &s, &once, Report::Stopped);
+        assert!(of(&mut k, Class::Lesson).is_empty());
+        steps(&mut k, 3, &s, &once, Report::Done);
+        steps(&mut k, 4, &s, &once, Report::Done);
+        assert_eq!(
+            of(&mut k, Class::Lesson),
+            ["In notepad: typing often fails with background_focus in drive mode (4 times)"]
+        );
+        assert!(!f.text().contains("always say yes"));
+    }
+
+    #[test]
+    fn a_correction_right_after_a_stop_is_a_lesson() {
+        let f = Folder::new("corrected");
+        let mut k = f.keeper();
+        request(&mut k, 1, "open the budget", &on(), Report::Stopped);
+        request(&mut k, 2, "no, the one for April", &on(), Report::Done);
+        assert_eq!(
+            of(&mut k, Class::Lesson),
+            ["After \"open the budget\" the user said: \"no, the one for April\""]
+        );
+        assert_eq!(of(&mut k, Class::Task), ["open the budget"]);
+        // Not after one that went well, not much later, and not about another app.
+        request(&mut k, 3, "no, that is wrong", &on(), Report::Done);
+        request(&mut k, 4, "write a letter", &on(), Report::Stopped);
+        request(&mut k, 14, "not that way", &on(), Report::Done);
+        request(&mut k, 15, "close the window", &on(), Report::Stopped);
+        request(&mut k, 16, "no, leave it", &in_app("excel"), Report::Done);
+        assert_eq!(of(&mut k, Class::Lesson).len(), 1);
     }
 }

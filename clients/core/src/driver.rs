@@ -25,6 +25,7 @@ use crate::backend::{Backends, Overlay};
 use crate::confirm;
 use crate::consent::{Gate, Request};
 use crate::disclosure::{self, Goes, Speech};
+use crate::memory::learn::Step;
 use crate::protocol::{BrainEvent, CommandResult, SessionCreated};
 use crate::runner::{NOT_VERIFIED, log_lines};
 use crate::session::{Client, ClientConfig, REFUSED_REQUEST, UserMonitor};
@@ -98,6 +99,8 @@ pub enum Event {
     /// be on the screen.
     Pointed(String),
     Result(CommandResult),
+    /// What was done, without any text of it, for the user's memory.
+    Did(Step),
     /// For a log, never for the brain. Typed text shows as its length.
     Log(String),
     Task {
@@ -587,6 +590,7 @@ impl<T: Transport> Driver<T> {
     fn drain(&mut self, events: &mut Vec<Event>) {
         let Some(c) = &mut self.client else { return };
         events.extend(std::mem::take(&mut c.results).into_iter().map(Event::Result));
+        events.extend(std::mem::take(&mut c.steps).into_iter().map(Event::Did));
         events.extend(std::mem::take(&mut c.said).into_iter().map(Event::Said));
         events.extend(std::mem::take(&mut c.pointed).into_iter().map(Event::Pointed));
         events.extend(std::mem::take(&mut c.confirms).into_iter().map(Event::Confirm));
@@ -612,6 +616,7 @@ mod tests {
 
     use super::*;
     use crate::fakes::{self, FakeHandles};
+    use crate::memory::learn::End;
     use crate::privacy::{CaptureScope, TargetBinding};
     use crate::protocol::{Mode, encode, ev};
     use crate::safety::{UserEvent, UserEventKind};
@@ -1181,6 +1186,17 @@ mod tests {
             })
             .collect();
         assert_eq!(results, [("c1", true), ("c2", false)], "{events:?}");
+        // For the memory: only what was done, in fixed words.
+        let did = events.iter().filter_map(|e| match e {
+            Event::Did(step) => Some(step.clone()),
+            _ => None,
+        });
+        let click = Step {
+            kind: "click",
+            mode: "background",
+            end: End::Done(None),
+        };
+        assert_eq!(did.collect::<Vec<_>>(), [click]);
         assert!(events.contains(&Event::Stopped));
         assert_eq!(count(&brain.got(), ev::INPUT_NACK), 1);
         // One click went out: a move, a press and a release.

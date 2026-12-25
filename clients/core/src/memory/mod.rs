@@ -9,6 +9,7 @@
 pub mod entry;
 pub mod file;
 pub mod filter;
+pub mod learn;
 pub mod score;
 pub mod select;
 pub mod stated;
@@ -52,6 +53,13 @@ impl Memory {
     /// Remember something at `now` (seconds since 1970). The same thing said
     /// before is one entry. Its id.
     pub fn add(&mut self, new: New, now: u64) -> Result<u64, Refused> {
+        // Of shortcuts the keys are most of what is said.
+        let like = new.class != Class::Shortcut;
+        self.keep(new, now, like)
+    }
+
+    /// `like`: nearly the same words are the same thing, too.
+    fn keep(&mut self, new: New, now: u64, like: bool) -> Result<u64, Refused> {
         let text = checked(&new.text)?;
         let app = match new.app.as_deref().map(entry::app_name) {
             Some(app) if app.is_empty() || filter::secret(&app) => return Err(EMPTY),
@@ -63,9 +71,7 @@ impl Memory {
             .iter()
             .position(|e| same(e) && key(&e.text) == key(&text))
             .or_else(|| {
-                // Of shortcuts the keys are most of what is said.
-                let may = new.class != Class::Shortcut;
-                let near = |e: &Entry| may && same(e) && near(&e.text, &text);
+                let near = |e: &Entry| like && same(e) && near(&e.text, &text);
                 self.entries.iter().position(near)
             });
         if let Some(at) = found {
