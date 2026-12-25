@@ -1119,3 +1119,32 @@ stays as it is. In a bound session it also happens, for the lines that ask. A ha
 real mouse has to confirm the number before PR 27.
 
 **Open before PR 27:** check 4 and ten real approvals, both with the owner.
+
+---
+
+Branch `windows/p1-26-drive-consent`, on top of PR 25. Drive still cannot be chosen:
+`session::DRIVE_READY` is false, and that one line is what PR 27 is about.
+
+- **Settings, Safety, Drive.** Ticking the switch keeps nothing: it opens a page that says
+  what Drive does, how to stop it, and that Esc may not arrive while an administrator
+  program is in front. Only "Yes, allow Drive" there gives the consent, and not within
+  0.7 s, so a double click is no yes. "Not now" has the focus; Esc is a no. Switching it
+  off counts at once.
+- **What a drive session needs:** the consent, a brain this app started (it has an owner
+  token to prove), and one shared app (D12). Looked at when the plan is made and again
+  right before the session opens. If one is missing the request fails and says which. A
+  settings file that asks for Drive opens as Dry-run and says why.
+- **Taken back:** a running drive session stops and closes.
+- **`client.state`:** the Mac app sends it twice a second when something changed, and not
+  while commands run (`publishState`). The Rust client never sent it, so the brain's gate
+  did not know which keys were down after a reconnect or a pause. Drive sessions now send
+  it at the same moments: held keys, pointer, and the shared app's name while it is in
+  front. Not before the first picture, because no line can run before that. Two
+  differences from the Mac stay: no `ax_focus` and no `frontmost_bundle`. The gate reads
+  their absence as "not known" and asks more, never less.
+- Without a shared app every typed line, Return and Space needs a yes. That was so
+  already; the comment that gave "this client refuses Drive" as the reason is corrected.
+- `--mode drive` stays refused, with its message as it was.
+
+On the real desktop: the switch, both answers and a yes that comes too early (twice), the
+eight drive tests of PR 25 once more, all passed. The page was looked at in a picture.

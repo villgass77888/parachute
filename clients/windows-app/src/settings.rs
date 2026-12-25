@@ -14,6 +14,7 @@ use freefall_client_core::protocol::Mode;
 use serde_json::{Value, json};
 
 use crate::hotkey::{DEFAULT_OPEN, Hotkey};
+use crate::session;
 
 const VERSION: u64 = 1;
 /// How many apps the picker remembers.
@@ -183,6 +184,10 @@ impl Settings {
     }
 }
 
+fn asks_for_drive(file: &str) -> bool {
+    serde_json::from_str::<Value>(file).is_ok_and(|v| v["mode"] == json!(Mode::Drive))
+}
+
 /// The settings file and what is in it.
 pub struct Store {
     path: PathBuf,
@@ -194,15 +199,24 @@ impl Store {
     /// Never fails: at worst these are the defaults, and the second value
     /// says why.
     pub fn open(path: PathBuf) -> (Store, Settings, Option<String>) {
+        let mut foreign = true;
         let (settings, problem) = match fs::read_to_string(&path) {
             Ok(file) => match Settings::from_json(&file) {
-                Some(s) => (s, None),
+                Some(s) => {
+                    foreign = false;
+                    let lost = s.mode != Mode::Drive && asks_for_drive(&file);
+                    let why = session::no_drive(&s).filter(|_| lost);
+                    (s, why.map(session::dry_run_instead))
+                }
                 None => (
                     Settings::default(),
                     Some("The settings file could not be read, so the defaults are used.".to_string()),
                 ),
             },
-            Err(e) if e.kind() == ErrorKind::NotFound => (Settings::default(), None),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                foreign = false;
+                (Settings::default(), None)
+            }
             Err(e) => (
                 Settings::default(),
                 Some(format!(
@@ -211,7 +225,6 @@ impl Store {
                 )),
             ),
         };
-        let foreign = problem.is_some();
         (Store { path, foreign }, settings, problem)
     }
 
@@ -377,6 +390,18 @@ mod tests {
             .mode
         };
         assert_eq!((mode(false), mode(true)), (Mode::DryRun, Mode::Drive));
+    }
+
+    #[test]
+    fn a_file_that_asks_for_drive_without_the_consent_says_so_and_is_kept() {
+        let f = Folder::new("drive");
+        f.write(r#"{"version": 1, "mode": "drive", "confirm_wait_s": 7}"#);
+        let (mut store, s, problem) = Store::open(f.file());
+        assert_eq!((s.mode, s.drive_consent, s.confirm_wait_s), (Mode::DryRun, false, 7));
+        assert!(problem.unwrap().ends_with("Dry-run is used instead."));
+        store.save(&s).unwrap();
+        assert!(!f.file().with_extension("old.json").exists(), "it was ours");
+        assert_eq!(Store::open(f.file()).2, None);
     }
 
     #[test]

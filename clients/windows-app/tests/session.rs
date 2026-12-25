@@ -229,6 +229,7 @@ fn background() -> Plan {
     Plan {
         mode: Mode::Background,
         scope: Scope::App(FIXTURE.into()),
+        drive_consent: false,
         hide_password_managers: true,
         confirm_risky: true,
         confirm_wait: Duration::from_secs(10),

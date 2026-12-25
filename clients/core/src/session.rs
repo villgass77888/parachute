@@ -159,6 +159,10 @@ fn leaves_field_then_types(line: &Line) -> bool {
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
+/// How often a drive session looks for something new to report
+/// ([`Client::report_state`]), and how coarsely the pointer counts as moved.
+const REPORT_EVERY: Duration = Duration::from_millis(500);
+const POINTER_GRID: f64 = 50.0;
 
 const POINTER_REFUSAL_HINT: &str =
     "Background pointer input refused. Check that the requested point is inside the target window and unobstructed.";
@@ -247,6 +251,10 @@ pub struct Client<T: Transport> {
     pub released: Vec<String>,
     /// Questions for the user, opened and closed, in order.
     pub confirms: Vec<confirm::Event>,
+    /// The last `client.state` of a drive session, its pointer coarse, and
+    /// when the next one may be due.
+    last_state: Option<ClientState>,
+    report_at: Instant,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
     refusals: Vec<InputRefusal>,
 }
@@ -289,6 +297,8 @@ impl<T: Transport> Client<T> {
             results: Vec::new(),
             released: Vec::new(),
             confirms: Vec::new(),
+            last_state: None,
+            report_at: Instant::now(),
             refusals: Vec::new(),
         }
     }
@@ -536,6 +546,7 @@ impl<T: Transport> Client<T> {
         let event = self.pump_one(timeout)?;
         self.expire_confirm()?;
         self.look_after_drawings()?;
+        self.report_state()?;
         Ok(event)
     }
 
@@ -836,8 +847,9 @@ impl<T: Transport> Client<T> {
     /// click landed in one. Reads roles, frames and focus only (no value).
     /// Fails closed: a read that fails (a timeout, a dead bus) or no frame
     /// to read it for counts as a password field. Without a target nothing
-    /// is read (no other app's tree): Background needs a target, and this
-    /// client refuses Drive, so it counts as one too.
+    /// is read (no other app's tree), so that counts as one too: Background
+    /// always has a target, and in Drive without one every typed line, Return
+    /// and Space needs the user's yes.
     fn types_into_secure(&mut self) -> bool {
         if self.secure_focus {
             return true;
@@ -1124,12 +1136,48 @@ impl<T: Transport> Client<T> {
         pointer: Point,
         frontmost: Option<TargetBinding>,
     ) -> Result<(), String> {
-        let state = ClientState {
+        let state = self.state(held, pointer, frontmost);
+        self.send(ev::CLIENT_STATE, &state)
+    }
+
+    fn state(&self, held: Vec<String>, pointer: Point, frontmost: Option<TargetBinding>) -> ClientState {
+        ClientState {
             held,
             frontmost_app: privacy::frontmost_for_wire(frontmost, &self.cfg.scope),
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+        }
+    }
+
+    /// Tell the brain which keys the agent holds: its safety gate counts them,
+    /// so `press delete` under a held Ctrl is judged as Ctrl+Delete. Only a
+    /// drive session holds any. At the moments the Mac app does it
+    /// (`publishState`): twice a second, when something changed, and not while
+    /// commands are under way. Before the first frame no line can run, so
+    /// there is nothing to tell yet.
+    fn report_state(&mut self) -> Result<(), String> {
+        let now = Instant::now();
+        let quiet = self.stopped || self.frames.is_empty() || !self.queue.is_empty();
+        if self.cfg.mode != Mode::Drive || quiet || now < self.report_at {
+            return Ok(());
+        }
+        self.report_at = now + REPORT_EVERY;
+        // None on a secure desktop: where it was last.
+        let last = self.last_state.as_ref().map(|s| s.pointer);
+        let at = self.b.input.pointer().or(last).unwrap_or(Point { x: 0.0, y: 0.0 });
+        let state = self.state(self.b.input.held(), at, self.b.input.frontmost());
+        let coarse = |v: f64| (v / POINTER_GRID).round() * POINTER_GRID;
+        let coarse = ClientState {
+            pointer: Point {
+                x: coarse(at.x),
+                y: coarse(at.y),
+            },
+            ..state.clone()
         };
+        if self.last_state.as_ref() == Some(&coarse) {
+            return Ok(());
+        }
+        self.last_state = Some(coarse);
         self.send(ev::CLIENT_STATE, &state)
     }
 

@@ -7,7 +7,7 @@ use crate::draw::board::{Item, Rect};
 use crate::draw::place::{Screen, TextMeasure};
 use crate::plan::PlannedEvent;
 use crate::privacy::{self, AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
-use crate::protocol::{AxElement, DisplayInfo, Mode};
+use crate::protocol::{AxElement, DisplayInfo, Mode, Point};
 
 /// One encoded frame.
 #[derive(Debug, Clone)]
@@ -104,6 +104,14 @@ pub trait Input {
     /// "user holds a modifier" check, and lets go of them in `release_all`.
     fn held(&self) -> Vec<String> {
         Vec::new()
+    }
+    /// Where the pointer is, and the app instance in front, for `client.state`
+    /// in a drive session. None: not known.
+    fn pointer(&self) -> Option<Point> {
+        None
+    }
+    fn frontmost(&self) -> Option<TargetBinding> {
+        None
     }
     /// Let go of everything the agent holds; returns what was released. The
     /// session calls it on Esc twice, user takeover, a failed post, `release

@@ -44,12 +44,26 @@ impl Brain {
             Incoming::Closed => panic!("closed"),
         }
     }
+    /// The report of a drive session comes by the clock, between anything, so
+    /// it is passed over unless it is what is waited for.
     fn expect(&mut self, kind: &str) -> Value {
-        let (k, d) = self.next();
+        let (mut k, mut d) = self.next();
+        while k == ev::CLIENT_STATE && kind != ev::CLIENT_STATE {
+            (k, d) = self.next();
+        }
         assert_eq!(k, kind, "{d}");
         d
     }
     fn idle(&mut self) -> bool {
+        loop {
+            match self.0.recv(Duration::from_millis(20)).unwrap() {
+                Some(Incoming::Text(t)) if t.contains(ev::CLIENT_STATE) => {}
+                other => return other.is_none(),
+            }
+        }
+    }
+    /// Not even a report.
+    fn silent(&mut self) -> bool {
         self.0.recv(Duration::from_millis(20)).unwrap().is_none()
     }
 }
@@ -912,6 +926,75 @@ fn client_state_never_names_another_app() {
     assert_eq!(brain.expect("client.state")["frontmost_app"], Value::Null);
     c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(APP)).unwrap();
     assert_eq!(brain.expect("client.state")["frontmost_app"], json!("FixtureApp"));
+}
+
+/// The brain's gate counts the keys it is told are down, so a drive session
+/// tells it, as the Mac app does.
+#[test]
+fn a_drive_session_reports_what_it_holds_when_that_changes() {
+    let (mut c, mut brain, h) = session_with(Mode::Drive, true, |cfg| cfg.drive_consent = true);
+    let look = |c: &mut Client<MemTransport>| {
+        std::thread::sleep(Duration::from_millis(510));
+        c.pump(Duration::ZERO).unwrap();
+    };
+    h.pointer.replace(Some(Point { x: 100.0, y: 200.0 }));
+    h.frontmost.replace(Some(APP));
+    look(&mut c);
+    assert!(brain.silent(), "no picture yet, so no line can run");
+    assert!(c.capture_once().unwrap());
+    while !brain.silent() {}
+    look(&mut c);
+    let state = brain.expect("client.state");
+    assert_eq!((&state["held"], &state["drive_consent"]), (&json!([]), &json!(true)));
+    assert_eq!(state["frontmost_app"], json!("FixtureApp"));
+    assert_eq!(state["pointer"], json!({"x": 100.0, "y": 200.0}));
+    // A small move is nothing new; another app in front is, without its name.
+    h.pointer.replace(Some(Point { x: 110.0, y: 190.0 }));
+    look(&mut c);
+    assert!(brain.silent());
+    h.frontmost.replace(Some(TargetBinding { pid: 7, start_time: 7 }));
+    look(&mut c);
+    assert_eq!(brain.expect("client.state")["frontmost_app"], Value::Null);
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "hold ctrl")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    look(&mut c);
+    assert_eq!(brain.expect("client.state")["held"], json!(["ctrl"]));
+    command(&mut brain, &mut c, json!([cmd("c2", "release ctrl")]));
+    look(&mut c);
+    assert_eq!(brain.expect("client.state")["held"], json!([]));
+    c.stop().unwrap();
+    while !brain.silent() {}
+    h.pointer.replace(Some(Point { x: 900.0, y: 900.0 }));
+    look(&mut c);
+    assert!(brain.silent(), "nothing after a stop");
+    // The other modes hold nothing and say nothing.
+    for mode in [Mode::DryRun, Mode::Guide, Mode::Background] {
+        let (mut c, mut brain, h) = session(mode, true);
+        h.pointer.replace(Some(Point { x: 1.0, y: 2.0 }));
+        assert!(c.capture_once().unwrap());
+        while !brain.silent() {}
+        look(&mut c);
+        assert!(brain.silent(), "{mode:?}");
+    }
+}
+
+/// Without the consent no acting line runs, whatever the brain sends.
+#[test]
+fn drive_without_the_consent_acts_on_no_line() {
+    let (mut c, mut brain, h) = session_with(Mode::Drive, true, |cfg| cfg.drive_consent = false);
+    let lines = [
+        "click 10 20",
+        "type \"a\"",
+        "press return",
+        "hold shift",
+        "scroll 10 20 0 1",
+        "move 1 2",
+    ];
+    for line in lines {
+        let r = command(&mut brain, &mut c, json!([cmd("c1", line)]));
+        assert_eq!(r[0]["error"], json!("bad_command: drive needs consent"), "{line}");
+    }
+    assert!(h.posted.borrow().is_empty());
 }
 
 #[test]

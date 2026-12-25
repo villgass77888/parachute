@@ -15,7 +15,8 @@ use freefall_windows_app::settings;
 use freefall_windows_app::win::ask_box::{ANSWER, FIELD, SEND, STATE, WHO};
 use freefall_windows_app::win::cred_manager::{self, CredManager};
 use freefall_windows_app::win::settings_window::{
-    CONFIRM, DRAW, DRIVE, MODEL, ONE_APP, OPEN_KEY, PAGE, PROVIDER, SAVE, SHORTCUTS, STOP_KEY, WAIT, WHICH_SCREEN,
+    CONFIRM, DRAW, DRIVE, DRIVE_NO, DRIVE_YES, MODEL, ONE_APP, OPEN_KEY, PAGE, PROVIDER, SAVE, SHORTCUTS, STOP_KEY,
+    WAIT, WHICH_SCREEN,
 };
 use freefall_windows_app::win::{PAGES_CLASS, SETTINGS_CLASS, TRAY_CLASS, WINDOW_CLASS, tray};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -562,7 +563,24 @@ fn the_safety_and_general_settings_count_at_once() {
     page(3);
     // SAFETY: a control of the program under test.
     let enabled = |id: i32| unsafe { IsWindowEnabled(control(id)) }.as_bool();
-    assert!(!enabled(DRIVE) && enabled(CONFIRM), "drive can not be switched on yet");
+    assert!(enabled(DRIVE) && enabled(CONFIRM));
+    // The switch only asks. A no, and a yes that comes at once, keep it off.
+    let consent = |on: bool| file().contains(&format!(r#""drive_consent": {on}"#));
+    assert!(consent(false));
+    for answer in [DRIVE_NO, DRIVE_YES] {
+        post(control(DRIVE), BM_CLICK, 0, 0);
+        post(control(answer), BM_CLICK, 0, 0);
+        std::thread::sleep(Duration::from_millis(900));
+        assert!(consent(false), "{answer}");
+    }
+    // The question of the second round is still there.
+    post(control(DRIVE_YES), BM_CLICK, 0, 0);
+    until("the consent in the file", || consent(true).then_some(()));
+    assert!(file().contains(r#""mode": "dry-run""#), "a consent changes no mode");
+    std::thread::sleep(Duration::from_millis(300));
+    post(control(DRIVE), BM_CLICK, 0, 0);
+    until("the consent taken back", || consent(false).then_some(()));
+    std::thread::sleep(Duration::from_millis(300));
     post(control(CONFIRM), BM_CLICK, 0, 0);
     until("asking less in the file", || {
         file().contains(r#""confirm_risky": false"#).then_some(())

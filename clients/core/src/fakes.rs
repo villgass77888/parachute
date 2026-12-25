@@ -11,7 +11,7 @@ use crate::draw::board::{Item, Rect, holds};
 use crate::draw::place::{Font, Screen, TextMeasure};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
-use crate::protocol::{AxElement, DisplayInfo, Mode};
+use crate::protocol::{AxElement, DisplayInfo, Mode, Point};
 
 /// 1280x800 JPEG: white, a blue button-sized block in the middle.
 pub const FIXTURE_JPEG: &[u8] = include_bytes!("../fixtures/frame.jpg");
@@ -153,6 +153,8 @@ pub struct FakeInput {
     /// Every release, with what it let go of.
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
+    pub pointer: Rc<RefCell<Option<Point>>>,
+    pub frontmost: Rc<RefCell<Option<TargetBinding>>>,
 }
 
 impl Input for FakeInput {
@@ -186,6 +188,12 @@ impl Input for FakeInput {
     }
     fn held(&self) -> Vec<String> {
         self.held.borrow().names()
+    }
+    fn pointer(&self) -> Option<Point> {
+        *self.pointer.borrow()
+    }
+    fn frontmost(&self) -> Option<TargetBinding> {
+        *self.frontmost.borrow()
     }
     fn release_all(&mut self) -> Result<Vec<String>, String> {
         let ups = self.held.borrow().release_events();
@@ -230,6 +238,8 @@ pub struct FakeHandles {
     pub held: Rc<RefCell<Held>>,
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
+    pub pointer: Rc<RefCell<Option<Point>>>,
+    pub frontmost: Rc<RefCell<Option<TargetBinding>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
     pub password_managers: Rc<RefCell<Vec<[f64; 4]>>>,
     pub plans: Rc<RefCell<Vec<CapturePlan>>>,
@@ -349,6 +359,8 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         held: input.held.clone(),
         released: input.released.clone(),
         fail_after: input.fail_after.clone(),
+        pointer: input.pointer.clone(),
+        frontmost: input.frontmost.clone(),
         alive: probe.alive.clone(),
         password_managers: capture.password_managers.clone(),
         plans: capture.plans.clone(),

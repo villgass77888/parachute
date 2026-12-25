@@ -244,8 +244,9 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(mut settings: Settings) -> Self {
-        // Drive is not built yet, whatever the file says.
-        if settings.mode == Mode::Drive {
+        // Whatever the file says.
+        let no_drive = session::no_drive(&settings).filter(|_| settings.mode == Mode::Drive);
+        if no_drive.is_some() {
             settings.mode = Mode::DryRun;
         }
         Shell {
@@ -259,7 +260,7 @@ impl Shell {
             failed: None,
             dead: None,
             open_key_set: false,
-            problem: None,
+            problem: no_drive.map(session::dry_run_instead),
             pending: None,
             key_field: false,
             drawing_paused: false,
@@ -406,7 +407,9 @@ impl Shell {
             Event::Menu(Command::Settings) => vec![Effect::OpenSettings],
             Event::SettingsChanged(settings, change) => {
                 let effects = self.changed(change);
-                self.settings = Shell::new(*settings).settings;
+                let new = Shell::new(*settings);
+                self.settings = new.settings;
+                self.problem = new.problem.or(self.problem.take());
                 [effects, vec![Effect::ShowIcon, Effect::CheckConsent]].concat()
             }
             Event::KeysChanged(change) => self.changed(change),
@@ -620,9 +623,10 @@ impl Shell {
             Command::Stop => self.running(),
             // A drawing can still be there when the task is over.
             Command::ClearDrawings | Command::PauseDrawing => self.settings.draw,
-            // Drive has its own consent step, which is not built yet. The
-            // mode of a running task never changes under it.
-            Command::Mode(mode) => mode != Mode::Drive && !self.running(),
+            // The mode of a running task never changes under it.
+            Command::Mode(mode) => {
+                !self.running() && (mode != Mode::Drive || session::no_drive(&self.settings).is_none())
+            }
         }
     }
 
@@ -647,7 +651,8 @@ impl Shell {
         };
         let modes = MODES.map(|mode| {
             let label = match mode {
-                Mode::Drive => "Drive (needs consent)",
+                Mode::Drive if !self.settings.drive_consent => "Drive (needs consent)",
+                Mode::Drive if !self.allows(Command::Mode(mode)) => "Drive (not available)",
                 other => mode_name(other),
             };
             self.item(label, Command::Mode(mode))
@@ -869,6 +874,7 @@ mod tests {
             ..Settings::default()
         });
         assert_eq!(drive.mode(), Mode::DryRun, "not built yet");
+        assert!(drive.view().problem.unwrap().ends_with("Dry-run is used instead."));
     }
 
     #[test]

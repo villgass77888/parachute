@@ -45,7 +45,9 @@ Right-click the tray icon and choose Settings.
   again. Parachute does not try a key out when you save it.
 - **Sharing:** the full screen or one app, whether password managers are blacked
   out, and "Forget what I agreed to".
-- **Safety:** whether it asks before risky steps, and how long a question waits.
+- **Safety:** whether it asks before risky steps, how long a question waits, and
+  the consent to Drive. The switch opens a page that says what Drive does; only
+  the yes there counts. Drive itself is not part of this version yet.
 - **General:** the shortcuts, starting at sign-in (off unless you turn it on), and
   whether Parachute starts its own brain or uses one you started on port 8765.
 

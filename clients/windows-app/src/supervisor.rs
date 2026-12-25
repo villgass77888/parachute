@@ -76,6 +76,8 @@ pub struct Setup {
     pub confirm: (bool, u64),
     pub hide_password_managers: bool,
     pub draw: bool,
+    /// The consent to drive, when these settings choose Drive.
+    pub drive: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,7 +101,7 @@ pub fn change(old: &Setup, new: &Setup, accepted: bool) -> Change {
     } else if !old.launch.same_brain(&new.launch) {
         Change::Restart
     } else if (old.mode, old.capture, &old.display, old.confirm) != (new.mode, new.capture, &new.display, new.confirm)
-        || (old.hide_password_managers, old.draw) != (new.hide_password_managers, new.draw)
+        || (old.hide_password_managers, old.draw, old.drive) != (new.hide_password_managers, new.draw, new.drive)
         || app(old) != app(new)
     {
         Change::Reconnect
@@ -527,6 +529,7 @@ mod tests {
             confirm: (true, 3),
             hide_password_managers: false,
             draw: true,
+            drive: true,
         };
         let after = |f: &dyn Fn(&mut Setup)| {
             let mut new = old.clone();
@@ -545,6 +548,11 @@ mod tests {
         assert_eq!(after(&|s| s.confirm = (false, 3)), Change::Reconnect);
         assert_eq!(after(&|s| s.confirm = (true, 4)), Change::Reconnect);
         assert_eq!(after(&|s| s.draw = false), Change::Reconnect);
+        assert_eq!(
+            after(&|s| s.drive = false),
+            Change::Reconnect,
+            "the consent is taken back"
+        );
         assert_eq!(after(&|s| s.hide_password_managers = true), Change::Reconnect);
         assert_eq!(after(&|s| s.own_brain = false), Change::Ask, "never the one that runs");
         let restart = |s: &mut Setup| {

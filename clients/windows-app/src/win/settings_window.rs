@@ -7,7 +7,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Instant;
 
+use freefall_client_core::protocol::Mode;
 use freefall_windows::secret::wipe;
 use freefall_windows::win::capture;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -27,10 +29,12 @@ use super::paint::{self, Button, Look};
 use super::tray::Icon;
 use super::window::{self, Spec, Window};
 use crate::consent;
+use crate::first_run::SETTLE;
 use crate::hotkey;
 use crate::models::{CHECKS, Form, PROVIDERS, keys};
 use crate::screens;
 use crate::secrets::{Secret, SecretStore};
+use crate::session::DRIVE_READY;
 use crate::settings::{CONFIRM_WAIT_S, Capture, Display, Settings};
 use crate::theme::Style;
 
@@ -68,6 +72,8 @@ pub const CONFIRM: i32 = 410;
 pub const WAIT: i32 = 411;
 pub const DRIVE: i32 = 412;
 pub const DRAW: i32 = 413;
+pub const DRIVE_YES: i32 = 414;
+pub const DRIVE_NO: i32 = 415;
 pub const OPEN_KEY: i32 = 420;
 pub const STOP_KEY: i32 = 421;
 pub const SHORTCUTS: i32 = 422;
@@ -122,6 +128,8 @@ struct Open {
     entering: Cell<Option<usize>>,
     /// "Delete all" was pressed once.
     sure: Cell<bool>,
+    /// Since when the question before Drive is there.
+    asks_drive: Cell<Option<Instant>>,
     apps: RefCell<Vec<String>>,
     /// What the list of screens shows.
     screens: RefCell<Vec<(Display, String)>>,
@@ -167,6 +175,7 @@ pub fn open(host: Host) -> Result<(), String> {
         form: RefCell::new(form),
         entering: Cell::new(None),
         sure: Cell::new(false),
+        asks_drive: Cell::new(None),
         apps: RefCell::default(),
         screens: RefCell::default(),
         retyped: RefCell::default(),
@@ -270,6 +279,7 @@ impl Open {
             Page::Model => self.model_page(&mut rows),
             Page::Keys => self.keys_page(&mut rows),
             Page::Sharing => self.sharing_page(&mut rows),
+            Page::Safety if self.asks_drive.get().is_some() => self.drive_page(&mut rows),
             Page::Safety => self.safety_page(&mut rows),
             Page::General => self.general_page(&mut rows),
         }
@@ -538,12 +548,49 @@ impl Open {
         self.choice(
             rows,
             "Let Parachute use my mouse and keyboard",
-            false,
+            s.drive_consent,
             DRIVE,
-            "Not ready yet. Until then Parachute works in the background, in one app that you pick.",
+            if !s.auto_start_brain {
+                "Only with the brain that Parachute starts itself: see General."
+            } else if DRIVE_READY {
+                "For apps that do not work in the background. Pressing Esc twice stops it."
+            } else {
+                "You can decide this now, but Drive itself is not part of this version yet."
+            },
         );
-        self.controls.disable(DRIVE);
+        // A yes can always be taken back.
+        if !s.auto_start_brain && !s.drive_consent {
+            self.controls.disable(DRIVE);
+        }
         rows.space(4);
+    }
+
+    /// The question before Drive. Only its yes gives the consent.
+    fn drive_page(&self, rows: &mut Rows) {
+        rows.text(Style::Heading, "Let Parachute use your mouse and keyboard?");
+        rows.space(12);
+        for text in [
+            "In Drive, Parachute moves your own mouse pointer and types with your own keyboard, in the app you share. \
+             You cannot use them for something else while it works.",
+            "To stop it, press Esc twice, or just use your mouse or keyboard. Parachute lets go at once.",
+            "Esc may not reach Parachute while a program that runs as administrator is in front. Switch to another \
+             window first, then press Esc twice.",
+            "Its questions stay: it still asks you before risky steps.",
+        ] {
+            rows.text(Style::Body, text);
+            rows.space(12);
+        }
+        rows.text(
+            Style::Muted,
+            "It is off until you say yes, and you can switch it off here at any time.",
+        );
+        rows.space(20);
+        let r = rows.rect(0, 120, 34);
+        self.controls.button(rows.look, Button::Plain, "Not now", DRIVE_NO, r);
+        let r = rows.rect(132, 200, 34);
+        self.controls
+            .button(rows.look, Button::Main, "Yes, allow Drive", DRIVE_YES, r);
+        rows.space(34);
     }
 
     fn general_page(&self, rows: &mut Rows) {
@@ -719,6 +766,7 @@ impl Open {
             PAGE..PROVIDER => {
                 self.leave_key();
                 self.sure.set(false);
+                self.asks_drive.set(None);
                 if let Some((page, _)) = PAGES.get((id - PAGE) as usize) {
                     self.page.set(*page);
                 }
@@ -752,6 +800,15 @@ impl Open {
                 }
             }
             SHORTCUTS => self.save_shortcuts(),
+            DRIVE_NO => self.asks_drive.set(None),
+            DRIVE_YES => {
+                // The second click of a double click is no yes.
+                if self.asks_drive.get().is_none_or(|since| since.elapsed() < SETTLE) {
+                    return;
+                }
+                self.asks_drive.set(None);
+                self.change(|s| s.drive_consent = true);
+            }
             FORGET => {
                 let result = (self.host.forget)();
                 self.say(result.map(|()| "Forgotten. Parachute asks again before anything is sent.".into()));
@@ -759,6 +816,9 @@ impl Open {
             _ => {}
         }
         self.layout();
+        if id == DRIVE && self.asks_drive.get().is_some() {
+            self.controls.focus(DRIVE_NO);
+        }
     }
 
     fn post(&self, id: i32) {
@@ -803,6 +863,20 @@ impl Open {
                 self.post(NOTHING);
             }
             (ONE_APP, BN_CLICKED) => self.post(APP),
+            (DRIVE, BN_CLICKED) => {
+                if self.controls.checked(DRIVE) {
+                    // Nothing is kept yet: the question comes first.
+                    self.asks_drive.set(Some(Instant::now()));
+                } else {
+                    self.change(|s| {
+                        s.drive_consent = false;
+                        if s.mode == Mode::Drive {
+                            s.mode = Mode::DryRun;
+                        }
+                    });
+                }
+                self.post(DRIVE);
+            }
             (HIDE | CONFIRM | DRAW | OWN_BRAIN | SIGN_IN, BN_CLICKED) => {
                 let on = self.controls.checked(id);
                 self.change(|s| match id {
@@ -848,6 +922,7 @@ extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
         WM_COMMAND => match told(wparam, &open.controls) {
             Told::Pressed(id) => open.post(id),
             Told::Escape if open.entering.get().is_some() => open.post(ENTRY_LEAVE),
+            Told::Escape if open.asks_drive.get().is_some() => open.post(DRIVE_NO),
             Told::Escape => close(),
             Told::Other(id, code) => open.other(id, code),
         },
