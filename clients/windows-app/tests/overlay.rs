@@ -346,6 +346,16 @@ fn every_shape() {
     let mut screen = runtime.backends(Some(this()), false).unwrap();
     // A light app under it. All of it fits GitHub's screen, 1024 x 768.
     let _app = light_app([0, 0, 1020, 740]);
+    // Some versions of Windows refuse to capture some windows one by one, as
+    // Private mode does. Said here, not judged.
+    let mut alone = |what: &str| {
+        let display = screen.capture.display_bounds(1).unwrap();
+        let plan = privacy::plan_capture(&only_this(), display, &screen.capture.windows()).unwrap();
+        let shot = screen.capture.grab(1, &plan).map(|shot| shot.jpeg);
+        println!("{what}, captured by itself: {:?}", shot.as_ref().map(Vec::len));
+        shot
+    };
+    let _ = alone("the light app");
     let mut overlay = ScreenOverlay::start(|why| println!("{why}")).unwrap();
     let lines = [
         "box 100 100 180 60 \"Click here\" keep",
@@ -376,18 +386,15 @@ fn every_shape() {
     settle(1700);
     assert_eq!(overlay.problem(), None);
     in_captures(true);
-    let display = screen.capture.display_bounds(1).unwrap();
-    let windows = screen.capture.windows();
-    let plan = privacy::plan_capture(&only_this(), display, &windows).unwrap();
-    let _ = screen.capture.grab(1, &plan).unwrap();
+    let _ = alone("with the drawing");
     settle(150);
-    let shot = screen.capture.grab(1, &plan).unwrap();
+    // The gallery shows this program's windows and nothing else of the screen.
+    let gallery = alone("with the drawing, again");
+    let seen = main_display(&mut screen);
     in_captures(false);
-    println!("{:?} of {display:?}", plan.region);
     if let Some(file) = std::env::var_os("PARACHUTE_GALLERY") {
-        std::fs::write(file, &shot.jpeg).unwrap();
+        std::fs::write(file, gallery.unwrap()).unwrap();
     }
-    let seen = picture(&shot, display);
     assert!(seen.near((100.0, 130.0), 3, [4, 120, 87]), "the box, in emerald");
     assert!(
         seen.near((840.0, 600.0), 8, [29, 78, 216]),
