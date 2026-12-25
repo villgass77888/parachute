@@ -248,6 +248,7 @@ impl Glass {
             style: WS_POPUP | WS_SYSMENU | WS_CLIPCHILDREN,
             ex_style: ex_style | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
             rect,
+            owner: None,
         })
         .unwrap();
         assert!(window.excluded());
@@ -396,6 +397,7 @@ fn magenta_block(rect: [i32; 4]) -> Window {
         style: WS_POPUP,
         ex_style: WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
         rect,
+        owner: None,
     })
     .unwrap();
     in_captures(block.hwnd, true);
@@ -637,6 +639,7 @@ fn what_is_behind_a_card_that_is_never_active() {
         style: WS_POPUP,
         ex_style: WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
         rect: CARD,
+        owner: None,
     })
     .unwrap();
     // SAFETY: a queue and objects of this thread that release themselves.

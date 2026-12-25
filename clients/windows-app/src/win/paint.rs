@@ -20,7 +20,7 @@ fn color(c: Rgb) -> COLORREF {
 }
 
 /// The user's colours when high contrast is on.
-fn high_contrast() -> Option<SystemColors> {
+pub fn high_contrast() -> Option<SystemColors> {
     let mut hc = HIGHCONTRASTW {
         cbSize: size_of::<HIGHCONTRASTW>() as u32,
         ..Default::default()

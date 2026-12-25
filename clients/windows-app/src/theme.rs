@@ -160,12 +160,14 @@ pub enum Theme {
     Light,
 }
 
-/// Size, line height and weight of a kind of text, at 96 DPI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A kind of text, at 96 DPI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Type {
     pub size: i32,
     pub line: i32,
     pub weight: i32,
+    /// Between two letters, in tenths.
+    pub tracking: i32,
 }
 
 /// The kinds of text on glass.
@@ -263,9 +265,14 @@ impl Glass {
             n.map(|n| n as i32).ok_or(missing(name))
         };
         let kind = |name: &str| {
-            let v: Option<[i32; 3]> = serde_json::from_value(all["type"][name].clone()).ok();
-            v.map(|[size, line, weight]| Type { size, line, weight })
-                .ok_or(missing(name))
+            let v: Option<[i32; 4]> = serde_json::from_value(all["type"][name].clone()).ok();
+            v.map(|[size, line, weight, tracking]| Type {
+                size,
+                line,
+                weight,
+                tracking,
+            })
+            .ok_or(missing(name))
         };
         Ok(Glass {
             tint: color("tint")?,

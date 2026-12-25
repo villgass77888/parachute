@@ -239,6 +239,7 @@ pub fn run(open: bool) -> Result<(), String> {
         style: WS_POPUP,
         ex_style: WS_EX_TOOLWINDOW,
         rect: [0; 4],
+        owner: None,
     })?;
     // SAFETY: static names.
     let (taskbar_created, show) = unsafe {

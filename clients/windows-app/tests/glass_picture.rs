@@ -1,0 +1,233 @@
+//! The glass look as it is really painted, looked at point by point. No window
+//! and no screen: this runs with every other test.
+#![cfg(windows)]
+
+#[path = "common/picture.rs"]
+mod picture;
+
+use freefall_windows_app::glass::{Device, Icon};
+use freefall_windows_app::theme::{Glass, Paint, Rgb, SystemColors, Theme, contrast};
+use freefall_windows_app::win::glass::{Brush, Card, Devices, Glowing, REACH, Shape, grain, plain_card};
+use freefall_windows_app::win::letters::{Fit, Letters};
+use picture::Picture;
+use windows::Win32::Graphics::Direct2D::{ID2D1Brush, ID2D1DeviceContext};
+
+/// Of the cards here, at 96 DPI.
+const SIZE: (f32, f32) = (440.0, 300.0);
+const EVERY: [(Theme, bool); 4] = [
+    (Theme::Dark, false),
+    (Theme::Dark, true),
+    (Theme::Light, false),
+    (Theme::Light, true),
+];
+
+/// With a graphics card, if there is one, and without.
+fn devices() -> Vec<Devices> {
+    let both = [Device::Software, Device::Hardware];
+    let all: Vec<_> = both.into_iter().filter_map(|d| Devices::of(d).ok()).collect();
+    assert!(!all.is_empty());
+    all
+}
+
+fn rgb([b, g, r, _]: [u8; 4]) -> Rgb {
+    Rgb(r, g, b)
+}
+
+fn card(d: &Devices, theme: Theme, live: bool, dpi: u32) -> Picture {
+    let scale = |v: f32| (v * dpi as f32 / 96.0) as u32;
+    let card = Card {
+        shape: Shape([0.0, 0.0, SIZE.0, SIZE.1], 28.0),
+        theme,
+        live,
+        alone: false,
+    };
+    Picture::draw(d, (scale(SIZE.0), scale(SIZE.1)), dpi, |dc| card.paint(dc, &grain(dc)?))
+}
+
+#[test]
+fn text_can_be_read_at_every_point_of_a_card() {
+    for d in devices() {
+        for (theme, live) in EVERY {
+            for dpi in [96, 144] {
+                let (g, p) = (Glass::get(theme), card(&d, theme, live, dpi));
+                assert_eq!(p.at(0, 0), [0; 4], "a corner is not part of it");
+                // No text is this near to the edge.
+                for y in 4..p.height - 4 {
+                    for x in 4..p.width - 4 {
+                        let point = p.at(x, y);
+                        let in_corner = x.min(p.width - 1 - x) + y.min(p.height - 1 - y) < 40;
+                        if in_corner {
+                            continue;
+                        }
+                        assert_eq!(point[3], 255, "nothing shows through at {x} {y}");
+                        for text in [g.text, g.muted] {
+                            let c = contrast(text, rgb(point));
+                            assert!(c >= 4.5, "{theme:?} live {live} at {x} {y}: {c:.2} on {point:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_card_is_lit_from_one_corner_and_warm_only_while_live() {
+    for d in devices() {
+        for theme in [Theme::Dark, Theme::Light] {
+            let (still, live) = (card(&d, theme, false, 96), card(&d, theme, true, 96));
+            let (right, bottom) = (still.width - 40, still.height - 30);
+            let green = |p: [u8; 4]| i32::from(p[1]) - i32::from(p[2]);
+            let (lit, dim) = (green(still.at(40, 30)), green(still.at(right, bottom)));
+            // The light card has a white sheen over most of it.
+            let more = if theme == Theme::Dark { 8 } else { 2 };
+            assert!(lit >= dim + more, "{theme:?}: {lit} and {dim}");
+            assert!(
+                green(live.at(right, bottom)) + 8 < green(still.at(right, bottom)),
+                "{theme:?}"
+            );
+            assert_eq!(live.at(40, 100), still.at(40, 100), "{theme:?}");
+        }
+    }
+}
+
+fn light(d: &Devices, theme: Theme, live: bool, half: bool) -> Picture {
+    let side = |v: f32| v as u32 + 2 * REACH as u32;
+    let glow = Glowing {
+        card: SIZE,
+        radius: 28.0,
+        theme,
+        live,
+        half,
+    };
+    Picture::draw(d, (side(SIZE.0), side(SIZE.1)), 96, |dc| glow.paint(dc))
+}
+
+#[test]
+fn the_light_is_around_the_card_and_never_on_it() {
+    let reach = REACH as usize;
+    for d in devices() {
+        for (theme, live) in EVERY {
+            let p = light(&d, theme, live, false);
+            for y in reach + 1..p.height - reach - 1 {
+                for x in reach + 1..p.width - reach - 1 {
+                    let from_corner = |v: usize, all: usize| (v - reach).min(all - reach - 1 - v);
+                    if from_corner(x, p.width) + from_corner(y, p.height) >= 28 {
+                        assert_eq!(p.at(x, y), [0; 4], "{theme:?} on the card at {x} {y}");
+                    }
+                }
+            }
+            assert!(p.at(reach + 20, reach - 20)[3] > 40, "{theme:?}: it is there");
+            // It ends before its window does: no straight edge is seen.
+            let (right, bottom) = (p.width - 1, p.height - 1);
+            let edge = (0..=right).flat_map(|x| [(x, 0), (x, bottom)]);
+            let edge = edge.chain((0..=bottom).flat_map(|y| [(0, y), (right, y)]));
+            let most = edge.map(|(x, y)| p.at(x, y)[3]).max().unwrap();
+            assert!(most <= 3, "{theme:?} live {live}: {most} at the edge");
+        }
+    }
+}
+
+/// Without a wait between two steps a graphics driver mixed them up in three
+/// of four pictures.
+#[test]
+fn the_same_light_is_the_same_each_time_and_half_is_half() {
+    for d in devices() {
+        // Above the card, where there is no shadow to speak of.
+        let strength = |half| {
+            let p = light(&d, Theme::Dark, false, half);
+            i32::from(p.at(REACH as usize + 20, REACH as usize - 30)[3])
+        };
+        let whole = strength(false);
+        for _ in 0..12 {
+            assert!((strength(false) - whole).abs() <= 1, "{:?}", d.kind);
+            assert!((strength(true) * 2 - whole).abs() <= 12, "{:?}", d.kind);
+        }
+    }
+}
+
+#[test]
+fn high_contrast_shows_only_the_users_colours() {
+    let colors = SystemColors {
+        window: Rgb(0, 0, 0),
+        window_text: Rgb(255, 255, 0),
+        highlight: Rgb(0, 0, 255),
+        highlight_text: Rgb(255, 255, 255),
+    };
+    for d in devices() {
+        let p = Picture::draw(&d, (200, 100), 96, |dc| {
+            plain_card(dc, [0.0, 0.0, 200.0, 100.0], &colors)
+        });
+        assert_eq!(
+            (rgb(p.at(100, 50)), rgb(p.at(100, 1))),
+            (colors.window, colors.window_text)
+        );
+        let mut inside = (12..88).flat_map(|y| (12..188).map(move |x| (x, y)));
+        assert!(inside.all(|(x, y)| rgb(p.at(x, y)) == colors.window));
+    }
+}
+
+#[test]
+fn text_has_the_size_the_design_gives_it() {
+    let (letters, t) = (Letters::new().unwrap(), &Glass::get(Theme::Dark).types);
+    for kind in [
+        t.display,
+        t.title,
+        t.heading,
+        t.body,
+        t.field,
+        t.sub,
+        t.caption,
+        t.label,
+        t.button,
+        t.button_small,
+    ] {
+        let (short, one) = letters.measure("Parachute", kind, 1000).unwrap();
+        let (long, _) = letters.measure("Parachute Parachute", kind, 1000).unwrap();
+        assert_eq!(one, kind.line, "{kind:?}");
+        assert!(long > 2 * short - 4, "{kind:?}: {short} and {long}");
+        let wrapped = letters.measure("Parachute Parachute", kind, short + 6).unwrap();
+        assert_eq!(wrapped.1, 2 * kind.line, "{kind:?}");
+        assert_eq!(letters.measure("", kind, 100).unwrap().1, kind.line);
+    }
+}
+
+#[test]
+fn letters_and_every_icon_are_drawn_inside_their_box() {
+    let (letters, g) = (Letters::new().unwrap(), Glass::get(Theme::Dark));
+    for d in devices() {
+        let inked = |draw: &dyn Fn(&ID2D1DeviceContext, &ID2D1Brush) -> windows::core::Result<()>| {
+            let ink = Paint {
+                rgb: g.text,
+                alpha: 1000,
+            };
+            let p = Picture::draw(&d, (120, 60), 96, |dc| draw(dc, &Brush(dc).solid(ink)?));
+            let places = (0..60).flat_map(|y| (0..120).map(move |x| (x, y)));
+            places.filter(|(x, y)| p.at(*x, *y)[3] > 60).collect::<Vec<_>>()
+        };
+        let inside = |all: &[(usize, usize)], [x, y, w, h]: [usize; 4]| {
+            all.iter()
+                .all(|p| (x..x + w).contains(&p.0) && (y..y + h).contains(&p.1))
+        };
+        for icon in Icon::ALL {
+            assert!(letters.knows(icon).unwrap(), "{icon:?}");
+            let all = inked(&|dc, ink| letters.icon(dc, icon, 18.0, [40.0, 10.0, 40.0, 40.0], ink));
+            assert!(
+                all.len() > 8 && inside(&all, [48, 18, 24, 24]),
+                "{icon:?}: {}",
+                all.len()
+            );
+        }
+        for fit in [Fit::Cut, Fit::Middle] {
+            let long = "A sentence that is much too long for this box";
+            let all = inked(&|dc, ink| letters.draw(dc, long, g.types.body, fit, [10.0, 10.0, 90.0, 20.0], ink));
+            assert!(all.len() > 80 && inside(&all, [9, 10, 92, 20]), "{fit:?}");
+        }
+        let all = inked(&|dc, ink| letters.draw(dc, "OK", g.types.button, Fit::Middle, [0.0, 0.0, 120.0, 60.0], ink));
+        let (left, right) = (
+            all.iter().map(|p| p.0).min().unwrap(),
+            all.iter().map(|p| p.0).max().unwrap(),
+        );
+        assert!((left + right).abs_diff(119) <= 2, "in the middle: {left} to {right}");
+    }
+}

@@ -175,6 +175,7 @@ pub fn open(host: Host) -> Result<(), String> {
         style: STYLE,
         ex_style: WINDOW_EX_STYLE(0),
         rect: [0; 4],
+        owner: None,
     })?;
     let at = window::pointer_monitor();
     let form = Form::new(&(host.settings)());

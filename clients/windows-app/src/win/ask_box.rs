@@ -141,6 +141,7 @@ pub fn create(host: Host) -> Result<(), String> {
         style: STYLE,
         ex_style: WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         rect: [0; 4],
+        owner: None,
     })?;
     // SAFETY: our own window.
     let dpi = unsafe { GetDpiForWindow(window.hwnd) };
