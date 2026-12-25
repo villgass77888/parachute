@@ -5,6 +5,7 @@
 use std::time::{Duration, Instant};
 
 use freefall_client_core::confirm;
+use freefall_client_core::draw::text::unseen;
 use freefall_windows::keys::EXTRA_INFO;
 
 use crate::filter;
@@ -168,11 +169,7 @@ const END: usize = 120;
 /// The summary for the screen. It names what it leaves out, and shows what
 /// could turn or hide text as a dot.
 pub fn readable(summary: &str) -> String {
-    let hides = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
-    };
-    let clean: Vec<char> = summary.chars().map(|c| if hides(c) { '\u{B7}' } else { c }).collect();
+    let clean: Vec<char> = summary.chars().map(|c| if unseen(c) { '\u{B7}' } else { c }).collect();
     if clean.len() <= START + END {
         return clean.into_iter().collect();
     }

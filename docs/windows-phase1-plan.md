@@ -317,7 +317,7 @@ silently drops the Windows branches in core and the `platform` field.
    .venv\Scripts\python.exe scripts\ci\gate.py leaks
    .venv\Scripts\python.exe scripts\ci\gate.py conflicts
    ```
-   Baseline to hold: 579 Rust tests pass (since PR 15), clippy clean.
+   Baseline to hold: 586 Rust tests pass (since PR 16), clippy clean.
    - **Linux view** (needs yes C once: `rustup target add
      x86_64-unknown-linux-gnu --toolchain 1.98.1`). For every PR that
      touches `clients/core`, `clients/protocol`, `clients/linux` or the new
@@ -1044,6 +1044,8 @@ off); the Drive section, greyed out until PR 26.
 **Tests.** The Run value's quoting. The change-to-effect table grows.
 
 ### PR 16: Draw model A: parser and client checks
+
+**Built**, in review. Results in the progress log.
 
 **Goal.** A typed parser for every drawing line, tested on any OS.
 
