@@ -74,6 +74,8 @@ pub struct Setup {
     pub display: Display,
     /// Ask before risky steps, and how long.
     pub confirm: (bool, u64),
+    pub hide_password_managers: bool,
+    pub draw: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +99,7 @@ pub fn change(old: &Setup, new: &Setup, accepted: bool) -> Change {
     } else if !old.launch.same_brain(&new.launch) {
         Change::Restart
     } else if (old.mode, old.capture, old.display, old.confirm) != (new.mode, new.capture, new.display, new.confirm)
+        || (old.hide_password_managers, old.draw) != (new.hide_password_managers, new.draw)
         || app(old) != app(new)
     {
         Change::Reconnect
@@ -522,6 +525,8 @@ mod tests {
             private_app: None,
             display: Display::Auto,
             confirm: (true, 3),
+            hide_password_managers: false,
+            draw: true,
         };
         let after = |f: &dyn Fn(&mut Setup)| {
             let mut new = old.clone();
@@ -539,6 +544,8 @@ mod tests {
         assert_eq!(after(&|s| s.display = Display::Number(2)), Change::Reconnect);
         assert_eq!(after(&|s| s.confirm = (false, 3)), Change::Reconnect);
         assert_eq!(after(&|s| s.confirm = (true, 4)), Change::Reconnect);
+        assert_eq!(after(&|s| s.draw = false), Change::Reconnect);
+        assert_eq!(after(&|s| s.hide_password_managers = true), Change::Reconnect);
         assert_eq!(after(&|s| s.own_brain = false), Change::Ask, "never the one that runs");
         let restart = |s: &mut Setup| {
             s.mode = Mode::Guide;

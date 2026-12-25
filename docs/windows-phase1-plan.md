@@ -317,7 +317,7 @@ silently drops the Windows branches in core and the `platform` field.
    .venv\Scripts\python.exe scripts\ci\gate.py leaks
    .venv\Scripts\python.exe scripts\ci\gate.py conflicts
    ```
-   Baseline to hold: 632 Rust tests pass (since PR 21), clippy clean.
+   Baseline to hold: 638 Rust tests pass (since PR 22), clippy clean.
    - **Linux view** (needs yes C once: `rustup target add
      x86_64-unknown-linux-gnu --toolchain 1.98.1`). For every PR that
      touches `clients/core`, `clients/protocol`, `clients/linux` or the new
@@ -1214,6 +1214,8 @@ with real drawings.
 injects input, and is never composited into a Private-mode frame.
 
 ### PR 22: pointing and drawing switched on
+
+**Built**, in review. Results in the progress log.
 
 **Goal.** Milestone 3.
 

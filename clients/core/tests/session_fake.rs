@@ -1674,6 +1674,7 @@ fn draw_lines_say_why_they_are_refused() {
         );
     }
     assert_eq!(o.shown.take().len(), 3);
+    assert_eq!(c.pointed, ["Done"], "the answer is read in the ask box");
     let refused = |brain: &mut Brain, c: &mut _, line: &str| {
         let r = one(brain, c, line);
         r["error"].as_str().unwrap_or_else(|| panic!("{line}: {r}")).to_string()

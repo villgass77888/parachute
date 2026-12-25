@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
+use freefall_client_core::backend::Overlay;
 use freefall_client_core::driver::{self, Driver, Hooks, OpenError};
 use freefall_client_core::privacy::CaptureScope;
 use freefall_client_core::protocol::Mode;
@@ -19,6 +20,7 @@ use crate::brain_log::Log;
 use crate::consent::Consent;
 use crate::session::{self, Connect, Job, Msg, Scope, Sessions, Told};
 use crate::supervisor::{self, ASKED, Event, Ready, RealHost, Supervisor};
+use crate::win::overlay::ScreenOverlay;
 
 const CONNECT_WAIT: Duration = Duration::from_secs(5);
 /// The window side never waits longer for the session thread.
@@ -31,15 +33,32 @@ const BRAIN_WAIT: Duration = Duration::from_secs(3);
 pub struct Real {
     runtime: Runtime,
     consent_file: PathBuf,
+    log: Write,
 }
+
+/// Writes a line to the log, from any thread.
+pub type Write = Arc<dyn Fn(&str) + Send + Sync>;
 
 impl Real {
     /// On the thread that runs the sessions.
-    pub fn new(consent_file: PathBuf) -> Result<Real, String> {
+    pub fn new(consent_file: PathBuf, log: Write) -> Result<Real, String> {
         Ok(Real {
             runtime: Runtime::new()?,
             consent_file,
+            log,
         })
+    }
+
+    /// What draws for a session. Without one it goes on and shows nothing.
+    fn overlay(&self) -> Option<Box<dyn Overlay>> {
+        let log = self.log.clone();
+        match ScreenOverlay::start(move |line| log(line)) {
+            Ok(overlay) => Some(Box::new(overlay)),
+            Err(why) => {
+                (self.log)(&why);
+                None
+            }
+        }
     }
 }
 
@@ -73,7 +92,9 @@ impl Connect for Real {
             sharing: session::sharing(plan),
             user_events,
         };
-        Driver::open(session::config(plan, scope, ready), transport, backends, None, hooks)
+        // The core uses it only with a brain that proves the app started it.
+        let overlay = plan.draw.then(|| self.overlay()).flatten();
+        Driver::open(session::config(plan, scope, ready), transport, backends, overlay, hooks)
     }
 }
 
@@ -116,14 +137,12 @@ impl Engine {
         };
         let log = Arc::new(Mutex::new(Log::new(folder.join("logs"))));
         let lines = log.clone();
-        let sessions = Sessions::spawn(
-            move || Real::new(consent_file),
-            tell,
-            move |line| {
-                let mut log = lines.lock().unwrap_or_else(PoisonError::into_inner);
-                log.line(&format!("app: {line}"));
-            },
-        );
+        let write: Write = Arc::new(move |line| {
+            let mut log = lines.lock().unwrap_or_else(PoisonError::into_inner);
+            log.line(&format!("app: {line}"));
+        });
+        let shown = write.clone();
+        let sessions = Sessions::spawn(move || Real::new(consent_file, shown), tell, move |line| write(line));
         Engine {
             sessions,
             mail,

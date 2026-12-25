@@ -21,6 +21,9 @@ pub const MODES: [Mode; 4] = [Mode::DryRun, Mode::Background, Mode::Guide, Mode:
 pub enum Command {
     Open,
     Stop,
+    ClearDrawings,
+    /// Off, or on again.
+    PauseDrawing,
     Mode(Mode),
     Settings,
     Quit,
@@ -125,6 +128,10 @@ pub enum Effect {
     },
     /// Pause the countdown of the question, or let it go on.
     Hold(bool),
+    /// Take what the agent drew off the screen.
+    ClearDrawings,
+    /// Let the agent draw nothing for now, or again.
+    PauseDrawing(bool),
     /// Stop request `n`, now.
     StopTask(u64),
     /// Let go of every key and button the agent holds.
@@ -200,6 +207,7 @@ struct Asked {
 /// How the core says that the user's own key or click ended a step.
 const TAKEN_OVER: &str = "interrupted by the user";
 const YOURS: &str = "You used the mouse or the keyboard, so Parachute stopped there.";
+const NOT_DRAWN: &str = "Drawing is paused, so nothing was drawn. The menu of the tray icon turns it on again.";
 const BUSY: &str = "A request is still running. Stop it first.";
 const KEY_OPEN: &str = "Finish the key in Settings first: nothing runs while a key is typed.";
 
@@ -227,6 +235,8 @@ pub struct Shell {
     pending: Option<Request>,
     /// A key is being typed or pasted.
     key_field: bool,
+    /// Until Parachute ends, or the user lets it draw again.
+    drawing_paused: bool,
 }
 
 impl Shell {
@@ -249,6 +259,7 @@ impl Shell {
             problem: None,
             pending: None,
             key_field: false,
+            drawing_paused: false,
         }
     }
 
@@ -374,6 +385,11 @@ impl Shell {
             Event::Menu(command) if !self.allows(command) => Vec::new(),
             Event::Menu(Command::Open) => vec![self.open()],
             Event::Menu(Command::Stop) => self.stop(),
+            Event::Menu(Command::ClearDrawings) => vec![Effect::ClearDrawings],
+            Event::Menu(Command::PauseDrawing) => {
+                self.drawing_paused = !self.drawing_paused;
+                vec![Effect::PauseDrawing(self.drawing_paused)]
+            }
             Event::Menu(Command::Mode(mode)) => {
                 self.settings.mode = mode;
                 vec![Effect::ShowIcon, Effect::SaveSettings, Effect::EndSession]
@@ -548,6 +564,12 @@ impl Shell {
             }
             Report::Step(Ok(())) => {}
             Report::Step(Err(why)) if why.contains(TAKEN_OVER) => p.notes.push(YOURS.into()),
+            // Said once, however often the brain tries.
+            Report::Step(Err(why)) if why.starts_with("draw_paused") => {
+                if !p.notes.iter().any(|n| n == NOT_DRAWN) {
+                    p.notes.push(NOT_DRAWN.into());
+                }
+            }
             Report::Step(Err(why)) => p.notes.push(format!("One step did not work: {why}")),
             Report::NeedsConsent(_) | Report::Done | Report::Stopped | Report::Failed(_) => {
                 return self.ended(report);
@@ -587,6 +609,8 @@ impl Shell {
         match command {
             Command::Open | Command::Settings | Command::Quit => true,
             Command::Stop => self.running(),
+            // A drawing can still be there when the task is over.
+            Command::ClearDrawings | Command::PauseDrawing => self.settings.draw,
             // Drive has its own consent step, which is not built yet. The
             // mode of a running task never changes under it.
             Command::Mode(mode) => mode != Mode::Drive && !self.running(),
@@ -598,7 +622,11 @@ impl Shell {
             label: label.into(),
             command: Some(command),
             enabled: self.allows(command),
-            checked: command == Command::Mode(self.mode()),
+            checked: match command {
+                Command::Mode(mode) => mode == self.mode(),
+                Command::PauseDrawing => self.drawing_paused,
+                _ => false,
+            },
         }
     }
 
@@ -626,6 +654,9 @@ impl Shell {
         }
         entries.extend([
             Entry::Item(self.item("Stop", Command::Stop)),
+            Entry::Line,
+            Entry::Item(self.item("Clear drawings", Command::ClearDrawings)),
+            Entry::Item(self.item("Pause drawing", Command::PauseDrawing)),
             Entry::Line,
             Entry::Submenu(format!("Mode: {}", mode_name(self.mode())), modes.to_vec()),
             Entry::Item(self.item("Settings", Command::Settings)),
@@ -794,6 +825,8 @@ mod tests {
             enabled(&s),
             [
                 Command::Open,
+                Command::ClearDrawings,
+                Command::PauseDrawing,
                 Command::Mode(Mode::DryRun),
                 Command::Mode(Mode::Background),
                 Command::Mode(Mode::Guide),
@@ -922,6 +955,39 @@ mod tests {
         assert_eq!(s.settings().mode, Mode::Guide);
         assert_eq!(s.mode(), Mode::Guide);
         assert_eq!(s.tooltip(), "Parachute: ready. Guide.");
+    }
+
+    #[test]
+    fn drawings_can_be_cleared_and_paused_at_any_time() {
+        let paused = |s: &Shell| {
+            let of = |i: &Item| i.command == Some(Command::PauseDrawing);
+            items(s).into_iter().find(of).unwrap().checked
+        };
+        for running in [false, true] {
+            let mut s = shell(running);
+            assert_eq!(s.on(Event::Menu(Command::ClearDrawings)), [Effect::ClearDrawings]);
+            assert!(!paused(&s));
+            for on in [true, false, true] {
+                assert_eq!(s.on(Event::Menu(Command::PauseDrawing)), [Effect::PauseDrawing(on)]);
+                assert_eq!(paused(&s), on);
+            }
+            assert_eq!(s.running(), running, "the task goes on");
+        }
+        let mut s = shell(true);
+        for _ in 0..2 {
+            let refused = "draw_paused: the user turned drawing off".to_string();
+            s.on(Event::Session(1, Report::Step(Err(refused))));
+        }
+        assert_eq!(s.view().answer, NOT_DRAWN, "once, in plain words");
+        // Switched off in the settings: there is nothing to clear or pause.
+        let mut off = Shell::new(Settings {
+            draw: false,
+            ..Settings::default()
+        });
+        assert_eq!(off.on(Event::Menu(Command::ClearDrawings)), []);
+        assert_eq!(off.on(Event::Menu(Command::PauseDrawing)), []);
+        assert!(!enabled(&off).contains(&Command::PauseDrawing));
+        assert!(!session::plan(off.settings()).unwrap().0.draw);
     }
 
     #[test]

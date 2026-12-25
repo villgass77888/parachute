@@ -7,7 +7,7 @@
 //! |---|---|---|
 //! | without an overlay | acknowledged | acknowledged |
 //! | full screen | the pointer; its label is for the ask box | acknowledged |
-//! | bound to an app (`draw` capability) | the pointer and its label | drawn |
+//! | bound to an app (`draw` capability) | the pointer and its label | drawn; an answer is for the ask box |
 //!
 //! Nothing is drawn over a password field or over another app's window, and a
 //! drawing goes when that may no longer hold ([`Client::check_drawings`]).
@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use super::Client;
 use crate::backend::{Overlay, Pointed};
+use crate::draw::answer::plain;
 use crate::draw::board::{self, DRAW_TIME, Item, LIFE, Placed, Rect, grown, overlap};
 use crate::draw::place::{Screen, covers, draw_time, place, pointer_covers, screen_of};
 use crate::draw::text::{asks_for_secret, unseen};
@@ -265,6 +266,10 @@ impl<T: Transport> Client<T> {
         self.screens = screens;
         overlay.remove(&added.gone);
         overlay.show(&item);
+        if item.drawing.shape == Shape::Answer {
+            // Read in Parachute's own window, never on the screen.
+            self.pointed.extend(item.drawing.text.as_deref().map(plain));
+        }
         Ok(())
     }
 
@@ -378,6 +383,8 @@ impl<T: Transport> Client<T> {
             ids: (!ids.is_empty()).then_some(ids),
             by: Some(by),
         };
+        self.log
+            .push(format!("drawings: {kind:?} by {by:?}, {} of them", items.len()));
         self.send(ev::DRAW_EVENT, &event)
     }
 
