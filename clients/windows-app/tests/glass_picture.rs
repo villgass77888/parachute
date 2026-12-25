@@ -257,6 +257,9 @@ fn one_of_each() -> Vec<Part> {
         (Kind::Dashes(1, 4), "", [160, 4]),
         (Kind::Time(400), "", [160, 4]),
         (Kind::Working, "", [160, 3]),
+        (Kind::Orb(true), "", [32, 32]),
+        (Kind::Orb(false), "", [32, 32]),
+        (Kind::Bars(vec![0, 90, 255, 40]), "", [24, 28]),
         (
             Kind::Text(Font::Body, Ink::Text),
             "Some words that wrap in it",

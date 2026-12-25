@@ -504,6 +504,13 @@ listening state. When it shows "Transcribing" or "Heard: ..." it grows to
 at most 520 wide and the words take the place of the bars; it leaves 2 s
 after "Heard" unless hands-free keeps it.
 
+**As built** (branch `windows/ui-10-mark`): the state word and under it how
+to finish ("Let go to send" or "Press Done to send"), the bars, and one
+button, "Stop listening". Before the microphone is open the orb is grey,
+without a ring, and there are no bars. "Mute" comes with hands-free: with
+push to talk there is nothing to mute. "Transcribing" and "Heard" are said
+in the ask box, not here, because the mark goes when the microphone does.
+
 **Hands-free** (that plan's section 3.5; off by default; a later step). The
 mark is the main surface then, because the ask box is usually closed:
 

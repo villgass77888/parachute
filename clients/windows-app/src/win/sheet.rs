@@ -362,8 +362,11 @@ impl Sheet {
     }
 
     /// What is in a window that has no controls at all: the parts are only
-    /// painted. True when the picture is there.
-    pub fn set_painted(&self, page: Page, states: Vec<State>) -> bool {
+    /// painted. True when the picture is there. `live`: something listens.
+    pub fn set_painted(&self, page: Page, states: Vec<State>, live: bool) -> bool {
+        if self.live.replace(live) != live {
+            self.follow();
+        }
         self.states.replace(Some(states));
         self.page.replace(page);
         self.paint()

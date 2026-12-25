@@ -11,6 +11,9 @@
 #[path = "common/frame.rs"]
 mod frame;
 
+#[path = "common/click.rs"]
+mod click;
+
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -30,6 +33,7 @@ use freefall_windows_app::ask_box::View;
 use freefall_windows_app::pill::Question;
 use freefall_windows_app::secrets::{self, Secret, SecretStore};
 use freefall_windows_app::settings::Settings;
+use freefall_windows_app::shell::Event;
 use freefall_windows_app::voice::Voice;
 use freefall_windows_app::win::mark::{self, MARK_CLASS};
 use freefall_windows_app::win::settings_window::{
@@ -52,13 +56,13 @@ use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{CreateSolidBrush, UpdateWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BM_CLICK, DefWindowProcW, DispatchMessageW, FindWindowExW, GetCursorPos, GetDlgItem, GetForegroundWindow,
-    GetWindowDisplayAffinity, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-    HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetLayeredWindowAttributes, SetWindowDisplayAffinity,
-    SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_EX_STYLE, WM_CHAR, WM_COMMAND, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_OVERLAPPEDWINDOW, WS_POPUP, WindowFromPoint,
+    BM_CLICK, DefWindowProcW, DispatchMessageW, FindWindowExW, GWL_EXSTYLE, GetCursorPos, GetDlgItem,
+    GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SW_SHOWMAXIMIZED,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetLayeredWindowAttributes,
+    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_EX_STYLE, WM_CHAR,
+    WM_COMMAND, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP, WindowFromPoint,
 };
 use windows::core::{Interface, PCWSTR, w};
 
@@ -531,6 +535,41 @@ fn the_ask_box_and_the_question_are_in_no_frame() {
     pill::close();
 }
 
+/// Its button closes the microphone and does nothing else. No microphone is
+/// opened here.
+#[test]
+fn the_mark_has_one_button_and_it_stops_the_listening() {
+    if !real_desktop() {
+        return;
+    }
+    let _runtime = win::Runtime::new().unwrap();
+    let told = Rc::new(RefCell::new(Vec::new()));
+    mark::register().unwrap();
+    mark::create(Box::new({
+        let told = told.clone();
+        move |event| told.borrow_mut().push(event)
+    }))
+    .unwrap();
+    // SAFETY: no arguments.
+    let front = || unsafe { GetForegroundWindow() };
+    let before = front();
+    assert!(mark::show(false, "Press Done to send"));
+    mark::listens();
+    settle();
+    let press = |x: i32, y: i32| {
+        click::click(own_window(MARK_CLASS), POINT { x, y }, 0, &mut settle);
+        settle();
+    };
+    let r = mark::button().unwrap();
+    press(r.left - 60, (r.top + r.bottom) / 2);
+    assert_eq!(told.borrow().len(), 0, "beside it");
+    press((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    assert_eq!(*told.borrow(), [Event::TalkCancelled]);
+    assert!(mark::visible(), "it goes after the microphone, not before");
+    assert_eq!(front(), before, "it takes no keyboard");
+    mark::close();
+}
+
 /// What the settings window did to the app.
 #[derive(Default)]
 struct Told {
@@ -577,8 +616,42 @@ fn open_settings(told: &Rc<Told>, keys: &Rc<secrets::Fake>) -> HWND {
     let flags = SWP_NOSIZE | SWP_NOACTIVATE;
     // SAFETY: a window of this thread.
     unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 120, 96, 0, 0, flags) }.unwrap();
+    raise(hwnd);
     settle();
     hwnd
+}
+
+/// Above everything, the magenta block too. While the user is in another
+/// program Windows may say yes and do nothing; after a click on a window of
+/// ours it does it.
+fn raise(hwnd: HWND) {
+    let raised = || {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        // SAFETY: a window of this thread.
+        unsafe {
+            SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags).unwrap();
+            GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0
+        }
+    };
+    if raised() {
+        return;
+    }
+    let ours = window::create(&Spec {
+        class: w!("ParachuteProbe"),
+        title: w!("to click on"),
+        style: WS_POPUP,
+        ex_style: WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+        rect: [4, 4, 24, 24],
+        owner: None,
+    })
+    .unwrap();
+    // SAFETY: a window of this thread.
+    unsafe {
+        let _ = ShowWindow(ours.hwnd, SW_SHOWNOACTIVATE);
+    }
+    settle();
+    click::click(ours.hwnd, POINT { x: 16, y: 16 }, 0, &mut settle);
+    assert!(raised(), "it is above the block");
 }
 
 fn title(hwnd: HWND) -> String {
@@ -660,12 +733,7 @@ fn the_voice_page_asks_first_and_is_in_no_frame() {
     click(VOICE_NO);
     assert_eq!(told.settings.borrow().speech(), Some(agreed));
     pick(1);
-    let raise = || {
-        let flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE;
-        // SAFETY: a window of this thread.
-        unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }.unwrap();
-    };
-    let [hidden, shown, again] = behind_it(&mut screen, hwnd, &raise);
+    let [hidden, shown, again] = behind_it(&mut screen, hwnd, &|| raise(hwnd));
     println!("magenta where the question is: left out {hidden}, allowed {shown}, left out again {again}");
     assert!(shown < 0.7, "it really is on screen: {shown}");
     assert_eq!((hidden, again), (1.0, 1.0));

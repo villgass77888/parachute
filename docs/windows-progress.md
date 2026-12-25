@@ -1404,3 +1404,22 @@ nothing in the app looks the old way except the mark that shows while it listens
   typed letters begin.
 
 Not tried: high contrast, a screen reader, another scale than 100 % on a real screen.
+
+---
+
+Phase 2, branch `windows/ui-10-mark`: the mark that shows while Parachute listens has the
+glass look, and the last of the old painting is gone.
+
+- Grey while the microphone starts; ember, with a ring, a warm light and the voice as bars,
+  exactly while it is open. "Stop listening" is new: it throws the recording away, as Esc
+  does. It is painted, not a control, and there is nothing on the mark that says yes.
+- The picture is made before the window shows. When it cannot be painted, or can no longer
+  be, the mark is not there, and then the microphone is closed.
+- **On the real desktop:** it is in no picture of the screen, takes no keyboard, a click
+  beside the button does nothing, and the mark stays until the microphone is closed.
+- **A test mended:** the one that types a key into the settings failed about every second
+  time. Windows said yes to "above everything" and did nothing, so the test's own coloured
+  block lay over the window. The test clicks on a window of its own first now, as the tests
+  of the whole app do, and says so when it is still not above. 11 of 11 since.
+
+Not tried here: the microphone itself was not opened.
