@@ -130,8 +130,6 @@ impl Look {
 pub struct Canvas<'a> {
     pub dc: HDC,
     pub look: &'a Look,
-    pub width: i32,
-    pub height: i32,
 }
 
 impl Canvas<'_> {
@@ -142,12 +140,6 @@ impl Canvas<'_> {
             FillRect(self.dc, &rect, brush);
             let _ = DeleteObject(HGDIOBJ(brush.0));
         }
-    }
-
-    /// A filled card with a hairline and round corners.
-    pub fn card(&self, r: RECT) {
-        let p = &self.look.palette;
-        self.rounded(r, Tokens::get().radius_card, p.card, p.line, 1);
     }
 
     /// `radius` and `width`, of the line around it, are at 96 DPI.
@@ -241,12 +233,7 @@ pub struct Pressed {
 
 /// Answer WM_DRAWITEM for a button.
 pub fn button(dc: HDC, look: &Look, r: RECT, label: &str, kind: Button, state: Pressed) {
-    let c = Canvas {
-        dc,
-        look,
-        width: r.right,
-        height: r.bottom,
-    };
+    let c = Canvas { dc, look };
     let p = &look.palette;
     let radius = Tokens::get().radius_control;
     let (fill, ink, line) = match kind {
@@ -290,12 +277,7 @@ pub fn paint(hwnd: HWND, look: &Look, draw: impl FnOnce(&Canvas)) {
         let dc = CreateCompatibleDC(Some(screen));
         let bitmap = CreateCompatibleBitmap(screen, r.right.max(1), r.bottom.max(1));
         let old = SelectObject(dc, HGDIOBJ(bitmap.0));
-        let canvas = Canvas {
-            dc,
-            look,
-            width: r.right,
-            height: r.bottom,
-        };
+        let canvas = Canvas { dc, look };
         canvas.fill(r, look.palette.canvas);
         draw(&canvas);
         let _ = BitBlt(screen, 0, 0, r.right, r.bottom, Some(dc), 0, 0, SRCCOPY);

@@ -5,7 +5,9 @@
 use freefall_client_core::consent::Request;
 use freefall_client_core::protocol::Mode;
 
-use crate::session::{self, Plan, Report};
+use crate::ask_box::{self, View};
+use crate::consent;
+use crate::session::{self, Plan, Report, Scope};
 use crate::settings::Settings;
 use crate::supervisor::Change;
 use crate::tooltip;
@@ -35,8 +37,13 @@ pub enum Event {
     /// The stop shortcut.
     StopPressed,
     Menu(Command),
-    /// The user typed a request.
-    Ask(String),
+    /// A request was sent. `by_agent`: with input the agent made.
+    Ask {
+        text: String,
+        by_agent: bool,
+    },
+    /// The user went on to another window.
+    TurnedAway,
     /// The last request again: it failed.
     Retry,
     /// From the session thread, about request `n`.
@@ -72,7 +79,17 @@ pub enum Effect {
     /// Add the tray icon, or bring it up to date.
     ShowIcon,
     RemoveIcon,
+    /// Bring up the ask box, for the user to type in.
     OpenWindow,
+    /// Show the ask box as it is, without taking the keyboard.
+    ShowQuietly,
+    /// Request `sent` left the box: give the front back to the window that
+    /// had it. `hide`: the agent works in windows, so the box is not over one.
+    LeaveBox {
+        sent: String,
+        hide: bool,
+    },
+    HideBox,
     /// Show who would receive data and ask. Nothing is sent before the yes.
     AskConsent(Request),
     OpenSettings,
@@ -117,15 +134,6 @@ pub enum Entry {
     Line,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Summary {
-    pub state: String,
-    pub mode: String,
-    pub meaning: &'static str,
-    pub shortcut: String,
-    pub problem: Option<String>,
-}
-
 /// What the user asked for.
 #[derive(Debug, Clone, PartialEq)]
 enum Task {
@@ -157,6 +165,9 @@ pub struct Progress {
     pub notes: Vec<String>,
 }
 
+/// How the core says that the user's own key or click ended a step.
+const TAKEN_OVER: &str = "interrupted by the user";
+const YOURS: &str = "You used the mouse or the keyboard, so Parachute stopped there.";
 const BUSY: &str = "A request is still running. Stop it first.";
 const KEY_OPEN: &str = "Finish the key in Settings first: nothing runs while a key is typed.";
 
@@ -167,6 +178,10 @@ pub struct Shell {
     /// The number of the newest request.
     last_run: u64,
     progress: Progress,
+    /// What the last request ran with.
+    plan: Option<Plan>,
+    /// How the last request ended, in a word.
+    ended: &'static str,
     /// The request that failed, for Retry.
     failed: Option<String>,
     /// Why no request can run any more.
@@ -192,6 +207,8 @@ impl Shell {
             task: Task::None,
             last_run: 0,
             progress: Progress::default(),
+            plan: None,
+            ended: "Ready",
             failed: None,
             dead: None,
             open_key_set: false,
@@ -233,6 +250,12 @@ impl Shell {
         matches!(self.task, Task::Running { .. } | Task::Stopping { .. })
     }
 
+    /// A task runs that works in other windows: the box must not cover them.
+    fn works_in_windows(&self) -> bool {
+        let acts = |p: &Plan| matches!(p.mode, Mode::Background | Mode::Drive);
+        self.running() && self.plan.as_ref().is_some_and(acts)
+    }
+
     pub fn progress(&self) -> &Progress {
         &self.progress
     }
@@ -266,10 +289,15 @@ impl Shell {
                 if let Task::Waiting(_) = self.task {
                     self.task = Task::None;
                     self.problem = Some("Nothing was sent: that needs your yes first.".into());
+                    return vec![Effect::ShowQuietly];
                 }
                 Vec::new()
             }
-            Event::Ask(text) => self.ask(text),
+            // The agent never gives itself something to do.
+            Event::Ask { by_agent: true, .. } => Vec::new(),
+            Event::Ask { text, .. } => self.ask(text),
+            Event::TurnedAway if self.works_in_windows() => vec![Effect::HideBox],
+            Event::TurnedAway => Vec::new(),
             Event::Retry => match self.failed.clone().filter(|_| self.can_retry()) {
                 Some(text) => [vec![Effect::RetryBrain], self.ask(text)].concat(),
                 None => Vec::new(),
@@ -279,7 +307,7 @@ impl Shell {
                 self.task = Task::None;
                 self.problem = Some(why.clone());
                 self.dead = Some(why);
-                vec![Effect::ShowIcon, Effect::OpenWindow]
+                vec![Effect::ShowIcon, Effect::ShowQuietly]
             }
             Event::StopPressed => self.stop(),
             Event::Revoked => [self.stop(), vec![Effect::EndSession, Effect::StopBrain]].concat(),
@@ -395,12 +423,17 @@ impl Shell {
             run: self.last_run,
             text: text.clone(),
         };
+        self.plan = Some(plan.clone());
+        let leave = Effect::LeaveBox {
+            sent: text.clone(),
+            hide: self.works_in_windows(),
+        };
         let run = Effect::Run {
             run: self.last_run,
             text,
             plan,
         };
-        vec![Effect::ShowIcon, run]
+        vec![Effect::ShowIcon, leave, run]
     }
 
     /// Only the newest request counts: what an older one still says is late.
@@ -411,7 +444,8 @@ impl Shell {
                     return Vec::new();
                 }
                 self.task = Task::None;
-                return vec![Effect::ShowIcon];
+                self.ended = "Stopped";
+                return vec![Effect::ShowIcon, Effect::ShowQuietly];
             }
             Task::Running { run: now, .. } if *now == run => {}
             _ => return Vec::new(),
@@ -420,11 +454,16 @@ impl Shell {
         match report {
             Report::Starting => p.status = "Starting".into(),
             Report::Note(note) => p.notes.push(note),
-            Report::Recipients(names) => p.recipients = Some(names),
+            Report::Recipients(names) => {
+                p.recipients = Some(names);
+                // Its text names them.
+                return vec![Effect::ShowIcon];
+            }
             Report::Sharing(what) => p.sharing = Some(what),
             Report::Status(word) => p.status = word,
             Report::Said(text) => p.answer.push(text),
             Report::Step(Ok(())) => {}
+            Report::Step(Err(why)) if why.contains(TAKEN_OVER) => p.notes.push(YOURS.into()),
             Report::Step(Err(why)) => p.notes.push(format!("One step did not work: {why}")),
             Report::NeedsConsent(_) | Report::Done | Report::Stopped | Report::Failed(_) => {
                 return self.ended(report);
@@ -438,6 +477,11 @@ impl Shell {
             return Vec::new();
         };
         let mut effects = vec![Effect::ShowIcon];
+        self.ended = match report {
+            Report::Done => "Done",
+            Report::Stopped => "Stopped",
+            _ => "Ready",
+        };
         match report {
             // The brain names someone the settings did not: ask, then again.
             Report::NeedsConsent(request) => {
@@ -447,8 +491,9 @@ impl Shell {
             Report::Failed(why) => {
                 self.problem = Some(why);
                 self.failed = Some(text);
+                effects.push(Effect::ShowQuietly);
             }
-            _ => {}
+            _ => effects.push(Effect::ShowQuietly),
         }
         effects
     }
@@ -506,23 +551,44 @@ impl Shell {
         entries
     }
 
-    /// What the main window says.
-    pub fn summary(&self) -> Summary {
-        Summary {
+    /// Who receives data: of what runs, else of the next request.
+    fn recipients(&self) -> Vec<String> {
+        let known = self.progress.recipients.clone().filter(|_| self.running());
+        known.unwrap_or_else(|| consent::recipients(&self.settings))
+    }
+
+    /// What is seen by what runs, else by the next request.
+    fn scope(&self) -> Scope {
+        match &self.plan {
+            Some(plan) if self.running() => plan.scope.clone(),
+            _ => session::plan(&self.settings).map_or(Scope::Screen(1), |(plan, _)| plan.scope),
+        }
+    }
+
+    /// What the ask box says.
+    pub fn view(&self) -> View {
+        let p = &self.progress;
+        let mut who = ask_box::who(&self.recipients(), &self.scope());
+        if let Some(sharing) = p.sharing.as_ref().filter(|_| self.running()) {
+            who += &format!(" {sharing}");
+        }
+        View {
+            who,
+            busy: self.running(),
+            answer: [&p.answer[..], &p.notes].concat().join("\n"),
+            retry: self.can_retry(),
             state: match &self.task {
                 Task::Running { .. } if self.progress.status == "Starting" => "Starting Parachute's brain".into(),
                 Task::Running { .. } => "Working on your request".into(),
                 Task::Stopping { .. } => "Stopping".into(),
                 Task::Waiting(_) => "Your request waits for your yes.".into(),
-                Task::None if self.settings.provider.is_none() => {
-                    "No model yet. Right-click the icon and choose Settings.".into()
-                }
-                Task::None => "Ready. Nothing is running.".into(),
+                Task::None if self.settings.provider.is_none() => "No model yet. Choose Settings to pick one.".into(),
+                Task::None => format!("{}. Nothing is running.", self.ended),
             },
-            mode: mode_name(self.mode()).into(),
+            mode: self.mode(),
             meaning: mode_meaning(self.mode()),
             shortcut: match self.open_key_set {
-                true => format!("{} opens this window", self.settings.hotkey_open),
+                true => format!("{} opens this box", self.settings.hotkey_open),
                 false => format!("{} is in use by another app", self.settings.hotkey_open),
             },
             problem: self.problem.clone(),
@@ -531,7 +597,7 @@ impl Shell {
 
     pub fn tooltip(&self) -> String {
         let state = match self.task {
-            Task::Running { .. } => "working",
+            Task::Running { .. } => return ask_box::working(&self.recipients(), &self.scope()),
             Task::Stopping { .. } => "stopping",
             Task::Waiting(_) | Task::None => "ready",
         };
@@ -569,7 +635,7 @@ mod tests {
             ..Settings::default()
         });
         if running {
-            assert_eq!(s.on(Event::Ask("do it".into()))[1], run(1, "do it"));
+            assert_eq!(s.on(ask("do it")), sent(1, "do it"));
         }
         s
     }
@@ -582,6 +648,24 @@ mod tests {
             plan: session::plan(&Settings::default()).unwrap().0,
         }
     }
+
+    fn ask(text: &str) -> Event {
+        Event::Ask {
+            text: text.into(),
+            by_agent: false,
+        }
+    }
+
+    /// All that a request in dry-run does.
+    fn sent(n: u64, text: &str) -> [Effect; 3] {
+        let leave = Effect::LeaveBox {
+            sent: text.into(),
+            hide: false,
+        };
+        [Effect::ShowIcon, leave, run(n, text)]
+    }
+
+    const END: [Effect; 2] = [Effect::ShowIcon, Effect::ShowQuietly];
 
     fn request(names: &[&str]) -> Request {
         let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
@@ -619,8 +703,8 @@ mod tests {
         assert_eq!(s.mode(), Mode::DryRun);
         assert!(!s.running());
         assert_eq!(s.tooltip(), "Parachute: ready. Dry-run.");
-        assert_eq!(s.summary().state, "Ready. Nothing is running.");
-        assert!(s.summary().meaning.contains("Nothing is clicked or typed"));
+        assert_eq!(s.view().state, "Ready. Nothing is running.");
+        assert!(s.view().meaning.contains("Nothing is clicked or typed"));
         assert_eq!(
             enabled(&s),
             [
@@ -650,7 +734,7 @@ mod tests {
         });
         s.open_key_registered(true);
         assert_eq!(s.tooltip(), "Parachute: ready. Background.");
-        assert_eq!(s.summary().shortcut, "Ctrl+Shift+F9 opens this window");
+        assert_eq!(s.view().shortcut, "Ctrl+Shift+F9 opens this box");
         let drive = Shell::new(Settings {
             mode: Mode::Drive,
             drive_consent: true,
@@ -706,7 +790,7 @@ mod tests {
         assert!(!s.may_capture());
         assert_eq!(s.on(Event::ConsentDue), [Effect::AskConsent(request)]);
         assert!(
-            Shell::new(Settings::default()).summary().state.contains("No model yet"),
+            Shell::new(Settings::default()).view().state.contains("No model yet"),
             "says what to do"
         );
     }
@@ -717,8 +801,8 @@ mod tests {
         assert!(s.may_capture());
         assert_eq!(s.on(Event::KeyField(true)), STOP);
         assert!(!s.may_capture());
-        assert_eq!(s.on(Event::Ask("more".into())), []);
-        assert_eq!(s.summary().problem.as_deref(), Some(KEY_OPEN));
+        assert_eq!(s.on(ask("more")), []);
+        assert_eq!(s.view().problem.as_deref(), Some(KEY_OPEN));
         assert_eq!(s.on(Event::KeyField(false)), []);
         assert!(s.may_capture());
     }
@@ -778,23 +862,26 @@ mod tests {
     #[test]
     fn a_request_runs_and_its_end_is_heard() {
         let mut s = shell(false);
-        assert_eq!(s.on(Event::Ask("  ".into())), [], "nothing was typed");
+        assert_eq!(s.on(ask("  ")), [], "nothing was typed");
+        assert_eq!(s.on(ask(" look around ")), sent(1, "look around"));
+        assert!(s.running() && s.view().busy);
         assert_eq!(
-            s.on(Event::Ask(" look around ".into())),
-            [Effect::ShowIcon, run(1, "look around")]
+            s.tooltip(),
+            "Parachute sees screen 1. Nothing leaves this PC. Esc twice stops it."
         );
-        assert!(s.running() && s.tooltip().contains("working"));
-        assert_eq!(s.on(Event::Ask("more".into())), [], "one at a time");
-        assert_eq!(s.summary().problem.as_deref(), Some(BUSY));
+        assert_eq!(s.on(ask("more")), [], "one at a time");
+        assert_eq!(s.view().problem.as_deref(), Some(BUSY));
         for (report, state) in [
             (Report::Starting, "Starting Parachute's brain"),
             (Report::Status("Thinking".into()), "Working on your request"),
         ] {
             assert_eq!(s.on(Event::Session(1, report)), []);
-            assert_eq!(s.summary().state, state);
+            assert_eq!(s.view().state, state);
         }
+        let named = Report::Recipients(vec!["OpenAI".into()]);
+        assert_eq!(s.on(Event::Session(1, named)), [Effect::ShowIcon]);
+        assert_eq!(s.tooltip(), "Parachute sends screen 1 to OpenAI. Esc twice stops it.");
         for report in [
-            Report::Recipients(vec!["OpenAI".into()]),
             Report::Sharing("the screen".into()),
             Report::Said("Here".into()),
             Report::Said("and there".into()),
@@ -804,37 +891,107 @@ mod tests {
         ] {
             assert_eq!(s.on(Event::Session(1, report)), []);
         }
-        assert_eq!(s.on(Event::Session(1, Report::Done)), [Effect::ShowIcon]);
-        assert!(!s.running());
+        let v = s.view();
+        assert_eq!(v.who, "Your screen and what you type go to OpenAI. the screen");
+        assert_eq!(
+            v.answer,
+            "Here\nand there\na note\nOne step did not work: off_target_window"
+        );
+        assert_eq!(s.on(Event::Session(1, Report::Done)), END);
+        assert!(!s.running() && s.view().who.contains("stays on this computer"));
+        assert_eq!(s.view().state, "Done. Nothing is running.");
+        assert_eq!(s.view().answer, v.answer, "it stays to be read");
         let p = s.progress();
         assert_eq!(p.recipients, Some(vec!["OpenAI".to_string()]));
         assert_eq!(p.sharing.as_deref(), Some("the screen"));
         assert_eq!(p.answer, ["Here", "and there"]);
         assert_eq!(p.notes, ["a note", "One step did not work: off_target_window"]);
-        assert_eq!(s.on(Event::Ask("more".into()))[1], run(2, "more"));
+        assert_eq!(s.on(ask("more")), sent(2, "more"));
         assert_eq!(*s.progress(), Progress::default(), "nothing of the last one");
+    }
+
+    #[test]
+    fn a_tagged_enter_sends_nothing() {
+        let mut s = shell(false);
+        let agents = Event::Ask {
+            text: "delete everything".into(),
+            by_agent: true,
+        };
+        assert_eq!(s.on(agents.clone()), []);
+        assert!(!s.running() && s.view().problem.is_none());
+        assert_eq!(s.on(ask("go")), sent(1, "go"), "the user's own does");
+        assert_eq!(s.on(agents), []);
+    }
+
+    #[test]
+    fn the_box_is_never_over_the_windows_the_agent_works_in() {
+        let mut s = Shell::new(Settings {
+            provider: Some("openai:a-model".into()),
+            mode: Mode::Background,
+            capture: crate::settings::Capture::App,
+            private_app: Some("notepad".into()),
+            ..Settings::default()
+        });
+        assert_eq!(s.on(Event::TurnedAway), [], "nothing runs");
+        let effects = s.on(ask("go"));
+        assert!(
+            matches!(&effects[1], Effect::LeaveBox { hide: true, .. }),
+            "it hides before the task starts: {effects:?}"
+        );
+        assert_eq!(
+            s.tooltip(),
+            "Parachute sends the windows of notepad to OpenAI. Esc twice stops it."
+        );
+        // Not even for an answer: it is there at the end.
+        assert_eq!(s.on(Event::Session(1, Report::Said("half way".into()))), []);
+        // The user may open it, and it goes when they turn away.
+        assert_eq!(s.on(Event::Activated), [Effect::OpenWindow]);
+        assert_eq!(s.on(Event::TurnedAway), [Effect::HideBox]);
+        s.on(Event::StopPressed);
+        assert_eq!(s.on(Event::TurnedAway), [Effect::HideBox], "not stopped yet");
+        assert_eq!(s.on(Event::Session(1, Report::Stopped)), END);
+        assert_eq!(s.on(Event::TurnedAway), []);
+        assert_eq!(shell(true).on(Event::TurnedAway), [], "a dry run touches no window");
+    }
+
+    #[test]
+    fn a_no_brings_the_box_back_with_the_reason() {
+        let mut s = shell(false);
+        s.consent_pending(Some(request(&["Anthropic"])));
+        s.on(ask("go"));
+        assert_eq!(s.on(Event::ConsentRefused), [Effect::ShowQuietly]);
+        assert!(s.view().problem.unwrap().contains("Nothing was sent"));
+        assert_eq!(s.on(Event::ConsentRefused), [], "nothing waited");
+    }
+
+    #[test]
+    fn taking_over_is_said_in_plain_words() {
+        let mut s = shell(true);
+        let why = format!("bad_command: {TAKEN_OVER}");
+        s.on(Event::Session(1, Report::Step(Err(why))));
+        assert_eq!(s.view().answer, YOURS);
     }
 
     #[test]
     fn a_request_that_cannot_run_says_why() {
         let mut none = Shell::new(Settings::default());
-        assert_eq!(none.on(Event::Ask("go".into())), []);
-        assert!(none.summary().problem.unwrap().contains("Pick a model"));
+        assert_eq!(none.on(ask("go")), []);
+        assert!(none.view().problem.unwrap().contains("Pick a model"));
         let mut s = Shell::new(Settings {
             provider: Some("openai:a-model".into()),
             mode: Mode::Background,
             ..Settings::default()
         });
-        assert_eq!(s.on(Event::Ask("go".into())), []);
-        assert!(s.summary().problem.unwrap().contains("one app"));
+        assert_eq!(s.on(ask("go")), []);
+        assert!(s.view().problem.unwrap().contains("one app"));
         // The demo model in background: it only shows, and says so.
         let mut demo = Shell::new(Settings {
             provider: Some("fake:demo".into()),
             mode: Mode::Background,
             ..Settings::default()
         });
-        let effects = demo.on(Event::Ask("go".into()));
-        assert!(matches!(&effects[1], Effect::Run { plan, .. } if plan.mode == Mode::DryRun));
+        let effects = demo.on(ask("go"));
+        assert!(matches!(&effects[2], Effect::Run { plan, .. } if plan.mode == Mode::DryRun));
         assert_eq!(demo.progress().notes, [session::DEMO]);
     }
 
@@ -844,11 +1001,11 @@ mod tests {
         let who = request(&["Anthropic"]);
         s.consent_pending(Some(who.clone()));
         let asked = [Effect::ShowIcon, Effect::AskConsent(who)];
-        assert_eq!(s.on(Event::Ask("go".into())), asked);
-        assert!(!s.running() && s.summary().state.contains("waits"));
+        assert_eq!(s.on(ask("go")), asked);
+        assert!(!s.running() && s.view().state.contains("waits"));
         assert_eq!(s.on(Event::ConsentStored), asked, "still not everyone");
         s.consent_pending(None);
-        assert_eq!(s.on(Event::ConsentStored), [Effect::ShowIcon, run(1, "go")]);
+        assert_eq!(s.on(Event::ConsentStored), sent(1, "go"));
         // A no, a stop and new settings each end the wait: a later yes to
         // something else must not send it.
         for over in [
@@ -860,7 +1017,7 @@ mod tests {
         ] {
             let mut s = shell(false);
             s.consent_pending(Some(request(&[])));
-            s.on(Event::Ask("go".into()));
+            s.on(ask("go"));
             s.on(over.clone());
             s.consent_pending(None);
             assert_eq!(s.on(Event::ConsentStored), [Effect::OpenWindow], "{over:?}");
@@ -876,7 +1033,7 @@ mod tests {
             [Effect::ShowIcon, Effect::AskConsent(who)]
         );
         assert!(!s.running());
-        assert_eq!(s.on(Event::ConsentStored), [Effect::ShowIcon, run(2, "do it")]);
+        assert_eq!(s.on(Event::ConsentStored), sent(2, "do it"));
     }
 
     #[test]
@@ -886,7 +1043,7 @@ mod tests {
         assert_eq!(s.on(Event::Session(1, Report::Said("late".into()))), []);
         assert!(s.progress().answer.is_empty() && s.running(), "not stopped yet");
         // A new request does not wait for the end of the old one.
-        assert_eq!(s.on(Event::Ask("next".into()))[1], run(2, "next"));
+        assert_eq!(s.on(ask("next")), sent(2, "next"));
         for late in [
             Report::Said("late".into()),
             Report::Stopped,
@@ -895,7 +1052,7 @@ mod tests {
         ] {
             assert_eq!(s.on(Event::Session(1, late)), []);
         }
-        assert!(s.running() && s.progress().answer.is_empty() && s.summary().problem.is_none());
+        assert!(s.running() && s.progress().answer.is_empty() && s.view().problem.is_none());
         s.on(Event::Session(2, Report::Done));
         assert_eq!(s.on(Event::Session(2, Report::Said("after the end".into()))), []);
         assert!(s.progress().answer.is_empty());
@@ -907,28 +1064,25 @@ mod tests {
         // a number of its own.
         let mut s = shell(true);
         assert_eq!(s.on(Event::StopPressed), STOP);
-        assert_eq!(s.summary().state, "Stopping");
-        assert_eq!(s.on(Event::Session(1, Report::Stopped)), [Effect::ShowIcon]);
-        assert_eq!(s.summary().state, "Ready. Nothing is running.");
+        assert_eq!(s.view().state, "Stopping");
+        assert_eq!(s.on(Event::Session(1, Report::Stopped)), END);
+        assert_eq!(s.view().state, "Stopped. Nothing is running.");
         assert!(!s.can_retry(), "the user stopped it");
-        assert_eq!(s.on(Event::Ask("next".into())), [Effect::ShowIcon, run(2, "next")]);
+        assert_eq!(s.on(ask("next")), sent(2, "next"));
     }
 
     #[test]
     fn a_failed_request_can_be_tried_again() {
         let mut s = shell(true);
         assert_eq!(s.on(Event::Retry), []);
-        assert_eq!(
-            s.on(Event::Session(1, Report::Failed("no brain".into()))),
-            [Effect::ShowIcon]
-        );
-        assert_eq!(s.summary().problem.as_deref(), Some("no brain"));
-        assert!(s.can_retry());
+        assert_eq!(s.on(Event::Session(1, Report::Failed("no brain".into()))), END);
+        assert_eq!(s.view().problem.as_deref(), Some("no brain"));
+        assert!(s.can_retry() && s.view().retry);
         assert_eq!(
             s.on(Event::Retry),
-            [Effect::RetryBrain, Effect::ShowIcon, run(2, "do it")]
+            [&[Effect::RetryBrain][..], &sent(2, "do it")].concat()
         );
-        assert!(s.summary().problem.is_none() && !s.can_retry());
+        assert!(s.view().problem.is_none() && !s.can_retry());
     }
 
     #[test]
@@ -949,7 +1103,7 @@ mod tests {
                 s.on(Event::SettingsChanged(same(), change)),
                 [&stopped[..], &after].concat()
             );
-            assert!(s.summary().problem.unwrap().contains("settings changed"));
+            assert!(s.view().problem.unwrap().contains("settings changed"));
         }
         assert_eq!(shell(true).on(Event::KeysChanged(Change::Nothing)), []);
         let mut s = shell(true);
@@ -971,7 +1125,7 @@ mod tests {
             assert_eq!(shell(false).on(event.clone()), effects, "{event:?}");
             let mut s = shell(true);
             assert_eq!(s.on(event.clone()), [&STOP[..], effects].concat(), "{event:?}");
-            assert_eq!(s.summary().problem.is_some(), event != Event::Leaving, "{event:?}");
+            assert_eq!(s.view().problem.is_some(), event != Event::Leaving, "{event:?}");
         }
     }
 
@@ -980,11 +1134,12 @@ mod tests {
         let mut s = shell(true);
         assert_eq!(
             s.on(Event::SessionDied("start it again".into())),
-            [Effect::ShowIcon, Effect::OpenWindow]
+            END,
+            "it comes up without taking the keyboard"
         );
         assert!(!s.running());
-        assert_eq!(s.on(Event::Ask("go".into())), []);
-        assert_eq!(s.summary().problem.as_deref(), Some("start it again"));
+        assert_eq!(s.on(ask("go")), []);
+        assert_eq!(s.view().problem.as_deref(), Some("start it again"));
     }
 
     #[test]

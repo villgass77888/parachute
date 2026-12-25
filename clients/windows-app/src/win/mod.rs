@@ -2,6 +2,7 @@
 //! does it.
 
 mod app;
+pub mod ask_box;
 mod controls;
 pub mod cred_manager;
 pub mod engine;
@@ -23,7 +24,7 @@ use crate::args::Start;
 /// The class of the hidden window that owns the tray icon: a second launch
 /// and the tests find a running app by it.
 pub use app::TRAY_CLASS;
-pub use app::WINDOW_CLASS;
+pub use ask_box::WINDOW_CLASS;
 pub use pages::PAGES_CLASS;
 pub use settings_window::SETTINGS_CLASS;
 

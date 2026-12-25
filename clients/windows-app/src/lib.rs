@@ -10,6 +10,7 @@
 //! Parachute never shows itself to the model and never takes its input.
 
 pub mod args;
+pub mod ask_box;
 pub mod brain_log;
 pub mod consent;
 pub mod filter;

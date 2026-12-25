@@ -1,9 +1,9 @@
 # Parachute's tray app for Windows
 
-`parachute-app.exe` sits in the tray. It can run a request and stop it, but it
-has no field to type one in yet: that is the next part
-(`docs/windows-phase1-plan.md`). The client that works today is
-`freefall-windows` (`../windows/README.md`).
+`parachute-app.exe` sits in the tray. Click its icon, type what you want and
+press Enter. It can show what it would do, work in one app's windows in the
+background, or point things out. It does not move your pointer yet
+(`docs/windows-phase1-plan.md`).
 
 ```
 parachute-app             # into the tray, with its window open
@@ -53,6 +53,21 @@ off) and is kept as `settings.old.json`.
 Keys never go in that file. They go in Windows Credential Manager, as
 `ai.parachute.app/<NAME>`, on this computer only. Uninstalling leaves them
 there; "Delete all saved keys" removes them.
+
+## The ask box
+
+It opens above the tray and is in no capture.
+
+- Pick a mode under the field. The lines below say what that mode does, who
+  receives data, and what runs. While a task runs, Stop takes the place of Send.
+- Sending gives the keyboard back to the window you came from. When the task
+  ends, the box comes back with the answer and takes no keyboard.
+- In a mode that works in windows, the box hides until the task ends: a click
+  goes to whatever is on top, so the box must not cover the target. You can open
+  it in between; it hides again when you click elsewhere.
+- Send and Enter count only when you press them. Input that carries the agent's
+  own mark is dropped (`filter.rs`).
+- When a request fails, the box says why and offers Retry.
 
 ## A request
 
@@ -106,6 +121,7 @@ OS. `src/win/` only calls Windows.
 | `self_test.rs` | `--self-test` |
 | `models.rs` | the providers, their starting models, and the form that picks one |
 | `supervisor.rs`, `brain_log.rs` | when the brain starts, restarts and stops; its log |
+| `ask_box.rs`, `win/ask_box.rs` | what the ask box says and where it goes; its window |
 | `session.rs` | the session thread: when a session opens and closes, and what it reports |
 | `stage.rs` | a made-up brain, screen and hands, for `--self-test` and the tests |
 | `filter.rs` | which messages never reach a window: the agent's own input |
@@ -136,12 +152,14 @@ powershell -ExecutionPolicy Bypass -File clients\windows\scripts\dev.ps1 e2e -On
 
 `-Test probe_overlay` asks Windows what the overlay and the ask box rest on: it
 shows a magenta block for about two seconds and checks that it is in no frame,
-that clicks pass through it and that it never takes the focus. It does the same
-with the settings window while a made-up key is being typed.
+that clicks pass through it and that it never takes the focus. The ask box and
+the settings window, with a made-up key being typed, are checked the same way.
 
 `-Test brain` starts the real brain (`FREEFALL_PYTHON`) and checks that no
 console window shows. Quit a running Parachute first.
 
 `-Test session` runs requests in a small test window with a scripted model: a
-dry run that touches nothing, background that types and presses only there, a
-stop, and a panic. It captures only that window.
+dry run that touches nothing, background that types and presses only there (also
+under the ask box), stopping with the menu and with Esc twice in every mode, and
+a panic. One test captures the main screen, to see Windows' border around it
+come and go. No picture is saved.

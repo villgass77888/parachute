@@ -12,13 +12,15 @@ use freefall_windows_app::consent;
 use freefall_windows_app::hotkey::{DEFAULT_OPEN, Hotkey};
 use freefall_windows_app::secrets::{Secret, SecretStore};
 use freefall_windows_app::settings;
+use freefall_windows_app::win::ask_box::{ANSWER, FIELD, SEND, STATE, WHO};
 use freefall_windows_app::win::cred_manager::{self, CredManager};
 use freefall_windows_app::win::settings_window::{MODEL, ONE_APP, PAGE, PROVIDER, SAVE};
 use freefall_windows_app::win::{PAGES_CLASS, SETTINGS_CLASS, TRAY_CLASS, WINDOW_CLASS, tray};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-    MOUSEINPUT, RegisterHotKey, SendInput, UnregisterHotKey, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_RIGHT, VK_UP,
+    HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
+    MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, RegisterHotKey, SendInput,
+    UnregisterHotKey, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_RIGHT, VK_UP,
 };
 use windows::Win32::UI::Shell::{
     NIM_DELETE, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
@@ -29,9 +31,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, MSG, PBT_APMSUSPEND,
     PM_REMOVE, PeekMessageW, PostMessageW, RegisterWindowMessageW, SMTO_BLOCK, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SendMessageTimeoutW, SendMessageW, SetCursorPos, SetWindowPos, TITLEBARINFO, WDA_EXCLUDEFROMCAPTURE, WM_APP,
-    WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_KEYDOWN, WM_KEYUP, WM_POWERBROADCAST,
-    WM_QUERYENDSESSION, WM_WTSSESSION_CHANGE, WS_BORDER, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WTS_SESSION_LOCK,
-    WindowFromPoint,
+    WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_GETTEXT, WM_KEYDOWN, WM_KEYUP,
+    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_WTSSESSION_CHANGE, WS_BORDER, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    WTS_SESSION_LOCK, WindowFromPoint,
 };
 use windows::core::{PCWSTR, w};
 
@@ -50,6 +52,9 @@ fn app_data() -> PathBuf {
 fn program(args: &[&str]) -> Command {
     let mut c = Command::new(APP);
     c.args(args).env("APPDATA", app_data()).env("LOCALAPPDATA", app_data());
+    if let Some(python) = std::env::var_os("FREEFALL_PYTHON") {
+        c.env("FREEFALL_DEV_PYTHON", python);
+    }
     c
 }
 
@@ -162,6 +167,43 @@ fn menu(app: &App, tray: HWND, at: POINT) -> HWND {
     let packed = (at.x as u16 as usize) | (at.y as u16 as usize) << 16;
     post(tray, TRAY_MESSAGE, packed, WM_CONTEXTMENU as isize);
     until("the menu", || find(w!("#32768"), app.0.id()).filter(|m| visible(*m)))
+}
+
+/// What a control says.
+fn says(control: HWND) -> String {
+    let mut units = [0u16; 4000];
+    // SAFETY: a buffer with its length; Windows carries it to the other program.
+    let n = unsafe {
+        SendMessageW(
+            control,
+            WM_GETTEXT,
+            Some(WPARAM(units.len())),
+            Some(LPARAM(units.as_mut_ptr() as isize)),
+        )
+    };
+    String::from_utf16_lossy(&units[..n.0 as usize])
+}
+
+/// Press Enter as the user (`extra` 0) or as the agent. Only when `on` is in
+/// front: it goes to whatever has the keyboard.
+fn enter(on: HWND, extra: usize) {
+    let key = |flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_RETURN,
+                dwFlags: flags,
+                dwExtraInfo: extra,
+                ..Default::default()
+            },
+        },
+    };
+    let both = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+    // SAFETY: input records that outlive the call.
+    unsafe {
+        assert_eq!(GetForegroundWindow(), on, "another window has the keyboard");
+        assert_eq!(SendInput(&both, size_of::<INPUT>() as i32), 2);
+    }
 }
 
 /// Other apps' windows must not be where a test clicks.
@@ -668,6 +710,89 @@ fn the_agents_own_click_does_nothing_here() {
     assert!(visible(main), "a tagged click never reaches the window");
     click(main, close, 0);
     until("the user's click to close it", || (!visible(main)).then_some(()));
+}
+
+/// Milestone 1: a request typed into the box, with the demo model, which
+/// stays on this computer and only shows.
+#[test]
+fn a_request_typed_in_the_box_runs_and_the_agent_cannot_send_one() {
+    if !real_desktop() {
+        return;
+    }
+    accepted(&[]);
+    let settings = settings::path(&app_data());
+    std::fs::write(settings, r#"{"version": 1, "provider": "fake:demo"}"#).unwrap();
+    let app = App::start_new(&["--tray"]);
+    let (tray, main) = (app.window(TRAY_CLASS), app.window(WINDOW_CLASS));
+    // The window the user is in before.
+    let theirs = click_target();
+    allow_front(theirs, &app);
+    post(tray, TRAY_MESSAGE, 0, NIN_SELECT as isize);
+    // SAFETY: no arguments.
+    let front = || unsafe { GetForegroundWindow() };
+    until("the box in front", || {
+        pump();
+        (front() == main).then_some(())
+    });
+    // SAFETY: a control of the program under test.
+    let control = |id: i32| unsafe { GetDlgItem(Some(main), id) };
+    let state = || control(STATE).map(says).unwrap_or_default();
+    assert_eq!(state(), "Ready. Nothing is running.");
+    assert_eq!(says(control(WHO).unwrap()), "Everything stays on this computer.");
+    let field = control(FIELD).unwrap();
+    for unit in "what is on my screen?".encode_utf16() {
+        post(field, WM_CHAR, unit.into(), 0);
+    }
+    until("the text", || (says(field) == "what is on my screen?").then_some(()));
+
+    // The agent's own Enter and click.
+    let mut r = RECT::default();
+    // SAFETY: a window of the program under test; a valid out pointer.
+    unsafe { GetWindowRect(control(SEND).unwrap(), &mut r) }.unwrap();
+    let middle = |r: RECT| POINT {
+        x: (r.left + r.right) / 2,
+        y: (r.top + r.bottom) / 2,
+    };
+    enter(main, EXTRA_INFO);
+    click(control(SEND).unwrap(), middle(r), EXTRA_INFO);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(state(), "Ready. Nothing is running.");
+    assert_eq!(says(field), "what is on my screen?", "nothing was sent");
+
+    // The user's: with Enter, then with the button.
+    for way in ["enter", "button"] {
+        match way {
+            "enter" => enter(main, 0),
+            _ => click(control(SEND).unwrap(), middle(r), 0),
+        }
+        until("the request to start", || {
+            pump();
+            (!state().contains("Nothing is running")).then_some(())
+        });
+        assert_eq!(says(field), "", "{way}: it left the field");
+        until("their window in front again", || {
+            pump();
+            (front() == theirs).then_some(())
+        });
+        assert!(visible(main), "{way}: a dry run needs nothing out of its way");
+        let start = Instant::now();
+        while state() != "Done. Nothing is running." {
+            pump();
+            assert!(start.elapsed() < Duration::from_secs(60), "{way}: {}", state());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let answer = control(ANSWER).map(says).unwrap_or_default();
+        println!("{way}: {} ms, {answer:?}", start.elapsed().as_millis());
+        assert!(answer.contains("dry run"), "{way}: {answer:?}");
+        assert_eq!(front(), theirs, "{way}: the end takes no keyboard");
+        if way == "enter" {
+            post(field, WM_CHAR, b'?'.into(), 0);
+            until("the text", || (says(field) == "?").then_some(()));
+            // The box grew upwards: the button is somewhere else.
+            // SAFETY: as above.
+            unsafe { GetWindowRect(control(SEND).unwrap(), &mut r) }.unwrap();
+        }
+    }
 }
 
 #[test]

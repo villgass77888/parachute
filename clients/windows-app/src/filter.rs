@@ -24,11 +24,16 @@ fn is_input(msg: u32) -> bool {
     )
 }
 
+/// The message being handled came from the agent, by the same two signs.
+pub fn from_agent(extra: usize, posted: Option<Duration>) -> bool {
+    extra == EXTRA_INFO || posted.is_some_and(|ago| ago < SETTLE)
+}
+
 /// True when the message loop must not dispatch `msg`. `extra` is
 /// GetMessageExtraInfo; `posted` is how long ago the agent last posted input
 /// (zero while it posts, None when it never did).
 pub fn drop_message(msg: u32, extra: usize, posted: Option<Duration>) -> bool {
-    is_input(msg) && (extra == EXTRA_INFO || posted.is_some_and(|ago| ago < SETTLE))
+    is_input(msg) && from_agent(extra, posted)
 }
 
 #[cfg(test)]

@@ -148,6 +148,8 @@ pub struct Palette {
     pub stopped: Rgb,
     pub action: Rgb,
     pub action_text: Rgb,
+    /// A running task's dot.
+    pub live: Rgb,
     /// The page that is open, among others.
     pub selected: Rgb,
     pub selected_text: Rgb,
@@ -176,6 +178,7 @@ impl Palette {
                 stopped: s.window_text,
                 action: s.highlight,
                 action_text: s.highlight_text,
+                live: s.highlight,
                 selected: s.highlight,
                 selected_text: s.highlight_text,
             },
@@ -189,6 +192,7 @@ impl Palette {
                 stopped: tokens.stopped,
                 action: tokens.emerald,
                 action_text: tokens.white,
+                live: tokens.ember,
                 selected: tokens.mist,
                 selected_text: tokens.emerald_deep,
             },

@@ -22,14 +22,15 @@ use freefall_client_core::privacy::{self, CaptureScope};
 use freefall_client_core::protocol::Mode;
 use freefall_windows::win;
 use freefall_windows::winlist::RawWindow;
+use freefall_windows_app::ask_box::View;
 use freefall_windows_app::secrets::{self, Secret, SecretStore};
 use freefall_windows_app::settings::Settings;
-use freefall_windows_app::win::SETTINGS_CLASS;
 use freefall_windows_app::win::settings_window::{
     self, DELETE_ALL, DELETE_NOT, DELETE_SURE, ENTRY, ENTRY_SAVE, Host, KEY_SET, ONE_APP, PAGE, PROVIDER, SAVE,
 };
 use freefall_windows_app::win::window::{self, Spec, Window};
-use windows::Win32::Foundation::{COLORREF, HMODULE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use freefall_windows_app::win::{SETTINGS_CLASS, WINDOW_CLASS, ask_box};
+use windows::Win32::Foundation::{COLORREF, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{D2D1CreateDevice, ID2D1DeviceContext};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
@@ -51,11 +52,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
     CB_SETCURSEL, CB_SHOWDROPDOWN, CBN_SELENDOK, DefWindowProcW, DispatchMessageW, FindWindowW, GetDlgItem,
-    GetForegroundWindow, GetWindowDisplayAffinity, GetWindowTextLengthW, GetWindowThreadProcessId, HWND_TOPMOST,
-    IsWindowVisible, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOSIZE, SendMessageW, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowPos,
-    ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_EX_STYLE, WM_CHAR, WM_COMMAND, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    GetForegroundWindow, GetWindowDisplayAffinity, GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId,
+    HWND_TOPMOST, IsWindowVisible, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SW_SHOWMAXIMIZED,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SendMessageW, SetLayeredWindowAttributes, SetWindowDisplayAffinity,
+    SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_EX_STYLE, WM_CHAR, WM_COMMAND, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     WS_OVERLAPPEDWINDOW, WS_POPUP, WindowFromPoint,
 };
 use windows::core::{Interface, w};
@@ -413,6 +414,72 @@ fn left_out(hwnd: HWND) -> bool {
     let mut affinity = 0;
     // SAFETY: a valid out pointer.
     unsafe { GetWindowDisplayAffinity(hwnd, &mut affinity) }.is_ok() && affinity == WDA_EXCLUDEFROMCAPTURE.0
+}
+
+/// The ask box with a request in it and an answer, over a magenta block.
+#[test]
+fn the_ask_box_is_in_no_frame() {
+    if !real_desktop() {
+        return;
+    }
+    let runtime = win::Runtime::new().unwrap();
+    register();
+    let mut screen = runtime.backends(None, false).unwrap();
+    let view = View {
+        mode: Mode::DryRun,
+        meaning: "Nothing is clicked or typed.",
+        who: "Everything stays on this computer.".into(),
+        state: "Working on your request".into(),
+        busy: true,
+        answer: "An answer.\n".repeat(30),
+        problem: Some("A problem.".into()),
+        retry: true,
+        shortcut: String::new(),
+    };
+    ask_box::register().unwrap();
+    ask_box::create(ask_box::Host {
+        view: Box::new(move || view.clone()),
+        tell: Box::new(|_| {}),
+    })
+    .unwrap();
+    // SAFETY: static name; a window of this thread; a valid out pointer.
+    let (hwnd, r) = unsafe {
+        let hwnd = FindWindowW(WINDOW_CLASS, None).unwrap();
+        let mut r = RECT::default();
+        ask_box::show_quietly(true);
+        GetWindowRect(hwnd, &mut r).unwrap();
+        (hwnd, r)
+    };
+    // Around it too, for its shadow; the taskbar begins 12 pixels below.
+    let behind = [r.left - 60, r.top - 60, r.right - r.left + 60, r.bottom - r.top + 60];
+    let own = window::create(&Spec {
+        class: w!("ParachuteProbe"),
+        title: w!("behind the ask box"),
+        style: WS_POPUP,
+        ex_style: WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+        rect: behind,
+    })
+    .unwrap();
+    in_captures(&own, true);
+    // SAFETY: a window of this thread.
+    unsafe {
+        let _ = ShowWindow(own.hwnd, SW_SHOWNOACTIVATE);
+    }
+    ask_box::show_quietly(true);
+    settle();
+    let hidden = magenta_in(&mut screen, behind);
+    // SAFETY: a window of this thread.
+    let affinity = |to| unsafe { SetWindowDisplayAffinity(hwnd, to) }.unwrap();
+    affinity(WDA_NONE);
+    settle();
+    let shown = magenta_in(&mut screen, behind);
+    affinity(WDA_EXCLUDEFROMCAPTURE);
+    settle();
+    let again = magenta_in(&mut screen, behind);
+    println!("magenta where the ask box is: left out {hidden}, allowed {shown}, left out again {again}");
+    assert!(shown < 0.6, "it really is on screen: {shown}");
+    assert_eq!((hidden, again), (1.0, 1.0), "neither the box nor its shadow");
+    ask_box::close();
 }
 
 /// What the settings window did to the app.
