@@ -353,3 +353,24 @@ GitHub fork). `main` holds Freefall's history, the owner's first commit and
 the rename; PR 1 is a branch on top.
 
 **Next:** a green CI run for PR 1, then the owner's go for PR 2.
+
+---
+
+## Phase 1, PR 2: older show lines and `point` (24 December 2026)
+
+Branch `windows/p1-02-show-lines`, on top of PR 1. Shared code: it changes the
+Linux client in the same way.
+
+- `circle`, `arrow`, `highlight` and `clear` were refused as unknown verbs.
+  They are now read and acknowledged as `noop`, as the protocol says for a
+  client without `draw`. Nothing is drawn yet.
+- `point` keeps its place or element number and its label, for the overlay.
+- The brief described numbers as plain digits. The brain's parser also takes
+  digits of any script, the control characters 1C to 1F as spaces, and labels
+  ending in a backslash, and it stops the whole task when the client refuses
+  a `point` it accepted. The client now reads all of those too.
+
+**Checks:** a parity test over the brain's recorded cases (more than 200
+`point X Y` lines, 40 `point #N` and 60 ink lines), kept in the repo. Once, not
+kept: 1.1 million generated lines, of which the brain accepted 105,737; the
+client read every one to the same place and label.
