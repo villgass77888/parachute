@@ -164,6 +164,19 @@ pub fn since_posted() -> Option<Duration> {
     posted.map(|at| at.elapsed())
 }
 
+/// When this process last called SendInput.
+static SENT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// How long ago the agent last sent or posted input of any kind. None: never.
+pub fn since_input() -> Option<Duration> {
+    let sent = *SENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let sent = sent.map(|at| at.elapsed());
+    match (sent, since_posted()) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
     *POSTED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     // SAFETY: PostMessageW copies the values; the window was checked to be the target's.
@@ -276,6 +289,7 @@ fn send_with(down: &mut Down, records: &[Record]) -> usize {
     if inputs.is_empty() {
         return records.len();
     }
+    *SENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     // SAFETY: a slice of fully initialized INPUT records.
     let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) as usize };
     // Batches are split at sleeps, so there is one input for each record.

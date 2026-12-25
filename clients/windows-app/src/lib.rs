@@ -18,6 +18,7 @@ pub mod first_run;
 pub mod hotkey;
 pub mod ico;
 pub mod models;
+pub mod pill;
 pub mod secrets;
 pub mod self_test;
 pub mod session;

@@ -23,13 +23,14 @@ use freefall_client_core::protocol::Mode;
 use freefall_windows::win;
 use freefall_windows::winlist::RawWindow;
 use freefall_windows_app::ask_box::View;
+use freefall_windows_app::pill::Question;
 use freefall_windows_app::secrets::{self, Secret, SecretStore};
 use freefall_windows_app::settings::Settings;
 use freefall_windows_app::win::settings_window::{
     self, DELETE_ALL, DELETE_NOT, DELETE_SURE, ENTRY, ENTRY_SAVE, Host, KEY_SET, ONE_APP, PAGE, PROVIDER, SAVE,
 };
 use freefall_windows_app::win::window::{self, Spec, Window};
-use freefall_windows_app::win::{SETTINGS_CLASS, WINDOW_CLASS, ask_box};
+use freefall_windows_app::win::{PILL_CLASS, SETTINGS_CLASS, WINDOW_CLASS, ask_box, pill};
 use windows::Win32::Foundation::{COLORREF, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{D2D1CreateDevice, ID2D1DeviceContext};
@@ -416,9 +417,50 @@ fn left_out(hwnd: HWND) -> bool {
     unsafe { GetWindowDisplayAffinity(hwnd, &mut affinity) }.is_ok() && affinity == WDA_EXCLUDEFROMCAPTURE.0
 }
 
-/// The ask box with a request in it and an answer, over a magenta block.
+/// How much of the magenta around `hwnd` a capture shows: with the window left
+/// out of it, allowed in, and left out again. `show` puts it on top.
+fn behind_it(screen: &mut Backends, hwnd: HWND, show: &dyn Fn()) -> [f64; 3] {
+    show();
+    let mut r = RECT::default();
+    // SAFETY: a window of this thread; a valid out pointer.
+    unsafe { GetWindowRect(hwnd, &mut r) }.unwrap();
+    // Around it too, for its shadow; the ask box ends 12 pixels above the taskbar.
+    let above = 60.min(r.top);
+    let behind = [
+        r.left - 60,
+        r.top - above,
+        r.right - r.left + 60,
+        r.bottom - r.top + above,
+    ];
+    let own = window::create(&Spec {
+        class: w!("ParachuteProbe"),
+        title: w!("behind it"),
+        style: WS_POPUP,
+        ex_style: WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+        rect: behind,
+    })
+    .unwrap();
+    in_captures(&own, true);
+    // SAFETY: a window of this thread.
+    unsafe {
+        let _ = ShowWindow(own.hwnd, SW_SHOWNOACTIVATE);
+    }
+    show();
+    settle();
+    let hidden = magenta_in(screen, behind);
+    // SAFETY: a window of this thread.
+    let affinity = |to| unsafe { SetWindowDisplayAffinity(hwnd, to) }.unwrap();
+    affinity(WDA_NONE);
+    settle();
+    let shown = magenta_in(screen, behind);
+    affinity(WDA_EXCLUDEFROMCAPTURE);
+    settle();
+    [hidden, shown, magenta_in(screen, behind)]
+}
+
+/// Both with everything in them, over a magenta block.
 #[test]
-fn the_ask_box_is_in_no_frame() {
+fn the_ask_box_and_the_question_are_in_no_frame() {
     if !real_desktop() {
         return;
     }
@@ -442,44 +484,37 @@ fn the_ask_box_is_in_no_frame() {
         tell: Box::new(|_| {}),
     })
     .unwrap();
-    // SAFETY: static name; a window of this thread; a valid out pointer.
-    let (hwnd, r) = unsafe {
-        let hwnd = FindWindowW(WINDOW_CLASS, None).unwrap();
-        let mut r = RECT::default();
-        ask_box::show_quietly(true);
-        GetWindowRect(hwnd, &mut r).unwrap();
-        (hwnd, r)
+    pill::register().unwrap();
+    pill::create(Box::new(|_| {})).unwrap();
+    // SAFETY: static names.
+    let window = |class| unsafe { FindWindowW(class, None) }.unwrap();
+    // SAFETY: no arguments.
+    let front = || unsafe { GetForegroundWindow() };
+    let before = front();
+    let question = || {
+        let question = Question {
+            id: "k".into(),
+            summary: "press return (send)".into(),
+            wait: Duration::from_secs(60),
+        };
+        assert!(pill::ask(question, true));
     };
-    // Around it too, for its shadow; the taskbar begins 12 pixels below.
-    let behind = [r.left - 60, r.top - 60, r.right - r.left + 60, r.bottom - r.top + 60];
-    let own = window::create(&Spec {
-        class: w!("ParachuteProbe"),
-        title: w!("behind the ask box"),
-        style: WS_POPUP,
-        ex_style: WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-        rect: behind,
-    })
-    .unwrap();
-    in_captures(&own, true);
-    // SAFETY: a window of this thread.
-    unsafe {
-        let _ = ShowWindow(own.hwnd, SW_SHOWNOACTIVATE);
+    for (name, hwnd, show) in [
+        (
+            "ask box",
+            window(WINDOW_CLASS),
+            &(|| ask_box::show_quietly(true)) as &dyn Fn(),
+        ),
+        ("question", window(PILL_CLASS), &question),
+    ] {
+        let [hidden, shown, again] = behind_it(&mut screen, hwnd, show);
+        println!("magenta where the {name} is: left out {hidden}, allowed {shown}, left out again {again}");
+        assert!(shown < 0.7, "it really is on screen: {shown}");
+        assert_eq!((hidden, again), (1.0, 1.0), "neither it nor its shadow");
     }
-    ask_box::show_quietly(true);
-    settle();
-    let hidden = magenta_in(&mut screen, behind);
-    // SAFETY: a window of this thread.
-    let affinity = |to| unsafe { SetWindowDisplayAffinity(hwnd, to) }.unwrap();
-    affinity(WDA_NONE);
-    settle();
-    let shown = magenta_in(&mut screen, behind);
-    affinity(WDA_EXCLUDEFROMCAPTURE);
-    settle();
-    let again = magenta_in(&mut screen, behind);
-    println!("magenta where the ask box is: left out {hidden}, allowed {shown}, left out again {again}");
-    assert!(shown < 0.6, "it really is on screen: {shown}");
-    assert_eq!((hidden, again), (1.0, 1.0), "neither the box nor its shadow");
+    assert_eq!(front(), before, "they take no keyboard");
     ask_box::close();
+    pill::close();
 }
 
 /// What the settings window did to the app.

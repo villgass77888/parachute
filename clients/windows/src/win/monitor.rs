@@ -19,8 +19,9 @@ use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
+    CallNextHookEx, DispatchMessageW, GetMessageW, GetSystemMetrics, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
+    PostThreadMessageW, SM_SWAPBUTTON, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WM_QUIT,
 };
 
 use crate::hooks::{self, Pumped};
@@ -37,6 +38,9 @@ struct Shared {
     user_input: AtomicU64,
     /// The agent's own moves the hooks reported (`hooks::is_proof`).
     proofs: AtomicU64,
+    /// The user's last click of their own hand, and where on the screen
+    /// (`hooks::is_the_users_click`).
+    click: Mutex<Option<(Instant, [i32; 2])>>,
 }
 
 impl Shared {
@@ -81,6 +85,14 @@ pub fn user_input_count() -> u64 {
     }
 }
 
+/// How long ago the user last pressed the left button themselves, and where on
+/// the screen. None: not in this session, or no live hooks watch.
+pub fn user_left_press() -> Option<(Duration, [i32; 2])> {
+    let shared = current().clone().filter(|s| s.alive())?;
+    let click = *shared.click.lock().unwrap_or_else(PoisonError::into_inner);
+    click.map(|(when, at)| (when.elapsed(), at))
+}
+
 /// Drive mode, before its first input: `nudge` sends the agent's own move of
 /// zero distance, and the hooks must report it. When they do not, the session
 /// stops as when the hook thread dies.
@@ -109,6 +121,14 @@ fn forward(e: Option<UserEvent>) {
     });
 }
 
+fn clicked(at: [i32; 2]) {
+    SINK.with_borrow(|sink| {
+        if let Some((_, shared)) = sink {
+            *shared.click.lock().unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), at));
+        }
+    });
+}
+
 unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, lparam points to a KBDLLHOOKSTRUCT.
@@ -123,6 +143,11 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, lparam points to an MSLLHOOKSTRUCT.
         let m = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+        // SAFETY: no pointers.
+        let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+        if hooks::is_the_users_click(wparam.0 as u32, m.dwExtraInfo, m.flags, swapped) {
+            clicked([m.pt.x, m.pt.y]);
+        }
         forward(hooks::mouse(wparam.0 as u32, m.dwExtraInfo, now()));
     }
     // SAFETY: as above.
@@ -148,6 +173,7 @@ impl Monitor {
             alive: AtomicBool::new(true),
             user_input: AtomicU64::new(0),
             proofs: AtomicU64::new(0),
+            click: Mutex::new(None),
         });
         let (tx, rx) = channel();
         now();

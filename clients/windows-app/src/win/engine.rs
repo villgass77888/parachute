@@ -174,6 +174,11 @@ impl Engine {
         self.sessions.stops().stop(run);
     }
 
+    /// Something for the session thread.
+    pub fn send(&self, msg: Msg) {
+        let _ = self.sessions.inbox().send(msg);
+    }
+
     pub fn end_session(&self) {
         self.sessions.end();
     }

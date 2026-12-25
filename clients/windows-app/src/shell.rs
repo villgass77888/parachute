@@ -2,11 +2,13 @@
 //! (`win::app`) turns what happened into an [`Event`] and carries out the
 //! [`Effect`]s; it decides nothing.
 
+use freefall_client_core::confirm::End;
 use freefall_client_core::consent::Request;
 use freefall_client_core::protocol::Mode;
 
 use crate::ask_box::{self, View};
 use crate::consent;
+use crate::pill::{self, How, Question};
 use crate::session::{self, Plan, Report, Scope};
 use crate::settings::Settings;
 use crate::supervisor::Change;
@@ -46,6 +48,17 @@ pub enum Event {
     TurnedAway,
     /// The last request again: it failed.
     Retry,
+    /// The answer to question `id`.
+    Answer {
+        id: String,
+        approve: bool,
+        how: How,
+    },
+    /// The pointer is over question `id`, or no longer.
+    Hold {
+        id: String,
+        on: bool,
+    },
     /// From the session thread, about request `n`.
     Session(u64, Report),
     /// The session thread is gone: why.
@@ -101,6 +114,17 @@ pub enum Effect {
         text: String,
         plan: Plan,
     },
+    /// Ask the user. When it can not be shown, send [`Event::Answer`] with a no.
+    ShowQuestion(Question),
+    HideQuestion,
+    /// Pass the answer to question `id` on.
+    Answer {
+        id: String,
+        approve: bool,
+        how: How,
+    },
+    /// Pause the countdown of the question, or let it go on.
+    Hold(bool),
     /// Stop request `n`, now.
     StopTask(u64),
     /// Let go of every key and button the agent holds.
@@ -165,6 +189,14 @@ pub struct Progress {
     pub notes: Vec<String>,
 }
 
+/// What the brain asked last.
+#[derive(Debug, Clone, PartialEq)]
+struct Asked {
+    question: Question,
+    /// Set by the first answer; the question is gone from the screen then.
+    how: Option<How>,
+}
+
 /// How the core says that the user's own key or click ended a step.
 const TAKEN_OVER: &str = "interrupted by the user";
 const YOURS: &str = "You used the mouse or the keyboard, so Parachute stopped there.";
@@ -180,6 +212,7 @@ pub struct Shell {
     progress: Progress,
     /// What the last request ran with.
     plan: Option<Plan>,
+    asked: Option<Asked>,
     /// How the last request ended, in a word.
     ended: &'static str,
     /// The request that failed, for Retry.
@@ -208,6 +241,7 @@ impl Shell {
             last_run: 0,
             progress: Progress::default(),
             plan: None,
+            asked: None,
             ended: "Ready",
             failed: None,
             dead: None,
@@ -274,6 +308,23 @@ impl Shell {
     }
 
     pub fn on(&mut self, event: Event) -> Vec<Effect> {
+        let mut effects = self.act(event);
+        // A question never outlives its task.
+        if !matches!(self.task, Task::Running { .. })
+            && let Some(asked) = self.asked.take()
+            && asked.how.is_none()
+        {
+            effects.insert(0, Effect::HideQuestion);
+        }
+        effects
+    }
+
+    /// The question on screen.
+    fn question(&self) -> Option<&Question> {
+        self.asked.as_ref().filter(|a| a.how.is_none()).map(|a| &a.question)
+    }
+
+    fn act(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Started { open: true } => vec![Effect::ShowIcon, self.open()],
             Event::Started { open: false } | Event::TaskbarCreated => vec![Effect::ShowIcon],
@@ -302,6 +353,15 @@ impl Shell {
                 Some(text) => [vec![Effect::RetryBrain], self.ask(text)].concat(),
                 None => Vec::new(),
             },
+            Event::Answer { id, approve, how } => match &mut self.asked {
+                Some(asked) if asked.question.id == id && asked.how.is_none() => {
+                    asked.how = Some(how);
+                    vec![Effect::HideQuestion, Effect::Answer { id, approve, how }]
+                }
+                _ => Vec::new(),
+            },
+            Event::Hold { id, on } if self.question().is_some_and(|q| q.id == id) => vec![Effect::Hold(on)],
+            Event::Hold { .. } => Vec::new(),
             Event::Session(run, report) => self.heard(run, report),
             Event::SessionDied(why) => {
                 self.task = Task::None;
@@ -462,6 +522,30 @@ impl Shell {
             Report::Sharing(what) => p.sharing = Some(what),
             Report::Status(word) => p.status = word,
             Report::Said(text) => p.answer.push(text),
+            Report::Question(question) => {
+                let show = Effect::ShowQuestion(question.clone());
+                self.asked = Some(Asked { question, how: None });
+                return vec![show];
+            }
+            Report::Answered { id, approved, end } => {
+                let Some(asked) = self.asked.take_if(|a| a.question.id == id) else {
+                    return Vec::new();
+                };
+                let why = match (approved, end, asked.how) {
+                    (true, ..) => None,
+                    (_, End::Answered, Some(How::NotShown)) => Some("Parachute could not show its question"),
+                    (_, End::Answered | End::Escape, _) => Some("You said no"),
+                    (_, End::TimedOut, _) => Some("There was no answer in time"),
+                    _ => None,
+                };
+                if let Some(why) = why {
+                    let what = pill::readable(&asked.question.summary);
+                    p.notes.push(format!("{why}, so this was not done: {what}"));
+                }
+                if asked.how.is_none() {
+                    return vec![Effect::HideQuestion];
+                }
+            }
             Report::Step(Ok(())) => {}
             Report::Step(Err(why)) if why.contains(TAKEN_OVER) => p.notes.push(YOURS.into()),
             Report::Step(Err(why)) => p.notes.push(format!("One step did not work: {why}")),
@@ -579,6 +663,7 @@ impl Shell {
             retry: self.can_retry(),
             state: match &self.task {
                 Task::Running { .. } if self.progress.status == "Starting" => "Starting Parachute's brain".into(),
+                Task::Running { .. } if self.question().is_some() => "Waiting for your answer".into(),
                 Task::Running { .. } => "Working on your request".into(),
                 Task::Stopping { .. } => "Stopping".into(),
                 Task::Waiting(_) => "Your request waits for your yes.".into(),
@@ -962,6 +1047,92 @@ mod tests {
         assert_eq!(s.on(Event::ConsentRefused), [Effect::ShowQuietly]);
         assert!(s.view().problem.unwrap().contains("Nothing was sent"));
         assert_eq!(s.on(Event::ConsentRefused), [], "nothing waited");
+    }
+
+    fn question(id: &str) -> Question {
+        Question {
+            id: id.into(),
+            summary: "press return (send)".into(),
+            wait: std::time::Duration::from_secs(3),
+        }
+    }
+
+    fn answer(id: &str, approve: bool, how: How) -> Event {
+        Event::Answer {
+            id: id.into(),
+            approve,
+            how,
+        }
+    }
+
+    fn over(id: &str, approved: bool, end: End) -> Event {
+        let id = id.into();
+        Event::Session(1, Report::Answered { id, approved, end })
+    }
+
+    #[test]
+    fn a_question_is_shown_answered_once_and_said() {
+        for (approve, how, said) in [
+            (true, How::Click, ""),
+            (false, How::Cancel, "You said no"),
+            (false, How::Closed, "You said no"),
+            (false, How::NotShown, "Parachute could not show its question"),
+        ] {
+            let mut s = shell(true);
+            let shown = s.on(Event::Session(1, Report::Question(question("k"))));
+            assert_eq!(shown, [Effect::ShowQuestion(question("k"))]);
+            assert_eq!(s.view().state, "Waiting for your answer");
+            let hold = |id: &str| Event::Hold {
+                id: id.into(),
+                on: true,
+            };
+            assert_eq!(s.on(hold("k")), [Effect::Hold(true)]);
+            assert_eq!(s.on(hold("old")), []);
+            assert_eq!(s.on(answer("old", true, How::Click)), []);
+            let id = "k".to_string();
+            let passed_on = Effect::Answer { id, approve, how };
+            assert_eq!(s.on(answer("k", approve, how)), [Effect::HideQuestion, passed_on]);
+            assert_eq!(s.view().state, "Working on your request");
+            assert_eq!(s.on(answer("k", true, How::Click)), [], "the first one counts");
+            assert_eq!(s.on(hold("k")), []);
+            assert_eq!(s.on(over("k", approve, End::Answered)), []);
+            let answer = s.view().answer;
+            assert!(
+                answer.starts_with(said) && answer.is_empty() == said.is_empty(),
+                "{answer}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_question_goes_when_its_time_its_task_or_the_esc_key_ends_it() {
+        for (end, said) in [
+            (End::TimedOut, "There was no answer in time"),
+            (End::Escape, "You said no"),
+            (End::TaskEnded, ""),
+            (End::Replaced, ""),
+        ] {
+            let mut s = shell(true);
+            s.on(Event::Session(1, Report::Question(question("k"))));
+            assert_eq!(s.on(over("older", false, end)), []);
+            assert_eq!(s.on(over("k", false, end)), [Effect::HideQuestion]);
+            assert!(s.view().answer.starts_with(said), "{end:?}");
+            assert_eq!(s.view().answer.is_empty(), said.is_empty(), "{end:?}");
+        }
+        let hides = |event: Event| {
+            let mut s = shell(true);
+            s.on(Event::Session(1, Report::Question(question("k"))));
+            let effects = s.on(event);
+            assert_eq!(s.on(answer("k", true, How::Click)), [], "too late");
+            effects.first() == Some(&Effect::HideQuestion)
+        };
+        assert!(hides(Event::StopPressed) && hides(Event::Away) && hides(Event::Leaving));
+        assert!(hides(Event::Session(1, Report::Done)) && hides(Event::Session(1, Report::Failed("x".into()))));
+        assert!(hides(Event::SessionDied("gone".into())) && hides(Event::KeyField(true)));
+        // One of a task that is being stopped is never shown.
+        let mut s = shell(true);
+        s.on(Event::StopPressed);
+        assert_eq!(s.on(Event::Session(1, Report::Question(question("k")))), []);
     }
 
     #[test]
