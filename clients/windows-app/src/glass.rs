@@ -2,6 +2,7 @@
 //! that are only numbers (docs/windows-ui-design.md, sections 4.2 and 8.5).
 //! `win/` finds out the facts and paints.
 
+use crate::motion::Calm;
 use crate::theme::{Glass, Paint, Rgb, Theme};
 
 /// How a card is painted.
@@ -40,6 +41,22 @@ pub struct Facts {
     pub build: u32,
     /// This Parachute can blur what is behind a card.
     pub live_built: bool,
+}
+
+/// Lights may run by themselves: the wave, and what shows that a task works. It
+/// costs too much without a graphics card, and over a network.
+pub fn lively(f: &Facts) -> bool {
+    f.animations && !f.battery_saver && !f.remote && f.device == Device::Hardware
+}
+
+/// How much may move in a window: nothing where Windows or the user says so, or
+/// where nothing draws it fast enough.
+pub fn calm(f: &Facts) -> Calm {
+    match f {
+        _ if f.high_contrast || !f.animations || f.remote || f.device != Device::Hardware => Calm::Still,
+        _ if f.battery_saver => Calm::Fades,
+        _ => Calm::Full,
+    }
 }
 
 /// The first Windows that gives a program a picture of what is behind it.
@@ -387,6 +404,63 @@ pub fn compact(normal: i32, work: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_light_runs_by_itself_where_less_is_wanted() {
+        let all = Facts {
+            high_contrast: false,
+            device: Device::Hardware,
+            remote: false,
+            battery_saver: false,
+            transparency: true,
+            animations: true,
+            build: 26100,
+            live_built: false,
+        };
+        assert!(lively(&all));
+        let less: [fn(&mut Facts); 4] = [
+            |f| f.animations = false,
+            |f| f.battery_saver = true,
+            |f| f.remote = true,
+            |f| f.device = Device::Software,
+        ];
+        for change in less {
+            let mut f = all;
+            change(&mut f);
+            assert!(!lively(&f), "{f:?}");
+        }
+    }
+
+    #[test]
+    fn it_is_still_where_less_is_wanted() {
+        let all = Facts {
+            high_contrast: false,
+            device: Device::Hardware,
+            remote: false,
+            battery_saver: false,
+            transparency: true,
+            animations: true,
+            build: 26100,
+            live_built: false,
+        };
+        let less = |change: fn(&mut Facts)| {
+            let mut f = all;
+            change(&mut f);
+            calm(&f)
+        };
+        assert_eq!(calm(&all), Calm::Full);
+        assert_eq!(less(|f| f.battery_saver = true), Calm::Fades);
+        assert_eq!(less(|f| f.transparency = false), Calm::Full);
+        for change in [
+            (|f| f.high_contrast = true) as fn(&mut Facts),
+            |f| f.animations = false,
+            |f| f.remote = true,
+            |f| f.device = Device::Software,
+            |f| f.device = Device::None,
+        ] {
+            assert_eq!(less(change), Calm::Still);
+        }
+    }
 
     const BEST: Facts = Facts {
         high_contrast: false,

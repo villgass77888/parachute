@@ -51,7 +51,7 @@ Right-click the tray icon and choose Settings.
 - **Voice:** whether you may talk to Parachute, and who turns speech into text
   (OpenAI or Google Gemini, with your saved key). Off until you say yes there.
 - **Shortcuts:** the keys that open Parachute, stop a task and let you talk.
-- **General:** dark, light or as Windows; the wave of light; starting at sign-in
+- **General:** dark, light or as Windows; moving light; starting at sign-in
   (off unless you turn it on); and whether Parachute starts its own brain or uses
   one you started on port 8765.
 
@@ -240,6 +240,7 @@ OS. `src/win/` only calls Windows.
 | `win/parts.rs`, `win/sheet.rs` | paint the parts; the window on glass that keeps the picture, the light and the real controls together |
 | `glass.rs` | which form of the glass look a computer gets, and its shapes and noise as numbers (`docs/windows-ui-design.md`) |
 | `wave.rs`, `win/wave.rs`, `../shaders/` | the wave of light when a request is sent or a task ends: where it is at each moment, and the shader that paints it |
+| `motion.rs` | what moves when something is touched: springs, lights and the clock's rules, as numbers only |
 | `tooltip.rs`, `ico.rs`, `args.rs` | the tray text, icon files, the command line |
 | `memory.rs` | the memory file: what goes with a request, and what is learned from it |
 | `remember.rs` | the memory switches, who may get a part of it, and the words of both questions |

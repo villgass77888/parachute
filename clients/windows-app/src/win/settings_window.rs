@@ -19,14 +19,15 @@ use freefall_windows::win::capture;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::Controls::EM_EMPTYUNDOBUFFER;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BN_CLICKED, DefWindowProcW, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, GetWindowRect, MSG, PostMessageW, SendMessageW,
-    SetForegroundWindow, SetWindowTextW, WM_APP, WM_CLOSE, WM_COMMAND, WM_DPICHANGED, WM_MOUSEWHEEL, WM_SETTINGCHANGE,
-    WM_SYSCOLORCHANGE, WS_EX_NOREDIRECTIONBITMAP,
+    BN_CLICKED, DefWindowProcW, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, GetWindowRect, MSG, PostMessageW,
+    SPI_SETCLIENTAREAANIMATION, SendMessageW, SetForegroundWindow, SetWindowTextW, WM_APP, WM_CLOSE, WM_COMMAND,
+    WM_DPICHANGED, WM_MOUSEWHEEL, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WS_EX_NOREDIRECTIONBITMAP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
 use super::app::window_icons;
 use super::controls::{Told, told};
+use super::glass;
 use super::sheet::{Form as SheetForm, STYLE, Sheet};
 use super::tray::Icon;
 use super::window::{self, Monitor, Spec};
@@ -266,7 +267,9 @@ impl Open {
                 note: note.as_ref().map(|(fine, note)| (*fine, note.as_str())),
                 part: self.part.get().0,
                 find: how.find,
+                still: !glass::moves(),
             };
+            self.sheet.guard(view.guarded());
             page(&view, &self.sheet.sizes(), work.unwrap_or((i32::MAX, i32::MAX)))
         };
         self.part.set((made.part, made.parts));
@@ -1136,6 +1139,11 @@ extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
             open.icons.replace(window_icons(hwnd));
             open.restyle((wparam.0 & 0xFFFF) as u32);
             open.sheet.place((r.left, r.top));
+        }
+        // Only how much moves: a key that is being typed stays.
+        WM_SETTINGCHANGE if wparam.0 as u32 == SPI_SETCLIENTAREAANIMATION.0 => {
+            open.sheet.ask_calm();
+            open.layout(How::default());
         }
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => open.restyle(open.sheet.dpi()),
         _ => {

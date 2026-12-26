@@ -14,8 +14,9 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetForegroundWindow, GetMessageExtraInfo, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
-    MSG, PostMessageW, SetForegroundWindow, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DPICHANGED, WM_EXITSIZEMOVE,
-    WM_SETFOCUS, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    MSG, PostMessageW, SPI_SETCLIENTAREAANIMATION, SetForegroundWindow, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND,
+    WM_DPICHANGED, WM_EXITSIZEMOVE, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 use windows::core::{PCWSTR, w};
 
@@ -501,6 +502,7 @@ extern "system" fn ask_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             open.restyle((wparam.0 & 0xFFFF) as u32);
             open.sheet.place((r.left, r.top));
         }
+        WM_SETTINGCHANGE if wparam.0 as u32 == SPI_SETCLIENTAREAANIMATION.0 => open.sheet.ask_calm(),
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
             open.restyle(open.sheet.dpi());
         }

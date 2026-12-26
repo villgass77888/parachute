@@ -61,6 +61,7 @@ fn new(dc: &ID2D1DeviceContext) -> windows::core::Result<()> {
         skin: &Skin::new(Theme::Dark, None),
         card: Shape([0.0, 0.0, 220.0, 160.0], 28.0),
         clock: None,
+        store: None,
     };
     painter.paint(&[words], &[State::default()])
 }

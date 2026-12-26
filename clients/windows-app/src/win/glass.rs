@@ -7,8 +7,9 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{COLORREF, E_POINTER, HMODULE, HWND};
+use windows::Win32::Foundation::{COLORREF, E_POINTER, HANDLE, HMODULE, HWND, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BORDER_MODE_SOFT, D2D1_COLOR_F,
     D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
@@ -36,17 +37,19 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
+    DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+    DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, IDXGISwapChain2,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, LWA_ALPHA, SM_REMOTESESSION, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, SystemParametersInfoW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
-use windows::core::{BOOL, Interface, PCWSTR, w};
+use windows::core::{BOOL, Interface, Owned, PCWSTR, w};
 
 use super::paint;
 use super::wave::Pass;
@@ -237,7 +240,18 @@ pub struct Surface {
     dpi: u32,
     /// What is drawn now goes on the chain's next picture.
     aimed: Cell<bool>,
+    /// Windows' own: signalled once for each picture that it has taken.
+    taken: Owned<HANDLE>,
+    /// It has been waited for already.
+    free: Cell<bool>,
+    /// When the last picture was given to Windows.
+    given: Cell<Instant>,
 }
+
+/// Windows takes none while the screen is off; then nobody waits for it.
+const TAKES: Duration = Duration::from_millis(100);
+
+const WAITS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
 impl Surface {
     /// `size` in pixels.
@@ -257,9 +271,13 @@ impl Surface {
                 Scaling: DXGI_SCALING_STRETCH,
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
                 AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                Flags: WAITS.0 as u32,
                 ..Default::default()
             };
             let chain = factory.CreateSwapChainForComposition(&devices.dxgi, &desc, None)?;
+            let waits: IDXGISwapChain2 = chain.cast()?;
+            waits.SetMaximumFrameLatency(1)?;
+            let taken = Owned::new(waits.GetFrameLatencyWaitableObject());
             let comp: IDCompositionDesktopDevice = DCompositionCreateDevice2(&devices.dxgi)?;
             // False: under the window's own controls.
             let on = comp.CreateTargetForHwnd(hwnd, false)?;
@@ -274,10 +292,38 @@ impl Surface {
                 size,
                 dpi,
                 aimed: Cell::new(false),
+                taken,
+                free: Cell::new(false),
+                given: Cell::new(Instant::now()),
             };
             surface.aim()?;
             Ok(surface)
         }
+    }
+
+    /// The next picture can be given to Windows without waiting. What moves by
+    /// itself asks this first: else the window waits for the screen in each
+    /// frame, and hears nothing meanwhile.
+    pub fn free(&self) -> bool {
+        self.wait(0);
+        self.free.get()
+    }
+
+    fn wait(&self, ms: u32) {
+        if !self.free.get() {
+            // SAFETY: our own handle.
+            let taken = unsafe { WaitForSingleObject(*self.taken, ms) } == WAIT_OBJECT_0;
+            self.free.set(taken || self.given.get().elapsed() >= TAKES);
+        }
+    }
+
+    /// Give Windows the picture that was drawn.
+    fn give(&self) -> Done {
+        self.wait(TAKES.as_millis() as u32);
+        self.free.set(false);
+        self.given.set(Instant::now());
+        // SAFETY: the swap chain is used on this thread only.
+        unsafe { self.chain.Present(1, DXGI_PRESENT(0)).ok() }
     }
 
     /// Draw on the chain's next picture.
@@ -308,7 +354,7 @@ impl Surface {
         unsafe {
             self.dc.SetTarget(None);
             self.chain
-                .ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+                .ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, WAITS)?;
         }
         (self.size, self.dpi) = (size, dpi);
         self.aim()
@@ -347,8 +393,8 @@ impl Surface {
         unsafe {
             self.dc.SetTarget(None);
             draw(&self.chain.GetBuffer(0)?)?;
-            self.chain.Present(1, DXGI_PRESENT(0)).ok()
         }
+        self.give()
     }
 
     /// In pixels.
@@ -374,8 +420,8 @@ impl Surface {
             let drawn = draw(&self.dc);
             self.dc.EndDraw(None, None)?;
             drawn?;
-            self.chain.Present(1, DXGI_PRESENT(0)).ok()
         }
+        self.give()
     }
 }
 
@@ -475,7 +521,7 @@ impl Brush<'_> {
         self.round(middle, radii, &[(0.0, p), (1.0, faded(p))])
     }
 
-    fn round(
+    pub fn round(
         &self,
         middle: (f32, f32),
         radii: (f32, f32),
