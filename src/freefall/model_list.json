@@ -1,0 +1,162 @@
+{
+  "checked": "2026-12-26",
+  "vendors": {
+    "openai": [
+      {
+        "id": "gpt-6-luna",
+        "name": "GPT-6 Luna",
+        "line": "For focused, high-volume tasks.",
+        "source": "https://developers.openai.com/api/docs/models",
+        "sees": true,
+        "shown": true
+      },
+      {
+        "id": "gpt-6.1-terra",
+        "name": "GPT-6.1 Terra",
+        "line": "For visual reasoning, precise computer use, and clear, natural writing.",
+        "source": "https://developers.openai.com/api/docs/models",
+        "sees": true,
+        "shown": true
+      },
+      {
+        "id": "gpt-6.2-sol",
+        "name": "GPT-6.2 Sol",
+        "line": "For everyday work, from coding to powering agents at scale.",
+        "source": "https://developers.openai.com/api/docs/models",
+        "sees": true,
+        "shown": true
+      },
+      {
+        "id": "gpt-6.3-astra",
+        "name": "GPT-6.3 Astra",
+        "line": "For your hardest projects.",
+        "source": "https://developers.openai.com/api/docs/models",
+        "sees": true,
+        "shown": true
+      }
+    ],
+    "anthropic": [
+      {
+        "id": "claude-haiku-5-5",
+        "name": "Claude Haiku 5.5",
+        "line": "For high-volume, latency-sensitive tasks such as classification.",
+        "source": "https://platform.claude.com/docs/en/models/overview",
+        "sees": true,
+        "shown": true,
+        "same_as": "openrouter:anthropic/claude-haiku-5.5"
+      },
+      {
+        "id": "claude-sonnet-5-6",
+        "name": "Claude Sonnet 5.6",
+        "line": "For well-scoped coding, agent, and enterprise workloads.",
+        "source": "https://platform.claude.com/docs/en/models/sonnet-5-6/overview",
+        "sees": true,
+        "shown": true
+      },
+      {
+        "id": "claude-opus-5-6",
+        "name": "Claude Opus 5.6",
+        "line": "For long-running agentic coding and knowledge work.",
+        "source": "https://platform.claude.com/docs/en/models/overview",
+        "sees": true,
+        "shown": true
+      },
+      {
+        "id": "claude-fable-5-2",
+        "name": "Claude Fable 5.2",
+        "line": "For demanding reasoning and long-horizon agentic work.",
+        "source": "https://platform.claude.com/docs/en/models/overview",
+        "sees": true,
+        "shown": true
+      }
+    ],
+    "gemini": [
+      {
+        "id": "gemini-3.5-flash-lite",
+        "name": "Gemini 3.5 Flash-Lite",
+        "line": "For high-throughput execution.",
+        "source": "https://aistudio.google.com/docs/models",
+        "sees": true,
+        "shown": true
+      },
+      {
+        "id": "gemini-3.8-flash",
+        "name": "Gemini 3.8 Flash",
+        "line": "Previous-generation Flash model, for coding and autonomous agents.",
+        "source": "https://aistudio.google.com/docs/models",
+        "sees": true,
+        "shown": true
+      },
+      {
+        "id": "gemini-4-neon",
+        "name": "Gemini Neon",
+        "line": "For complex software engineering, knowledge work, and science workflows.",
+        "source": "https://aistudio.google.com/docs/models",
+        "sees": true,
+        "shown": true
+      },
+      {
+        "id": "gemini-3.1-flash-lite",
+        "name": "Gemini 3.1 Flash-Lite",
+        "line": "For high-frequency, lightweight tasks.",
+        "source": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite",
+        "sees": true,
+        "shown": true,
+        "same_as": "openrouter:google/gemini-3.1-flash-lite"
+      }
+    ],
+    "openrouter": [
+      {
+        "id": "anthropic/claude-haiku-5.5",
+        "name": "Claude Haiku 5.5",
+        "line": "By Anthropic. For high-volume, latency-sensitive tasks such as classification.",
+        "source": "https://platform.claude.com/docs/en/models/overview",
+        "sees": true,
+        "shown": true
+      },
+      {
+        "id": "openai/gpt-6-luna",
+        "name": "GPT-6 Luna",
+        "line": "By OpenAI. For focused, high-volume tasks.",
+        "source": "https://developers.openai.com/api/docs/models",
+        "sees": true,
+        "shown": true,
+        "same_as": "openai:gpt-6-luna"
+      },
+      {
+        "id": "google/gemini-3.5-flash-lite",
+        "name": "Gemini 3.5 Flash-Lite",
+        "line": "By Google. For high-throughput execution.",
+        "source": "https://aistudio.google.com/docs/models",
+        "sees": true,
+        "shown": true
+      },
+      {
+        "id": "anthropic/claude-sonnet-5.6",
+        "name": "Claude Sonnet 5.6",
+        "line": "By Anthropic. For well-scoped coding, agent, and enterprise workloads.",
+        "source": "https://platform.claude.com/docs/en/models/sonnet-5-6/overview",
+        "sees": true,
+        "shown": true
+      }
+    ],
+    "deepseek": [
+      {
+        "id": "deepseek-flash",
+        "name": "DeepSeek Flash",
+        "line": "",
+        "source": "",
+        "sees": true,
+        "shown": true
+      },
+      {
+        "id": "deepseek-v4-pro",
+        "name": "DeepSeek V4 Pro",
+        "line": "",
+        "source": "",
+        "sees": false,
+        "shown": false
+      }
+    ]
+  }
+}

@@ -414,7 +414,8 @@ impl Open {
                 // It may still be the old one.
                 self.refresh(true);
             }
-            SETTINGS | PICK => tell(Event::Menu(Command::Settings)),
+            SETTINGS => tell(Event::Menu(Command::Settings)),
+            PICK => tell(Event::PickModel),
             TALK => tell(Event::TalkClicked),
             CANCEL => tell(Event::TalkCancelled),
             COPY => {

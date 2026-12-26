@@ -97,6 +97,13 @@ pub fn on_this_computer(url: &str) -> bool {
     is_loopback(host(url))
 }
 
+/// `gemma4:cloud`, `gpt-oss:120b-cloud`: Ollama on this computer passes what
+/// it gets for these on. It answers under every vendor whose address is its own.
+pub fn in_ollamas_cloud(model: &str) -> bool {
+    let tag = model.trim().rsplit_once(':').map(|(_, tag)| tag.to_ascii_lowercase());
+    tag.is_some_and(|tag| tag.ends_with("cloud"))
+}
+
 /// Who `spec` sends data to; None when it stays on this computer.
 /// `base_url`: a self-hosted vendor's address as the brain reads it (None:
 /// not known here).
@@ -117,12 +124,13 @@ pub fn recipient(spec: &str, base_url: &dyn Fn(&str) -> Option<String>) -> Optio
     if (vendor == "jev" || vendor == "typesafe") && rest.to_ascii_lowercase().starts_with("openrouter:") {
         return Some("OpenRouter".into());
     }
+    let here = || in_ollamas_cloud(rest).then(|| "Ollama".into());
     if let Some(label) = self_hosted(&vendor) {
         return match base_url(&vendor).filter(|u| !u.trim().is_empty()) {
-            Some(url) if is_loopback(host(url.trim())) => None,
+            Some(url) if is_loopback(host(url.trim())) => here(),
             Some(url) => Some(format!("the {label} server at {}", host(url.trim()))),
             // Ollama, LM Studio, vLLM and Nemotron default to this computer.
-            None if vendor != "openai-compatible" => None,
+            None if vendor != "openai-compatible" => here(),
             None => Some(format!("the {label} server set in the brain's config")),
         };
     }
@@ -385,6 +393,21 @@ mod tests {
         let v6 = |_: &str| Some("http://[::1]:8000/v1".to_string());
         assert_eq!(recipient("nemotron", &none), None);
         assert_eq!(recipient("ollama:qwen2.5vl:7b", &lo), None);
+        // The local server passes a cloud model on to the company.
+        for cloud in [
+            "ollama:gemma4:cloud",
+            "ollama:gpt-oss:120b-Cloud",
+            "lmstudio:gemma4:cloud",
+            "structured:vllm:gpt-oss:120b-cloud",
+        ] {
+            assert_eq!(recipient(cloud, &lo).as_deref(), Some("Ollama"));
+            assert_eq!(recipient(cloud, &|_| None).as_deref(), Some("Ollama"));
+        }
+        assert_eq!(
+            recipient("openai-compatible:gemma4:cloud", &lo).as_deref(),
+            Some("Ollama")
+        );
+        assert_eq!(recipient("ollama:cloudy:7b", &lo), None);
         assert_eq!(recipient("vllm:x", &v6), None);
         assert_eq!(
             recipient("nemotron", &lan).as_deref(),

@@ -11,15 +11,17 @@ use std::time::{Duration, Instant};
 use freefall_windows::keys::EXTRA_INFO;
 use freefall_windows_app::consent;
 use freefall_windows_app::hotkey::{DEFAULT_OPEN, Hotkey};
+use freefall_windows_app::models::PROVIDERS;
 use freefall_windows_app::secrets::{Secret, SecretStore};
 use freefall_windows_app::settings;
 use freefall_windows_app::settings_page::Tab;
 use freefall_windows_app::win::ask_box::{ANSWER, CLOSE, FIELD, SEND, STATE, WHO};
 use freefall_windows_app::win::cred_manager::{self, CredManager};
 use freefall_windows_app::win::settings_window::{
-    ADD, BACK, CONFIRM, DELETE, DRAW, DRIVE, DRIVE_NO, DRIVE_YES, ENTRIES, ERASE, ERASE_SURE, FORGET_ONE, KEEP_ONE,
-    LEARN, LEARN_YES, LIGHT, LOOK, MEMORY, MEMORY_YES, MODEL, ONE_APP, OPEN_KEY, PAGE, PROVIDER, PROVIDER_ROW, SAVE,
-    SCREEN_ROW, SENT, SHORTCUTS, STOP_KEY, WAIT_MORE, WHICH_SCREEN, WORDS, WORDS_SAVE,
+    ADD, ADDRESS, BACK, CONFIRM, DELETE, DRAW, DRIVE, DRIVE_NO, DRIVE_YES, ENTRIES, ENTRY, ERASE, ERASE_SURE,
+    FORGET_ONE, KEEP_ONE, LEARN, LEARN_YES, LIGHT, LOOK, MEMORY, MEMORY_YES, MODEL, MODEL_ROW, MORE, ONE_APP, OPEN_KEY,
+    PAGE, PROVIDER, PROVIDER_ROW, SAVE, SCREEN_ROW, SENT, SHORTCUTS, STOP_KEY, WAIT_MORE, WHICH_SCREEN, WORDS,
+    WORDS_SAVE,
 };
 use freefall_windows_app::win::{PAGES_CLASS, SETTINGS_CLASS, TRAY_CLASS, WINDOW_CLASS, tray};
 use freefall_windows_app::{memory, seal};
@@ -551,8 +553,11 @@ fn nothing_opens_before_the_first_yes_and_the_agent_cannot_give_it() {
     assert!(std::fs::read_to_string(&file).unwrap().contains("accepted"));
     std::thread::sleep(Duration::from_millis(1500));
     asked.press(0, 0);
-    until("the main window", || visible(main).then_some(()));
-    assert!(find(PAGES_CLASS, app.0.id()).is_none());
+    // Nobody is picked yet who does the thinking: that comes first.
+    until("the settings, to pick a model", || {
+        find(SETTINGS_CLASS, app.0.id()).filter(|w| visible(*w))
+    });
+    assert!(find(PAGES_CLASS, app.0.id()).is_none() && !visible(main));
 }
 
 /// It once ended in a crash, not in an exit.
@@ -752,16 +757,39 @@ fn a_model_picked_in_the_settings_is_saved_and_asked_about() {
     let window = settings_window(&app);
     assert!(excluded(window));
     // SAFETY: a control of the program under test.
-    let control = |id: i32| unsafe { GetDlgItem(Some(window), id) }.unwrap();
+    let control = |id: i32| unsafe { GetDlgItem(Some(window), id) }.unwrap_or_else(|_| panic!("{id} is not there"));
 
-    let pick = |row: i32| {
-        // The list takes the place of the page.
-        post(window, WM_COMMAND, PROVIDER as usize, 0);
-        std::thread::sleep(Duration::from_millis(300));
-        post(control(PROVIDER_ROW + row), BM_CLICK, 0, 0);
-        std::thread::sleep(Duration::from_millis(300));
+    let press = |id: i32| {
+        post(control(id), BM_CLICK, 0, 0);
+        std::thread::sleep(Duration::from_millis(400));
     };
-    pick(1);
+    // SAFETY: a control of the program under test.
+    let there = |id: i32| unsafe { GetDlgItem(Some(window), id) }.is_ok();
+    let row = |vendor: &str| PROVIDER_ROW + PROVIDERS.iter().position(|p| p.vendor == vendor).unwrap() as i32;
+    // A company: its models are there to pick from, and nothing is saved.
+    press(row("openai"));
+    assert!(there(MODEL_ROW) && !there(MODEL), "a list, no field");
+    if there(ENTRY) {
+        // No key for it on this PC. None is typed here.
+        post(control(ENTRY), WM_KEYDOWN, VK_ESCAPE.0.into(), 0);
+        until("the field for a key gone", || (!there(ENTRY)).then_some(()));
+    }
+    assert!(!file().contains("openai"), "not before the button");
+
+    // A server that is not on this computer. It needs no key, so the rest is
+    // the same on every PC. The address is one of those that never exist.
+    press(PROVIDER);
+    if !there(row("openai-compatible")) {
+        // The list comes in parts when the screen is low.
+        press(MORE);
+    }
+    press(row("openai-compatible"));
+    for (id, text) in [(MODEL, "made-up"), (ADDRESS, "https://192.0.2.1:8000/v1")] {
+        // SAFETY: Windows carries the text of WM_SETTEXT to the other process.
+        let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        unsafe { SendMessageW(control(id), WM_SETTEXT, None, Some(LPARAM(text.as_ptr() as isize))) };
+    }
+    std::thread::sleep(Duration::from_millis(300));
     // A field's own menu is a window as well. It opens only for the user, so
     // after a real click.
     let mut r = RECT::default();
@@ -781,10 +809,12 @@ fn a_model_picked_in_the_settings_is_saved_and_asked_about() {
     post(of_field, WM_KEYDOWN, VK_ESCAPE.0.into(), 0);
     until("the menu gone", || (!visible(of_field)).then_some(()));
 
-    assert!(!file().contains("openai"), "not before Save");
-    post(window, WM_COMMAND, SAVE as usize, 0);
+    assert!(!file().contains("made-up"), "not before the button");
+    press(SAVE);
     until("the model in the file", || {
-        file().contains(r#""provider": "openai:gpt-6-luna""#).then_some(())
+        file()
+            .contains(r#""provider": "openai-compatible:made-up""#)
+            .then_some(())
     });
     let asked = Asked::by(&app);
     assert!(asked.title().contains("Someone new"), "{}", asked.title());

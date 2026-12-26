@@ -14,21 +14,22 @@ use windows::Win32::UI::Controls::{
     EM_SCROLLCARET, EM_SETLIMITTEXT, EM_SETSEL, WM_MOUSELEAVE,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetFocus, SetFocus, TME_LEAVE, TME_NONCLIENT, TME_QUERY, TRACKMOUSEEVENT, TrackMouseEvent, VK_RETURN,
-    VK_SPACE,
+    EnableWindow, GetFocus, SetFocus, TME_LEAVE, TME_NONCLIENT, TME_QUERY, TRACKMOUSEEVENT, TrackMouseEvent,
+    VIRTUAL_KEY, VK_DOWN, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_GETSTATE, BM_SETCHECK, BM_SETDONTCLICK, BM_SETSTATE, BN_CLICKED, BN_DOUBLECLICKED, BS_AUTOCHECKBOX,
     BS_AUTORADIOBUTTON, BS_OWNERDRAW, CHILDID_SELF, CreateWindowExW, DLGC_WANTALLKEYS, DestroyWindow, ES_AUTOHSCROLL,
-    ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD, ES_READONLY, GetClientRect, GetDlgCtrlID, GetParent,
-    GetWindowTextLengthW, GetWindowTextW, HMENU, HWND_TOP, IDCANCEL, IDOK, IsDialogMessageW, LWA_ALPHA, MSG,
-    OBJID_CLIENT, SB_PAGEDOWN, SB_PAGEUP, SWP_NOACTIVATE, SendMessageW, SetLayeredWindowAttributes, SetWindowPos,
-    SetWindowTextW, UISF_HIDEFOCUS, WHEEL_DELTA, WINDOW_STYLE, WM_CAPTURECHANGED, WM_CHAR, WM_CLEAR, WM_COPY, WM_CUT,
-    WM_DESTROY, WM_ENABLE, WM_ERASEBKGND, WM_GETDLGCODE, WM_GETFONT, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
-    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_PASTE,
-    WM_QUERYUISTATE, WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_UNDO, WM_UPDATEUISTATE, WS_CHILD, WS_EX_LAYERED,
-    WS_EX_TRANSPARENT, WS_GROUP, WS_TABSTOP, WS_VISIBLE,
+    ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD, ES_READONLY, GWL_STYLE, GetClientRect, GetDlgCtrlID, GetParent,
+    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, HMENU, HWND_TOP, IDCANCEL, IDOK, IsDialogMessageW,
+    LWA_ALPHA, MSG, OBJID_CLIENT, SB_PAGEDOWN, SB_PAGEUP, SWP_NOACTIVATE, SendMessageW, SetLayeredWindowAttributes,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, UIS_CLEAR, UISF_HIDEFOCUS, WHEEL_DELTA, WINDOW_STYLE,
+    WM_CAPTURECHANGED, WM_CHANGEUISTATE, WM_CHAR, WM_CLEAR, WM_COPY, WM_CUT, WM_DESTROY, WM_ENABLE, WM_ERASEBKGND,
+    WM_GETDLGCODE, WM_GETFONT, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KILLFOCUS, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_PASTE, WM_QUERYUISTATE, WM_SETFOCUS,
+    WM_SETFONT, WM_SETTEXT, WM_UNDO, WM_UPDATEUISTATE, WS_CHILD, WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_GROUP,
+    WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{HSTRING, w};
 
@@ -259,14 +260,14 @@ impl Controls {
         let dpi = self.glass.borrow().as_ref().map_or(96, |g| g.dpi);
         let mut old = self.all.take();
         let mut all: Vec<Control> = Vec::new();
-        let mut before: Option<bool> = None;
+        let mut before = 0;
         for part in page.parts.iter().filter(|p| p.kind.is_control()) {
             let fits = |c: &Control| c.id == part.id && c.part.kind.same_control(&part.kind);
             let kept = old.iter().position(fits).map(|n| old.remove(n));
             let choice = part.kind.is_choice();
             // The first of a few choices begins a group; so does what follows.
-            let group = !choice || before != Some(true);
-            before = Some(choice);
+            let group = !choice || before != part.kind.choices();
+            before = part.kind.choices();
             let (c, was) = match kept {
                 Some(mut c) => {
                     let was = std::mem::replace(&mut c.part, part.clone());
@@ -285,7 +286,11 @@ impl Controls {
                 let typed = matches!(part.kind, Kind::Field(_));
                 if !typed && was.as_ref().map(|p| &p.text) != Some(&part.text) {
                     // Windows breaks lines in a field as it does in `\r\n` text.
-                    let text = part.text.replace("\r\n", "\n").replace('\n', "\r\n");
+                    let mut text = part.text.replace("\r\n", "\n").replace('\n', "\r\n");
+                    if matches!(part.kind, Kind::Model(_)) {
+                        // Else it makes the next letter a shortcut.
+                        text = text.replace('&', "&&");
+                    }
                     let _ = SetWindowTextW(c.hwnd, &HSTRING::from(text));
                 }
                 if !part.name.is_empty() && was.as_ref().map(|p| &p.name) != Some(&part.name) {
@@ -301,6 +306,7 @@ impl Controls {
             }
             all.push(c);
         }
+        walkable(&all);
         self.all.replace(all);
         for c in old {
             // SAFETY: a control of our own window.
@@ -523,6 +529,49 @@ impl Controls {
         false
     }
 
+    /// An arrow key on a company or a model goes to the next one and chooses
+    /// nothing. True when it was one.
+    fn walk(&self, msg: &MSG) -> bool {
+        let key = VIRTUAL_KEY(msg.wParam.0 as u16);
+        let on = match key {
+            VK_LEFT | VK_UP => false,
+            VK_RIGHT | VK_DOWN => true,
+            _ => return false,
+        };
+        let next = {
+            let all = self.all.borrow();
+            let Some(at) = all.iter().position(|c| c.hwnd == msg.hwnd) else {
+                return false;
+            };
+            let kind = &all[at].part.kind;
+            if !kind.is_walked() {
+                return false;
+            }
+            let same = |c: &&Control| c.part.kind.choices() == kind.choices();
+            let used = |c: &&Control| !c.part.off;
+            let next = if on {
+                all[at + 1..].iter().take_while(same).find(used)
+            } else {
+                all[..at].iter().rev().take_while(same).find(used)
+            };
+            next.map(|c| c.hwnd)
+        };
+        if let Some(next) = next {
+            // SAFETY: our own controls; no pointers.
+            unsafe {
+                // The frame around what has the keyboard shows from now on.
+                SendMessageW(
+                    self.parent,
+                    WM_CHANGEUISTATE,
+                    Some(WPARAM((UIS_CLEAR | UISF_HIDEFOCUS << 16) as usize)),
+                    None,
+                );
+                let _ = SetFocus(Some(next));
+            }
+        }
+        true
+    }
+
     /// Tab, Enter and Esc. True when `msg` is done with.
     pub fn takes(&self, msg: &MSG) -> bool {
         let held = msg.message == WM_KEYDOWN && msg.lParam.0 & (1 << 30) != 0;
@@ -532,8 +581,33 @@ impl Controls {
             // A key held down does not walk through the pages.
             return true;
         }
+        if msg.message == WM_KEYDOWN && self.walk(msg) {
+            return true;
+        }
         // SAFETY: a message of this thread and our own window.
         unsafe { IsDialogMessageW(self.parent, msg) }.as_bool()
+    }
+}
+
+/// Tab comes to a group by the chosen one, and Windows takes that from all the
+/// others: where nothing is chosen yet, it comes by the first.
+fn walkable(all: &[Control]) {
+    let mut rest = all;
+    while let Some(first) = rest.first() {
+        let kind = first.part.kind.choices();
+        let n = rest.iter().take_while(|c| c.part.kind.choices() == kind).count();
+        let (group, after) = rest.split_at(n);
+        rest = after;
+        if !first.part.kind.is_walked() || group.iter().any(|c| c.part.on) {
+            continue;
+        }
+        if let Some(c) = group.iter().find(|c| !c.part.off) {
+            // SAFETY: our own control; no pointers.
+            unsafe {
+                let style = GetWindowLongPtrW(c.hwnd, GWL_STYLE);
+                SetWindowLongPtrW(c.hwnd, GWL_STYLE, style | WS_TABSTOP.0 as isize);
+            }
+        }
     }
 }
 

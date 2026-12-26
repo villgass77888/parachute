@@ -615,6 +615,11 @@ fn open_settings(told: &Rc<Told>, keys: &Rc<secrets::Fake>) -> HWND {
         }),
         keys: Box::new(Shared(keys.clone())),
         keys_changed: Box::new(move || c.keys_changed.set(c.keys_changed.get() + 1)),
+        pending: Box::new(|_| Vec::new()),
+        busy: Box::new(|| false),
+        ask_again: Box::new(|| ()),
+        ask: Box::new(|| ()),
+        browse: Box::new(|_| Ok(())),
         key_field: Box::new(move |open| d.key_field.borrow_mut().push(open)),
         forget: Box::new(|| Ok(())),
         memory: Box::new(move || Memories {
@@ -858,7 +863,7 @@ fn the_voice_page_asks_first_and_is_in_no_frame() {
     let (told, keys) = (Rc::new(Told::default()), Rc::new(secrets::Fake::default()));
     let made_up = |word: &str| Secret::new([word, "made", "up"].join("-")).unwrap();
     let hwnd = open_settings(&told, &keys);
-    settings_window::show_voice();
+    settings_window::show(Tab::Voice);
     settle();
     // SAFETY: a control of this thread's window.
     let control = |id: i32| unsafe { GetDlgItem(Some(hwnd), id) }.unwrap();
@@ -873,7 +878,7 @@ fn the_voice_page_asks_first_and_is_in_no_frame() {
     assert!(!can(VOICE), "no key, no voice");
 
     keys.save("OPENAI_API_KEY", &made_up("one")).unwrap();
-    settings_window::show_voice();
+    settings_window::show(Tab::Voice);
     settle();
     assert!(can(VOICE));
     click(VOICE);
@@ -964,21 +969,31 @@ fn the_settings_and_a_key_being_typed_are_in_no_frame() {
     println!("the list of providers: {list}");
     assert_eq!(list, 1.0);
 
-    // Pick OpenAI and save.
+    // Pick OpenAI: the place for its key opens on the same page.
+    let made_up = ["made", "up", "value"].join("-");
+    let typed = || {
+        for unit in made_up.encode_utf16() {
+            // SAFETY: a message without pointers.
+            unsafe { SendMessageW(control(ENTRY), WM_CHAR, Some(WPARAM(unit.into())), None) };
+        }
+        settle();
+    };
     press(PROVIDER_ROW + 1);
+    assert_eq!(*told.key_field.borrow(), [true]);
+    typed();
+    assert_eq!(magenta_in(&mut screen, behind), 1.0, "a key on the Models page");
     press(SAVE);
     assert_eq!(told.settings.borrow().provider.as_deref(), Some("openai:gpt-6-luna"));
+    assert_eq!(told.key_field.take(), [true, false]);
+    assert_eq!(told.keys_changed.replace(0), 1);
+    assert_eq!(keys.names().unwrap(), ["OPENAI_API_KEY"]);
+    keys.delete("OPENAI_API_KEY").unwrap();
 
     // The Keys page, and a key typed into the field of its second row.
     press(PAGE + 1);
     press(KEY_SET + 1);
     assert_eq!(*told.key_field.borrow(), [true]);
-    let made_up = ["made", "up", "value"].join("-");
-    for unit in made_up.encode_utf16() {
-        // SAFETY: a message without pointers.
-        unsafe { SendMessageW(control(ENTRY), WM_CHAR, Some(WPARAM(unit.into())), None) };
-    }
-    settle();
+    typed();
     // SAFETY: a control of this thread.
     assert_eq!(unsafe { GetWindowTextLengthW(control(ENTRY)) }, made_up.len() as i32);
     let hidden = magenta_in(&mut screen, behind);

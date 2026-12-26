@@ -8,6 +8,7 @@
 //! the store. The field shows dots, and is overwritten before it goes.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -18,10 +19,11 @@ use freefall_windows::secret::wipe;
 use freefall_windows::win::capture;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::Controls::EM_EMPTYUNDOBUFFER;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     BN_CLICKED, DefWindowProcW, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, GetWindowRect, MSG, PostMessageW,
-    SPI_SETCLIENTAREAANIMATION, SendMessageW, SetForegroundWindow, SetWindowTextW, WM_APP, WM_CLOSE, WM_COMMAND,
-    WM_DPICHANGED, WM_MOUSEWHEEL, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WS_EX_NOREDIRECTIONBITMAP,
+    SPI_SETCLIENTAREAANIMATION, SendMessageW, SetForegroundWindow, SetWindowTextW, WA_INACTIVE, WM_ACTIVATE, WM_APP,
+    WM_CLOSE, WM_COMMAND, WM_DPICHANGED, WM_MOUSEWHEEL, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WS_EX_NOREDIRECTIONBITMAP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -35,7 +37,8 @@ use crate::ask_box::keep_inside;
 use crate::first_run::SETTLE;
 use crate::hotkey;
 use crate::memory::{self, Act, Do, Memories};
-use crate::models::{CHECKS, Form, PROVIDERS, keys};
+use crate::models::{self, CHECKS, Form, Mark, PROVIDERS, keys};
+use crate::models_page::{self, Next};
 use crate::screens;
 use crate::secrets::{Secret, SecretStore};
 use crate::settings::{Capture, Display, Settings};
@@ -59,6 +62,13 @@ const FORM: SheetForm = SheetForm {
 const PRESSED: u32 = WM_APP + 1;
 /// Only draw again.
 const NOTHING: i32 = 0;
+/// The user answered who may receive data; `WPARAM` 1: with a yes.
+const ANSWERED: u32 = WM_APP + 2;
+/// A task began or ended.
+const LOOK_AGAIN: u32 = WM_APP + 3;
+
+/// Names of companies, for settings.
+pub type Pending = Box<dyn Fn(&Settings) -> Vec<String>>;
 
 /// What the window needs of the app.
 pub struct Host {
@@ -67,6 +77,16 @@ pub struct Host {
     pub save: Box<dyn Fn(Settings) -> Result<(), String>>,
     pub keys: Box<dyn SecretStore>,
     pub keys_changed: Box<dyn Fn()>,
+    /// Who would receive data with these settings and was not agreed to.
+    pub pending: Pending,
+    /// A task runs.
+    pub busy: Box<dyn Fn() -> bool>,
+    /// Ask once more who may receive data.
+    pub ask_again: Box<dyn Fn()>,
+    /// Bring up the ask box.
+    pub ask: Box<dyn Fn()>,
+    /// Open a company's page for keys in the user's browser.
+    pub browse: Box<dyn Fn(&'static str) -> Result<(), String>>,
     /// The field for a key is on screen, or no longer.
     pub key_field: Box<dyn Fn(bool)>,
     /// Take back every yes.
@@ -80,6 +100,14 @@ pub struct Host {
     pub open_file: Box<dyn Fn() -> Result<(), String>>,
 }
 
+/// What was set when everybody in it was agreed to last. Only this is put
+/// back: never a yes.
+struct Agreed {
+    provider: String,
+    decider: String,
+    base_urls: BTreeMap<String, String>,
+}
+
 struct Open {
     sheet: Sheet,
     icons: RefCell<Option<[Icon; 2]>>,
@@ -90,8 +118,22 @@ struct Open {
     form: RefCell<Form>,
     /// The key row whose field is open.
     entering: Cell<Option<usize>>,
-    /// "Delete all" or "Forget everything" was pressed once, and when.
-    sure: Cell<Option<Instant>>,
+    /// What was pressed once and cannot be undone, and when.
+    sure: Cell<Option<(Sure, Instant)>>,
+    /// Whether each of [`keys`] is saved: asked again when a key changes.
+    saved: RefCell<Vec<Option<bool>>>,
+    /// The field for a model's name is open.
+    typing: Cell<bool>,
+    /// The company and the name the user typed for it: it stays in the list.
+    own: RefCell<(&'static str, String)>,
+    /// The list of companies closed: what is under the pointer is new.
+    closed: Cell<Option<Instant>>,
+    /// The field for the address of a program on this computer is open.
+    address_open: Cell<bool>,
+    agreed: RefCell<Option<Agreed>>,
+    done: Cell<Done>,
+    /// A task ran, and who was new, when it was drawn.
+    seen: RefCell<(bool, Vec<String>)>,
     apps: RefCell<Vec<String>>,
     /// What is remembered, as it is on the page.
     memory: RefCell<Memories>,
@@ -101,8 +143,8 @@ struct Open {
     screens: RefCell<Vec<(Display, String)>>,
     /// Which part of a long page is shown, of how many.
     part: Cell<(usize, usize)>,
-    /// What the last press led to; false: it went wrong.
-    note: RefCell<Option<(bool, String)>>,
+    /// What the last press led to.
+    note: RefCell<Option<(Said, String)>>,
     /// The fields get their text, and nobody types it.
     filling: Cell<bool>,
     drawn: Cell<u16>,
@@ -144,6 +186,14 @@ pub fn open(host: Host) -> Result<(), String> {
         form: RefCell::new(form),
         entering: Cell::new(None),
         sure: Cell::new(None),
+        saved: RefCell::default(),
+        typing: Cell::new(false),
+        own: RefCell::default(),
+        closed: Cell::new(None),
+        address_open: Cell::new(false),
+        agreed: RefCell::default(),
+        done: Cell::default(),
+        seen: RefCell::default(),
         memory: RefCell::default(),
         row: Cell::new(None),
         group: Cell::new(None),
@@ -155,6 +205,7 @@ pub fn open(host: Host) -> Result<(), String> {
         drawn: Cell::new(0),
     });
     OPEN.set(Some(open.clone()));
+    open.look_for_keys();
     open.layout_on(&at, How::default());
     open.centre(&at);
     // A session captures nothing while a key is typed, and Windows keeps this
@@ -167,14 +218,35 @@ pub fn open(host: Host) -> Result<(), String> {
     }
     open.sheet.appear();
     open.front();
-    open.sheet.controls.focus(PROVIDER);
+    open.sheet.controls.focus(models_page::chip_of(&open.form.borrow()));
     Ok(())
 }
 
-/// Turn to where the user's voice is.
-pub fn show_voice() {
+/// Turn to this page.
+pub fn show(tab: Tab) {
     if let Some(open) = current() {
-        open.post(Tab::Voice.id());
+        open.post(tab.id());
+    }
+}
+
+pub fn is_open() -> bool {
+    current().is_some()
+}
+
+/// The user answered who may receive data, and the page for that is gone.
+pub fn answered(yes: bool) {
+    if let Some(open) = current() {
+        open.tell(ANSWERED, usize::from(yes));
+    }
+}
+
+/// Something happened in the app: what is drawn may be old.
+pub fn look_again() {
+    if let Some(open) = current()
+        && open.tab.get() == Tab::Model
+        && open.seen.borrow().0 != (open.host.busy)()
+    {
+        open.tell(LOOK_AGAIN, 0);
     }
 }
 
@@ -223,6 +295,84 @@ impl Open {
         }
     }
 
+    /// Whether a task runs, and who would be new with what is picked now.
+    fn look(&self, s: &Settings) -> (bool, Vec<String>) {
+        let new = self.form.borrow().apply(s);
+        let new = new.map(|s| (self.host.pending)(&s)).unwrap_or_default();
+        ((self.host.busy)(), new)
+    }
+
+    fn look_for_keys(&self) {
+        let ask = |(_, name): &(&str, &str)| self.host.keys.has(name).ok();
+        self.saved.replace(keys().iter().map(ask).collect());
+    }
+
+    /// A key was saved or deleted.
+    fn keys_changed(&self) {
+        self.look_for_keys();
+        (self.host.keys_changed)();
+    }
+
+    /// Everything the page is made of, as it is now.
+    fn with_view<T>(&self, s: &Settings, find: Option<i32>, use_it: impl FnOnce(&View) -> T) -> T {
+        let (over, form, note) = (self.over.borrow(), self.form.borrow(), self.note.borrow());
+        let (screens, apps, memory) = (self.screens.borrow(), self.apps.borrow(), self.memory.borrow());
+        let (saved, seen, agreed) = (self.saved.borrow(), self.seen.borrow(), self.agreed.borrow());
+        let back = agreed.as_ref().map(|agreed| {
+            let provider = Some(agreed.provider.clone());
+            let before = Form::new(&Settings {
+                provider: provider.clone(),
+                ..Settings::default()
+            });
+            // With the same model only the checker is another one.
+            let other = provider != s.provider;
+            before.picked().filter(|_| other).map_or("what it was", |p| p.chip())
+        });
+        let own = self.own.borrow();
+        let vendor = form.picked().map_or("", |p| p.vendor);
+        use_it(&View {
+            tab: self.tab.get(),
+            over: over.as_ref().map(|(over, _)| over),
+            settings: s,
+            form: &form,
+            saved: &saved,
+            entering: self.entering.get(),
+            sure: self.sure.get().map(|(which, _)| which),
+            screen: screens.iter().position(|(d, _)| *d == s.display).unwrap_or(0),
+            screens: &screens,
+            apps: &apps,
+            speech: s.speech(),
+            asked: self.asked_voice(),
+            memory: &memory,
+            row: self.row.get(),
+            group: self.group.get(),
+            note: note.as_ref().map(|(said, note)| (*said, note.as_str())),
+            part: self.part.get().0,
+            find,
+            still: !glass::moves(),
+            busy: seen.0,
+            new_to: &seen.1,
+            typing: self.typing.get(),
+            own: if own.0 == vendor { &own.1 } else { "" },
+            address_open: self.address_open.get(),
+            back,
+            done: self.done.get(),
+        })
+    }
+
+    /// The page for the screen `on`.
+    fn made(&self, s: &Settings, find: Option<i32>, on: &Monitor) -> Made {
+        self.with_view(s, find, |view| {
+            let dpi = i64::from(self.sheet.dpi().max(1));
+            let at_96 = |v: i32| (i64::from(v) * 96 / dpi) as i32;
+            let work = on
+                .sides()
+                .map(|(_, [left, top, right, bottom])| (at_96(right - left), at_96(bottom - top)));
+            self.sheet.guard(view.guarded());
+            page(view, &self.sheet.sizes(), work.unwrap_or((i32::MAX, i32::MAX)))
+        })
+    }
+
     fn layout(&self, how: How) {
         self.layout_on(&Monitor::of(self.sheet.hwnd()), how);
     }
@@ -239,39 +389,30 @@ impl Open {
             Tab::Memory => (self.host.memory)(),
             _ => Memories::default(),
         });
-        let saved: Vec<Option<bool>> = keys().iter().map(|(_, name)| self.host.keys.has(name).ok()).collect();
-        let made = {
-            let (over, form, note) = (self.over.borrow(), self.form.borrow(), self.note.borrow());
-            let (screens, apps, memory) = (self.screens.borrow(), self.apps.borrow(), self.memory.borrow());
-            let dpi = i64::from(self.sheet.dpi().max(1));
-            let at_96 = |v: i32| (i64::from(v) * 96 / dpi) as i32;
-            let work = on
-                .sides()
-                .map(|(_, [left, top, right, bottom])| (at_96(right - left), at_96(bottom - top)));
-            let view = View {
-                tab: self.tab.get(),
-                over: over.as_ref().map(|(over, _)| over),
-                settings: &s,
-                form: &form,
-                saved: &saved,
-                entering: self.entering.get(),
-                sure: self.sure.get().is_some(),
-                screen: screens.iter().position(|(d, _)| *d == s.display).unwrap_or(0),
-                screens: &screens,
-                apps: &apps,
-                speech: s.speech(),
-                asked: self.asked_voice(),
-                memory: &memory,
-                row: self.row.get(),
-                group: self.group.get(),
-                note: note.as_ref().map(|(fine, note)| (*fine, note.as_str())),
-                part: self.part.get().0,
-                find: how.find,
-                still: !glass::moves(),
-            };
-            self.sheet.guard(view.guarded());
-            page(&view, &self.sheet.sizes(), work.unwrap_or((i32::MAX, i32::MAX)))
-        };
+        self.seen.replace(self.look(&s));
+        {
+            let form = self.form.borrow();
+            let vendor = form.picked().map_or("", |p| p.vendor);
+            if models::is_own(vendor, form.model.trim()) {
+                self.own.replace((vendor, form.model.trim().into()));
+            }
+        }
+        // What is picked and does not count yet is said for as long as it shows.
+        let quiet = self.over.borrow().is_none() && self.note.borrow().is_none();
+        if quiet && self.tab.get() == Tab::Model && !self.say_who_waits() {
+            self.wait();
+        }
+        // A key does not outlive its field: that one stays in sight, unless
+        // another field is asked for.
+        let mut find = how.find;
+        if self.entering.get().is_some() && ![Some(MODEL), Some(ADDRESS)].contains(&find) {
+            find = Some(ENTRY);
+        }
+        let mut made = self.made(&s, find, on);
+        if self.entering.get().is_some() && made.page.parts.iter().all(|p| p.id != ENTRY) {
+            self.leave_key();
+            made = self.made(&s, how.find, on);
+        }
         self.part.set((made.part, made.parts));
         let controls = &self.sheet.controls;
         let focused = controls.focused();
@@ -286,7 +427,9 @@ impl Open {
         }
         self.filling.set(true);
         for (id, there) in FIELDS.into_iter().zip(there) {
-            if !there || how.refill {
+            // A name that is being typed is in no form yet.
+            let half = id == MODEL && self.typing.get();
+            if !there || (how.refill && !half) {
                 controls.set(id, &self.kept(id, &s));
             }
         }
@@ -296,7 +439,10 @@ impl Open {
         }
         self.drawn.set(self.drawn.get().wrapping_add(1));
         // What had the keyboard may be gone; then the open page's name has it.
-        if focused != crate::layout::PLAIN && controls.get(focused).is_none() {
+        // Not while another window has it: this one would come forward.
+        // SAFETY: no arguments; it only asks.
+        let ours = unsafe { GetActiveWindow() } == self.sheet.hwnd();
+        if ours && focused != crate::layout::PLAIN && controls.get(focused).is_none() {
             controls.focus(self.tab.get().id());
         }
     }
@@ -316,6 +462,8 @@ impl Open {
     /// What a field shows before anybody types in it.
     fn kept(&self, id: i32, s: &Settings) -> String {
         match id {
+            // A new name begins empty; the hint shows the one that is set.
+            MODEL if self.typing.get() => String::new(),
             MODEL => self.form.borrow().model.clone(),
             ADDRESS => self.form.borrow().address.clone(),
             OPEN_KEY => s.hotkey_open.to_string(),
@@ -369,10 +517,15 @@ impl Open {
         over.as_ref().is_some_and(|(_, since)| since.elapsed() >= SETTLE)
     }
 
-    /// The second press, for what cannot be undone. It is where the first
-    /// one was, so the end of a double click does not count.
-    fn is_sure(&self) -> bool {
-        let sure = self.sure.get().is_some_and(|since| since.elapsed() >= SETTLE);
+    fn ask_if_sure(&self, which: Sure) {
+        self.sure.set(Some((which, Instant::now())));
+    }
+
+    /// The second press, for this that cannot be undone. It is where the
+    /// first one was, so the end of a double click does not count.
+    fn is_sure(&self, which: Sure) -> bool {
+        let asked = self.sure.get();
+        let sure = asked.is_some_and(|(what, since)| what == which && since.elapsed() >= SETTLE);
         if sure {
             self.sure.set(None);
         }
@@ -412,8 +565,8 @@ impl Open {
 
     fn say(&self, result: Result<String, String>) {
         self.note.replace(Some(match result {
-            Ok(said) => (true, said),
-            Err(why) => (false, why),
+            Ok(said) => (Said::Fine, said),
+            Err(why) => (Said::Wrong, why),
         }));
     }
 
@@ -441,11 +594,15 @@ impl Open {
         wipe_units(&mut units);
     }
 
-    fn enter_key(&self, row: usize) {
+    fn open_key(&self, row: usize) {
         self.leave_key();
         // First, so that no picture is under way when the field shows.
         (self.host.key_field)(true);
         self.entering.set(Some(row));
+    }
+
+    fn enter_key(&self, row: usize) {
+        self.open_key(row);
         self.layout(How {
             find: Some(ENTRY),
             ..How::default()
@@ -453,34 +610,257 @@ impl Open {
         self.sheet.controls.focus(ENTRY);
     }
 
-    fn save_key(&self) {
-        let Some(row) = self.entering.get() else { return };
+    /// True when it is kept.
+    fn save_key(&self) -> bool {
+        let Some(row) = self.entering.get() else { return false };
         let (label, name) = keys()[row];
         let mut units = self.sheet.controls.units(ENTRY);
+        if units.is_empty() {
+            self.say(Err("Paste the key first.".into()));
+            return false;
+        }
         // The secret owns the only text made here, and wipes it.
         let key = Secret::new(String::from_utf16_lossy(&units));
         wipe_units(&mut units);
         let saved = key.and_then(|key| self.host.keys.save(name, &key));
         // Kept or not, it does not stay in the field.
         self.wipe_entry();
-        if saved.is_ok() {
+        let kept = saved.is_ok();
+        if kept {
             self.leave_key();
-            (self.host.keys_changed)();
+            self.keys_changed();
         }
         self.say(match saved {
             Ok(()) => Ok(format!("The {label} key is saved.")),
             Err(why) => Err(format!("Not saved: {why}.")),
         });
+        kept
     }
 
-    /// True when it is kept.
+    fn next(&self) -> Next {
+        self.with_view(&(self.host.settings)(), None, |view| view.next())
+    }
+
+    /// The keys that what is picked does not work without.
+    fn missing(&self) -> Vec<usize> {
+        self.with_view(&(self.host.settings)(), None, |view| view.missing())
+    }
+
+    /// Say what does not count yet.
+    fn wait(&self) {
+        let waits = self.with_view(&(self.host.settings)(), None, |view| view.waits());
+        self.note.replace(waits.map(|waits| (Said::Waiting, waits)));
+    }
+
+    /// Before somebody new comes: what was agreed to can be put back.
+    fn remember_agreed(&self) {
+        let s = (self.host.settings)();
+        if let Some(provider) = s.provider.clone()
+            && (self.host.pending)(&s).is_empty()
+        {
+            self.agreed.replace(Some(Agreed {
+                provider,
+                decider: s.decider,
+                base_urls: s.base_urls,
+            }));
+        }
+    }
+
+    /// Keep what is picked, and use it. True when it is kept and nobody has
+    /// to be asked about.
     fn save_model(&self) -> bool {
+        self.remember_agreed();
         let before = (self.host.settings)();
         let result = self.form.borrow().apply(&before);
         let result = result.and_then(|s| (self.host.save)(s));
         let kept = result.is_ok();
         self.say(result.map(|()| "Saved.".into()));
-        kept
+        if !kept {
+            return false;
+        }
+        self.form.replace(Form::new(&(self.host.settings)()));
+        // The page that asks is on its way.
+        !self.say_who_waits()
+    }
+
+    /// Somebody in the settings was not agreed to: say so.
+    fn say_who_waits(&self) -> bool {
+        let new = (self.host.pending)(&(self.host.settings)());
+        if !new.is_empty() {
+            let note = format!("Nothing goes to {} until you agree.", new.join(" and "));
+            self.note.replace(Some((Said::Waiting, note)));
+        }
+        !new.is_empty()
+    }
+
+    /// Something was picked: it counts at once, or the page says what it
+    /// waits for. What gets the keyboard, unless it stays where it is.
+    fn picked(&self, how: &mut How) -> Option<i32> {
+        how.refill = true;
+        self.seen.replace(self.look(&(self.host.settings)()));
+        match self.next() {
+            Next::Same => {
+                self.say_who_waits();
+            }
+            Next::Use { at_once: true, .. } => {
+                self.save_model();
+            }
+            _ => self.wait(),
+        }
+        None
+    }
+
+    /// A company or a checker that needs `key` was picked. Without it the
+    /// place for one opens, but never while a task runs: that would stop it.
+    fn picked_company(&self, how: &mut How, key: Option<&str>) -> Option<i32> {
+        let focus = self.picked(how);
+        let row = key.and_then(models_page::row_of);
+        if let Some(row) = row.filter(|row| !self.seen.borrow().0 && self.missing().contains(row)) {
+            self.open_key(row);
+            return Some(ENTRY);
+        }
+        focus
+    }
+
+    /// The button in the foot of the Models page. What gets the keyboard.
+    fn save_pressed(&self, how: &mut How) -> Option<i32> {
+        // A name that is being typed is what the user means.
+        if self.typing.get() && !self.sheet.controls.typed(MODEL).trim().is_empty() {
+            let before = self.look(&(self.host.settings)()).1;
+            let focus = self.save_name(how);
+            // The button did not say who is new now, or what failed.
+            let told = !self.typing.get() && self.seen.borrow().1 == before && !self.failed();
+            if !told || self.entering.get().is_none() {
+                return focus;
+            }
+        }
+        if self.entering.get().is_some() {
+            let use_it = self.with_view(&(self.host.settings)(), None, |view| view.used_with_its_key());
+            if !self.save_key() {
+                return Some(ENTRY);
+            }
+            self.seen.replace(self.look(&(self.host.settings)()));
+            let chip = models_page::chip_of(&self.form.borrow());
+            if use_it && matches!(self.next(), Next::Use { .. }) {
+                if !self.save_model()
+                    && let Some((Said::Wrong, why)) = &mut *self.note.borrow_mut()
+                {
+                    *why = format!("The key was saved, but not the rest: {why}");
+                }
+            } else if let Some(other) = self.missing().first() {
+                let label = keys()[*other].0;
+                let note = format!("The key is saved. The {label} key is still missing.");
+                self.note.replace(Some((Said::Waiting, note)));
+            }
+            return Some(chip);
+        }
+        match self.next() {
+            Next::Use { .. } => {
+                if self.save_model() {
+                    self.done.set(Done::Saved);
+                    how.saved = Some(SAVE);
+                }
+                how.refill = true;
+                None
+            }
+            // Enter in a field: it would stop the task, and no button said so.
+            Next::Key(_) if self.seen.borrow().0 => {
+                self.wait();
+                None
+            }
+            Next::Key(row) => {
+                self.open_key(row);
+                Some(ENTRY)
+            }
+            Next::Not(why) => {
+                self.say(Err(why));
+                None
+            }
+            Next::Same => None,
+        }
+    }
+
+    /// The name the user typed becomes the picked one.
+    fn save_name(&self, how: &mut How) -> Option<i32> {
+        let typed = self.sheet.controls.typed(MODEL).trim().to_string();
+        let vendor = self.form.borrow().picked()?.vendor;
+        if let Err(why) = models::check_name(vendor, &typed) {
+            self.say(Err(why));
+            return Some(MODEL);
+        }
+        self.typing.set(false);
+        self.form.borrow_mut().model = typed.clone();
+        self.picked(how);
+        // The press on "Save" was for this name; one that failed a safety
+        // check is told about first.
+        let ready = self.seen.borrow().1.is_empty() && !self.seen.borrow().0;
+        if ready && !self.failed() && matches!(self.next(), Next::Use { .. }) {
+            self.save_model();
+        }
+        self.chosen_row()
+    }
+
+    /// The picked model failed a safety check of ours.
+    fn failed(&self) -> bool {
+        let form = self.form.borrow();
+        let vendor = form.picked().map_or("", |p| p.vendor);
+        models::mark(vendor, form.model.trim()) == Mark::Failed
+    }
+
+    /// The models as they are listed now.
+    fn rows(&self) -> Vec<models::Row> {
+        self.with_view(&(self.host.settings)(), None, |view| view.models())
+    }
+
+    fn chosen_row(&self) -> Option<i32> {
+        let rows = self.rows();
+        rows.iter().position(|row| row.chosen).map(|n| MODEL_ROW + n as i32)
+    }
+
+    /// Put back what was agreed to last: the company with its model, the
+    /// checker and the addresses, and nothing else.
+    fn go_back(&self) {
+        self.typing.set(false);
+        let Some(agreed) = self.agreed.take() else { return };
+        self.change(|s| {
+            s.provider = Some(agreed.provider);
+            s.decider = agreed.decider;
+            s.base_urls = agreed.base_urls;
+        });
+        self.form.replace(Form::new(&(self.host.settings)()));
+        if self.note.borrow().is_none() && !self.say_who_waits() {
+            let name = self.form.borrow().picked().map_or("It", |p| p.chip());
+            self.say(Ok(format!("{name} is in use again.")));
+        }
+    }
+
+    /// The page that asked is closed.
+    fn answered(&self, yes: bool) {
+        self.turn_to(Tab::Model);
+        self.form.replace(Form::new(&(self.host.settings)()));
+        self.note.take();
+        let name = self.form.borrow().picked().map(|p| p.chip());
+        if !self.say_who_waits()
+            && yes
+            && let Some(name) = name
+        {
+            self.done.set(Done::Agreed);
+            self.say(Ok(format!("Ready. {name} is in use.")));
+        }
+        self.front();
+        let focus = match self.next() {
+            Next::Same if !yes => AGAIN,
+            _ => self
+                .chosen_row()
+                .unwrap_or_else(|| models_page::chip_of(&self.form.borrow())),
+        };
+        self.show(
+            How {
+                refill: true,
+                ..How::default()
+            },
+            Some(focus),
+        );
     }
 
     fn change(&self, change: impl FnOnce(&mut Settings)) {
@@ -526,7 +906,11 @@ impl Open {
         self.group.take();
         self.part.set((0, 1));
         self.tab.set(tab);
-        self.form.replace(Form::new(&(self.host.settings)()));
+        // What is picked and does not count yet stays until the window closes.
+        self.typing.set(false);
+        self.done.set(Done::Nothing);
+        // Another program can have changed one.
+        self.look_for_keys();
         let name = TABS.iter().find(|t| t.0 == tab).map_or("", |t| t.2);
         // SAFETY: our own window and a string that outlives the call.
         unsafe {
@@ -536,15 +920,37 @@ impl Open {
     }
 
     fn pressed(&self, id: i32) {
+        let mut how = How::default();
+        // What was drawn under an old state decides nothing. The place for a
+        // key already stopped what ran.
+        if self.tab.get() == Tab::Model && counts(id) {
+            let (now, seen) = (self.look(&(self.host.settings)()), self.seen.borrow().clone());
+            // The second press of a double click was for the list that closed.
+            let new = self.closed.get().is_some_and(|since| since.elapsed() < SETTLE);
+            if new || now.1 != seen.1 || (now.0 != seen.0 && self.entering.get().is_none()) {
+                let old = matches!(*self.note.borrow(), Some((Said::Waiting, _)));
+                if old {
+                    self.note.take();
+                }
+                return self.show(how, None);
+            }
+        }
         // What a switch led to is still to be read.
         if id != NOTHING {
             self.note.replace(None);
         }
+        // The key that is asked about.
+        let asked = match self.sure.get() {
+            Some((Sure::Key(row), _)) => Some(row),
+            _ => None,
+        };
         // Whatever else is pressed is no answer to a question in the foot.
-        if ![NOTHING, DELETE_SURE, ERASE_SURE, CLEAR_SURE].contains(&id) {
+        if ![NOTHING, DELETE_SURE, ERASE_SURE, CLEAR_SURE, KEY_SURE].contains(&id) {
             self.sure.set(None);
         }
-        let mut how = How::default();
+        if id != NOTHING {
+            self.done.set(Done::Nothing);
+        }
         // This gets the keyboard afterwards.
         let mut focus = None;
         let row = |first: i32| (id - first) as usize;
@@ -564,9 +970,28 @@ impl Open {
                 self.group.take();
                 self.part.set((0, 1));
             }
-            MORE | EARLIER => {
-                // A key does not outlive its field.
+            MORE | EARLIER if self.entering.get().is_some() => {
+                // A key does not outlive its field, and without the field the
+                // page is cut elsewhere: go to what was to come next.
+                let typed = !self.sheet.controls.units(ENTRY).is_empty();
+                let (part, parts) = self.part.get();
+                let next = if id == MORE { part + 1 } else { part.saturating_sub(1) };
+                self.part.set((next.min(parts - 1), parts));
+                let on = Monitor::of(self.sheet.hwnd());
+                let made = self.made(&(self.host.settings)(), None, &on);
+                let new = |p: &&crate::layout::Part| p.kind.is_used() && self.sheet.controls.get(p.id).is_none();
+                let all = &made.page.parts;
+                focus = all
+                    .iter()
+                    .find(|p| new(p) && ![MORE, EARLIER].contains(&p.id))
+                    .map(|p| p.id);
                 self.leave_key();
+                self.row.take();
+                if typed {
+                    self.say(Err("The key was not saved.".into()));
+                }
+            }
+            MORE | EARLIER => {
                 self.row.take();
                 let (part, parts) = self.part.get();
                 let next = if id == MORE { part + 1 } else { part.saturating_sub(1) };
@@ -581,35 +1006,98 @@ impl Open {
                 how.refill = true;
             }
             PROVIDER => {
+                self.leave_key();
+                self.typing.set(false);
                 self.show_over(Over::Providers);
                 let row = self.form.borrow().provider.unwrap_or(0) as i32;
                 focus = Some(PROVIDER_ROW + row);
             }
             PROVIDER_ROW..CHECK => {
+                self.leave_key();
+                self.typing.set(false);
+                self.address_open.set(false);
                 if row(PROVIDER_ROW) < PROVIDERS.len() {
-                    self.form.borrow_mut().pick(row(PROVIDER_ROW), &(self.host.settings)());
+                    let s = (self.host.settings)();
+                    self.form.borrow_mut().choose(row(PROVIDER_ROW), &s);
                 }
-                self.over.take();
+                if self.over.take().is_some() {
+                    self.closed.set(Some(Instant::now()));
+                }
+                let chip = models_page::chip_of(&self.form.borrow());
+                let key = self.form.borrow().picked().and_then(|p| p.key);
+                focus = self.picked_company(&mut how, key).or(Some(chip));
+            }
+            MODEL_ROW..MODEL_ROW_END => {
+                let rows = self.rows();
+                let Some(one) = rows.get(row(MODEL_ROW)) else { return };
+                self.typing.set(false);
+                self.form.borrow_mut().model = one.id.clone();
+                self.picked(&mut how);
+                focus = self.chosen_row();
+            }
+            MODEL_OTHER => {
+                self.typing.set(true);
                 how.refill = true;
-                focus = Some(PROVIDER);
+                focus = Some(MODEL);
+            }
+            MODEL_SAVE => focus = self.save_name(&mut how),
+            MODEL_CANCEL => {
+                self.typing.set(false);
+                focus = Some(MODEL_OTHER);
+            }
+            ADDRESS_OPEN => {
+                self.address_open.set(true);
+                focus = Some(ADDRESS);
             }
             CHECK..EARLIER => {
-                if row(CHECK) < CHECKS.len() {
-                    self.form.borrow_mut().check = Some(row(CHECK));
+                if row(CHECK) >= CHECKS.len() {
+                    return;
+                }
+                self.leave_key();
+                self.form.borrow_mut().check = Some(row(CHECK));
+                let key = models::check_key(row(CHECK));
+                focus = self.picked_company(&mut how, key).or(Some(id));
+            }
+            SAVE => focus = self.save_pressed(&mut how),
+            KEY_OPEN => {
+                let Some(row) = self.missing().first().copied() else {
+                    return;
+                };
+                self.open_key(row);
+                focus = Some(ENTRY);
+            }
+            KEY_HELP => {
+                let name = self.entering.get().map(|row| keys()[row].1);
+                let whose = PROVIDERS.iter().find(|p| p.key.is_some() && p.key == name);
+                if let Some(page) = whose.and_then(|p| p.key_page())
+                    && let Err(why) = (self.host.browse)(page)
+                {
+                    self.say(Err(why));
                 }
             }
-            SAVE => {
-                if self.save_model() {
-                    how.saved = Some(SAVE);
-                }
+            AGAIN => return (self.host.ask_again)(),
+            ASK => return (self.host.ask)(),
+            REVERT => {
+                self.go_back();
+                how.refill = true;
+                focus = Some(models_page::chip_of(&self.form.borrow()));
             }
             KEY_SET..KEY_DELETE => return self.enter_key(row(KEY_SET)),
             KEY_DELETE..=KEY_DELETE_LAST => {
-                let (label, name) = keys()[row(KEY_DELETE)];
                 self.leave_key();
+                self.ask_if_sure(Sure::Key(row(KEY_DELETE)));
+                focus = Some(KEY_NOT);
+            }
+            KEY_NOT => focus = asked.map(|row| KEY_DELETE + row as i32),
+            KEY_SURE => {
+                let Some(at) = asked.filter(|row| self.is_sure(Sure::Key(*row))) else {
+                    return;
+                };
+                let (label, name) = keys()[at];
                 let result = self.host.keys.delete(name);
-                (self.host.keys_changed)();
+                self.keys_changed();
                 self.say(result.map(|()| format!("The {label} key is deleted.")));
+                focus = Some(KEY_SET + at as i32);
             }
             ENTRY_SAVE => {
                 let at = self.entering.get();
@@ -617,13 +1105,31 @@ impl Open {
                 // Where the field was, or in it once more.
                 focus = Some(self.entering.get().map_or(KEY_SET + at.unwrap_or(0) as i32, |_| ENTRY));
             }
+            ENTRY_LEAVE if self.tab.get() == Tab::Model => {
+                // Out of what has no key, back to what is in use. What else is
+                // picked stays.
+                let left = self.entering.get();
+                self.leave_key();
+                self.typing.set(false);
+                let set = Form::new(&(self.host.settings)());
+                let mut form = self.form.borrow_mut();
+                let company = form.picked().and_then(|p| p.key).and_then(models_page::row_of);
+                focus = Some(if left == company {
+                    *form = set;
+                    models_page::chip_of(&form)
+                } else {
+                    form.check = set.check;
+                    set.check.map_or(PROVIDER, |n| CHECK + n as i32)
+                });
+                how.refill = true;
+            }
             ENTRY_LEAVE => {
                 focus = self.entering.get().map(|row| KEY_SET + row as i32);
                 self.leave_key();
             }
             DELETE_ALL => {
                 self.leave_key();
-                self.sure.set(Some(Instant::now()));
+                self.ask_if_sure(Sure::AllKeys);
                 focus = Some(DELETE_NOT);
             }
             DELETE_NOT => {
@@ -631,13 +1137,13 @@ impl Open {
                 focus = Some(DELETE_ALL);
             }
             DELETE_SURE => {
-                if !self.is_sure() {
+                if !self.is_sure(Sure::AllKeys) {
                     return;
                 }
                 // No key is left to talk with.
                 self.change(Self::voice_off);
                 let result = self.host.keys.delete_all();
-                (self.host.keys_changed)();
+                self.keys_changed();
                 self.say(result.map(|()| "All saved keys are deleted.".into()));
             }
             SCREEN => self.change(|s| s.capture = Capture::Screen),
@@ -946,12 +1452,13 @@ impl Open {
                 focus = self.place_of(id, USE);
             }
             CLEAR => {
-                self.sure.set(Some(Instant::now()));
+                let Some(group) = self.group.get() else { return };
+                self.ask_if_sure(Sure::Group(group));
                 focus = Some(CLEAR_NOT);
             }
             CLEAR_NOT => focus = Some(CLEAR),
             CLEAR_SURE => {
-                let Some(group) = self.group.get().filter(|_| self.is_sure()) else {
+                let Some(group) = self.group.get().filter(|n| self.is_sure(Sure::Group(*n))) else {
                     return;
                 };
                 let memory = self.memory.borrow().clone();
@@ -982,7 +1489,7 @@ impl Open {
                 }
             }
             ERASE => {
-                self.sure.set(Some(Instant::now()));
+                self.ask_if_sure(Sure::Memory);
                 focus = Some(ERASE_NOT);
             }
             ERASE_NOT => {
@@ -990,7 +1497,7 @@ impl Open {
                 focus = Some(ERASE);
             }
             ERASE_SURE => {
-                if !self.is_sure() {
+                if !self.is_sure(Sure::Memory) {
                     return;
                 }
                 let result = (self.host.erase)();
@@ -1037,6 +1544,7 @@ impl Open {
         let over = self.over.borrow().as_ref().map(|(over, _)| over.clone());
         match over {
             _ if self.entering.get().is_some() => self.post(ENTRY_LEAVE),
+            None if self.typing.get() => self.post(MODEL_CANCEL),
             Some(Over::Entries) if self.row.get().is_some() => self.post(WORDS_LEAVE),
             Some(Over::LeftOut) if self.row.get().is_some() => self.post(OUT_NO),
             Some(Over::Drive) => self.post(DRIVE_NO),
@@ -1049,10 +1557,13 @@ impl Open {
     }
 
     fn post(&self, id: i32) {
-        let which = id as usize | usize::from(self.drawn.get()) << 16;
+        self.tell(PRESSED, id as usize | usize::from(self.drawn.get()) << 16);
+    }
+
+    fn tell(&self, msg: u32, what: usize) {
         // SAFETY: our own window; no pointers.
         unsafe {
-            let _ = PostMessageW(Some(self.sheet.hwnd()), PRESSED, WPARAM(which), LPARAM(0));
+            let _ = PostMessageW(Some(self.sheet.hwnd()), msg, WPARAM(what), LPARAM(0));
         }
     }
 
@@ -1060,7 +1571,9 @@ impl Open {
     fn other(&self, id: i32, code: u32) {
         match (id, code) {
             // Enter in a field.
+            (MODEL, 0) if self.typing.get() => self.post(MODEL_SAVE),
             (MODEL | ADDRESS, 0) => self.post(SAVE),
+            (ENTRY, 0) if self.tab.get() == Tab::Model => self.post(SAVE),
             (ENTRY, 0) => self.post(ENTRY_SAVE),
             (WORDS, 0) => self.post(WORDS_SAVE),
             (OPEN_KEY | STOP_KEY | TALK_KEY, 0) => self.post(SHORTCUTS),
@@ -1071,16 +1584,24 @@ impl Open {
             (MODEL | ADDRESS | OPEN_KEY | STOP_KEY | TALK_KEY, EN_CHANGE) if !self.filling.get() => {
                 // What was saved is not what is there now.
                 let said = self.note.take().is_some();
-                let form = matches!(id, MODEL | ADDRESS);
+                let form = matches!(id, MODEL | ADDRESS) && !self.typing.get();
+                self.done.set(Done::Nothing);
                 if form {
                     let text = self.sheet.controls.typed(id);
                     let mut form = self.form.borrow_mut();
                     match id {
                         MODEL => form.model = text,
-                        _ => form.address = text,
+                        _ => {
+                            form.address = text;
+                            // The usual one: the field stays all the same.
+                            self.address_open.set(true);
+                        }
                     }
                 }
                 // Who receives data may be another one.
+                if form {
+                    self.wait();
+                }
                 if said || form {
                     self.layout(How::default());
                 }
@@ -1103,6 +1624,14 @@ impl Open {
 
 /// These keep what the user types until it is saved.
 const FIELDS: [i32; 6] = [MODEL, ADDRESS, OPEN_KEY, STOP_KEY, TALK_KEY, WORDS];
+const MODEL_ROW_END: i32 = MODEL_ROW + MODEL_ROWS as i32;
+
+/// A press that may change who receives data, or stop what runs.
+fn counts(id: i32) -> bool {
+    let picks = [PROVIDER_ROW..CHECK, CHECK..EARLIER, MODEL_ROW..MODEL_ROW_END];
+    picks.iter().any(|ids| ids.contains(&id)) || [SAVE, KEY_OPEN, MODEL_SAVE, REVERT].contains(&id)
+}
+
 const GROUP_LAST: i32 = GROUP + GROUPS.len() as i32;
 
 /// Overwrite what a field gave us.
@@ -1126,6 +1655,18 @@ extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
         WM_CLOSE => close(),
         PRESSED if wparam.0 >> 16 == usize::from(open.drawn.get()) => open.pressed((wparam.0 & 0xFFFF) as i32),
         PRESSED => {}
+        ANSWERED => open.answered(wparam.0 == 1),
+        LOOK_AGAIN => open.layout(How::default()),
+        // A key does not stay open behind another window: nothing runs while
+        // it is.
+        WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {
+            if open.tab.get() == Tab::Model && open.entering.get().is_some() {
+                open.leave_key();
+                open.tell(LOOK_AGAIN, 0);
+            }
+            // SAFETY: default handling.
+            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+        }
         WM_MOUSEWHEEL => {
             let up = (wparam.0 >> 16) as u16 as i16 > 0;
             let (part, parts) = open.part.get();

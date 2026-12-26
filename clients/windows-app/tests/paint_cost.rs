@@ -10,6 +10,7 @@ use freefall_windows_app::glass::Device;
 use freefall_windows_app::layout::{Page, Part};
 use freefall_windows_app::memory::Memories;
 use freefall_windows_app::models::{Form, PROVIDERS, keys};
+use freefall_windows_app::models_page::Done;
 use freefall_windows_app::motion::{Calm, Flags, Store};
 use freefall_windows_app::settings::Settings;
 use freefall_windows_app::settings_page::{self, Tab, View};
@@ -143,7 +144,7 @@ fn pages(letters: &Letters) -> Vec<(&'static str, Page)> {
     let settings = Settings::default();
     let mut form = Form::new(&settings);
     let anthropic = PROVIDERS.iter().position(|p| p.vendor == "anthropic").unwrap();
-    form.pick(anthropic, &settings);
+    form.choose(anthropic, &settings);
     let memory = Memories {
         there: false,
         entries: Vec::new(),
@@ -160,7 +161,7 @@ fn pages(letters: &Letters) -> Vec<(&'static str, Page)> {
             form: &form,
             saved: &saved,
             entering: None,
-            sure: false,
+            sure: None,
             screens: &[],
             screen: 0,
             apps: &[],
@@ -173,6 +174,13 @@ fn pages(letters: &Letters) -> Vec<(&'static str, Page)> {
             part: 0,
             find: None,
             still: false,
+            busy: false,
+            new_to: &[],
+            typing: false,
+            own: "",
+            address_open: false,
+            back: None,
+            done: Done::Nothing,
         };
         settings_page::page(&view, &m, (1920, 1032)).page
     };
