@@ -476,7 +476,7 @@ fn the_ask_box_and_the_question_are_in_no_frame() {
         busy: true,
         answer: "An answer.\n".repeat(30),
         problem: Some("A problem.".into()),
-        retry: true,
+        help: Some(freefall_windows_app::ask_box::Help::Retry),
         hears: None,
         shortcut: String::new(),
         chip: "Working",

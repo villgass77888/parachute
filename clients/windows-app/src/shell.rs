@@ -13,11 +13,12 @@ use freefall_client_core::disclosure::{Goes, Speech};
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::voice::{Recording, SHORTEST};
 
-use crate::ask_box::{self, Hears, View};
+use crate::ask_box::{self, Hears, Help, View};
 use crate::consent;
+use crate::models::{self, PROVIDERS};
 use crate::pill::{self, How, Question};
 use crate::screens::Shared;
-use crate::session::{self, Plan, Report, Scope, What};
+use crate::session::{self, Broke, Failure, Plan, Report, Scope, What};
 use crate::settings::Settings;
 use crate::supervisor::Change;
 use crate::tooltip;
@@ -95,6 +96,8 @@ pub enum Event {
     KeysChanged(Change),
     /// The user wants to pick who does the thinking.
     PickModel,
+    /// The user wants to type the key again that was not accepted.
+    ChangeKey,
     /// Look whether these settings need a yes.
     ConsentDue,
     /// The user took back every yes.
@@ -142,6 +145,8 @@ pub enum Effect {
     OpenSettings,
     /// The settings, where the models are.
     OpenModels,
+    /// The same, with the place for the key of the chosen company open.
+    OpenKey,
     /// The settings are open, and the user agreed to who receives data.
     SettingsAgreed,
     /// They are open, and the user did not agree.
@@ -307,6 +312,8 @@ pub struct Shell {
     ended: &'static str,
     /// The request that failed, for Retry.
     failed: Option<String>,
+    /// What has to be mended before that.
+    broke: Broke,
     /// Why no request can run any more.
     dead: Option<String>,
     /// Windows gave us the shortcut.
@@ -346,6 +353,7 @@ impl Shell {
             asked: None,
             ended: "Ready",
             failed: None,
+            broke: Broke::Other,
             dead: None,
             open_key_set: false,
             talk_key_set: false,
@@ -411,6 +419,44 @@ impl Shell {
         &self.progress
     }
 
+    /// The one button beside what went wrong.
+    fn help(&self) -> Option<Help> {
+        match self.broke {
+            _ if self.task != Task::None => None,
+            Broke::Key => Some(Help::Key),
+            Broke::Model => Some(Help::Model),
+            Broke::Other => self.can_retry().then_some(Help::Retry),
+        }
+    }
+
+    /// In this app's words: whose key or model it was. The brain's words stay
+    /// for a company this app has no key or list for.
+    fn in_words(&self, failure: Failure) -> Failure {
+        // A brain the user started has its own model and its own keys: this
+        // app has nothing to mend there.
+        if !self.settings.auto_start_brain {
+            return failure.why.into();
+        }
+        let spec = self.settings.provider.as_deref().unwrap_or_default();
+        let (vendor, model) = spec.split_once(':').unwrap_or((spec, ""));
+        let whom = PROVIDERS.iter().find(|p| p.vendor == vendor);
+        let name = match vendor {
+            "openai-compatible" => "The server",
+            _ => whom.map_or("", |p| p.chip()),
+        };
+        match (failure.what, whom) {
+            (Broke::Key, Some(p)) if p.key.is_some() => Failure {
+                why: format!("{name} did not accept the key."),
+                ..failure
+            },
+            (Broke::Model, Some(_)) => Failure {
+                why: format!("{name} does not know the model {}.", models::short(model)),
+                ..failure
+            },
+            _ => failure.why.into(),
+        }
+    }
+
     /// Retry would do something.
     pub fn can_retry(&self) -> bool {
         self.failed.is_some() && self.task == Task::None
@@ -430,7 +476,20 @@ impl Shell {
     }
 
     pub fn problem(&mut self, text: String) {
-        self.problem = Some(text);
+        self.trouble(text);
+    }
+
+    /// Something else is wrong now: the button of what was before goes too.
+    fn trouble(&mut self, why: impl Into<String>) {
+        self.problem = Some(why.into());
+        self.broke = Broke::Other;
+    }
+
+    /// The key or the model that failed was changed.
+    fn mended(&mut self) {
+        if std::mem::take(&mut self.broke) != Broke::Other && self.failed.is_none() {
+            self.problem = None;
+        }
     }
 
     pub fn on(&mut self, event: Event) -> Vec<Effect> {
@@ -481,7 +540,7 @@ impl Shell {
             Event::ConsentRefused => {
                 if let Task::Waiting(_) = self.task {
                     self.task = Task::None;
-                    self.problem = Some("Nothing was sent: that needs your yes first.".into());
+                    self.trouble("Nothing was sent: that needs your yes first.");
                     return vec![Effect::ShowQuietly];
                 }
                 self.settings_open
@@ -491,6 +550,8 @@ impl Shell {
             }
             Event::PickModel if self.allows(Command::Settings) => vec![Effect::OpenModels],
             Event::PickModel => Vec::new(),
+            Event::ChangeKey if self.help() == Some(Help::Key) => vec![Effect::OpenKey],
+            Event::ChangeKey => Vec::new(),
             // The agent never gives itself something to do.
             Event::Ask { by_agent: true, .. } => Vec::new(),
             Event::Ask { text, .. } => self.ask(text),
@@ -524,7 +585,7 @@ impl Shell {
             Event::Session(run, report) => self.heard(run, report),
             Event::SessionDied(why) => {
                 self.task = Task::None;
-                self.problem = Some(why.clone());
+                self.trouble(why.clone());
                 self.dead = Some(why);
                 vec![Effect::ShowIcon, Effect::ShowQuietly]
             }
@@ -546,11 +607,23 @@ impl Shell {
             Event::SettingsChanged(settings, change) => {
                 let effects = self.changed(change);
                 let new = Shell::new(*settings);
-                self.settings = new.settings;
+                let old = std::mem::replace(&mut self.settings, new.settings);
+                let now = &self.settings;
+                if (&old.provider, &old.base_urls, old.auto_start_brain)
+                    != (&now.provider, &now.base_urls, now.auto_start_brain)
+                {
+                    self.mended();
+                }
                 self.problem = new.problem.or(self.problem.take());
                 [effects, vec![Effect::ShowIcon, Effect::CheckConsent]].concat()
             }
-            Event::KeysChanged(change) => self.changed(change),
+            Event::KeysChanged(change) => {
+                // Nothing: a key that is not in use.
+                if change != Change::Nothing {
+                    self.mended();
+                }
+                self.changed(change)
+            }
             Event::DisplaysChanged => self.interrupted("The screens changed, so the task was stopped."),
             Event::Away => {
                 let mut effects = self.interrupted("This PC was locked or left, so the task was stopped.");
@@ -576,7 +649,7 @@ impl Shell {
 
     /// Say something the user should know. Never over a window the agent works in.
     fn tell(&mut self, why: &str) -> Vec<Effect> {
-        self.problem = Some(why.into());
+        self.trouble(why);
         match self.works_in_windows() {
             true => Vec::new(),
             false => vec![Effect::ShowQuietly],
@@ -626,6 +699,7 @@ impl Shell {
             return self.tell(&why);
         }
         self.problem = None;
+        self.broke = Broke::Other;
         self.talk = Talk::Opening;
         self.talk_by_key = by_key;
         let mut effects = Vec::new();
@@ -710,7 +784,7 @@ impl Shell {
     /// Stop what runs because of something else than a Stop, and say why.
     fn interrupted(&mut self, why: &str) -> Vec<Effect> {
         if let Task::Running { .. } = self.task {
-            self.problem = Some(why.into());
+            self.trouble(why);
         }
         [self.stop(), vec![Effect::EndSession]].concat()
     }
@@ -752,12 +826,13 @@ impl Shell {
         let (plan, note) = match no {
             Ok(plan) => plan,
             Err(why) => {
-                self.problem = Some(why);
+                self.trouble(why);
                 return Vec::new();
             }
         };
         self.problem = None;
         self.failed = None;
+        self.broke = Broke::Other;
         let text = match &what {
             What::Text(text) => Some(text.clone()),
             What::Speech(..) => None,
@@ -869,6 +944,7 @@ impl Shell {
         self.ended = match report {
             Report::Done => "Done",
             Report::Stopped => "Stopped",
+            Report::Failed(_) => "Failed",
             _ => "Ready",
         };
         match report {
@@ -880,8 +956,10 @@ impl Shell {
                 }
                 effects.push(Effect::AskConsent(request));
             }
-            Report::Failed(why) => {
-                self.problem = Some(why);
+            Report::Failed(failure) => {
+                let failure = self.in_words(failure);
+                self.problem = Some(failure.why);
+                self.broke = failure.what;
                 self.failed = text;
                 effects.push(Effect::ShowQuietly);
             }
@@ -1010,7 +1088,7 @@ impl Shell {
             who,
             busy: self.running(),
             answer: [heard.as_slice(), &p.answer, &p.notes].concat().join("\n"),
-            retry: self.can_retry(),
+            help: self.help(),
             hears,
             state: match &self.task {
                 _ if self.talk == Talk::Opening => "Starting the microphone".into(),
@@ -1949,12 +2027,91 @@ mod tests {
         assert_eq!(s.on(Event::Retry), []);
         assert_eq!(s.on(Event::Session(1, Report::Failed("no brain".into()))), END);
         assert_eq!(s.view().problem.as_deref(), Some("no brain"));
-        assert!(s.can_retry() && s.view().retry);
+        assert_eq!((s.can_retry(), s.view().help), (true, Some(Help::Retry)));
+        assert_eq!(
+            (s.view().chip, s.view().state.as_str()),
+            ("Failed", "Failed. Nothing is running.")
+        );
         assert_eq!(
             s.on(Event::Retry),
             [&[Effect::RetryBrain][..], &sent(2, "do it")].concat()
         );
         assert!(s.view().problem.is_none() && !s.can_retry());
+    }
+
+    #[test]
+    fn a_refused_key_and_an_unknown_model_have_their_own_button() {
+        let failed = |provider: &str, what: Broke| {
+            let mut s = shell(true);
+            s.settings.provider = Some(provider.into());
+            let why = "Model call failed (raw words)".to_string();
+            assert_eq!(s.on(Event::Session(1, Report::Failed(Failure { why, what }))), END);
+            assert_eq!(s.view().chip, "Failed");
+            s
+        };
+        let says = |s: &Shell| (s.view().problem.unwrap(), s.view().help);
+        for (provider, whom) in [
+            ("anthropic:claude-haiku-5-5", "Anthropic"),
+            ("gemini:a-model", "Google"),
+            ("openrouter:some/model", "OpenRouter"),
+            ("openai-compatible:a-model", "The server"),
+        ] {
+            let mut s = failed(provider, Broke::Key);
+            assert_eq!(says(&s), (format!("{whom} did not accept the key."), Some(Help::Key)));
+            assert_eq!(s.on(Event::ChangeKey), [Effect::OpenKey]);
+            // While its place is open nothing runs, and after it the request
+            // can go out again.
+            assert_eq!(s.on(Event::KeyField(true)), []);
+            s.on(Event::KeysChanged(Change::Restart));
+            s.on(Event::KeyField(false));
+            assert_eq!(s.view().help, Some(Help::Retry));
+            assert_eq!(s.on(Event::ChangeKey), [], "a press on what was there before");
+            assert_eq!(s.on(Event::Retry)[..2], [Effect::RetryBrain, Effect::ShowIcon]);
+            assert_eq!((s.view().help, s.view().problem), (None, None));
+        }
+        let mut s = failed("anthropic:a-model", Broke::Model);
+        let words = "Anthropic does not know the model a-model.".to_string();
+        assert_eq!(says(&s), (words, Some(Help::Model)));
+        assert_eq!(s.on(Event::PickModel), [Effect::OpenModels]);
+        let new = Box::new(s.settings().clone());
+        // The look, or a key nobody uses, mends nothing.
+        s.on(Event::SettingsChanged(new.clone(), Change::Nothing));
+        s.on(Event::KeysChanged(Change::Nothing));
+        assert_eq!(s.view().help, Some(Help::Model));
+        let new = Box::new(Settings {
+            provider: Some("anthropic:another".into()),
+            ..*new
+        });
+        s.on(Event::SettingsChanged(new, Change::Reconnect));
+        assert_eq!(s.view().help, Some(Help::Retry));
+        // Another trouble brings its own words, and not the old button.
+        let mut s = failed("openai:a-model", Broke::Key);
+        s.settings.mode = Mode::Background;
+        assert_eq!(s.on(ask("next")), []);
+        let (why, help) = says(&s);
+        assert!(why.contains("one app") && help == Some(Help::Retry), "{why} {help:?}");
+        // What was said cannot be sent again: with the key changed, nothing
+        // is left to say.
+        let mut s = failed("openai:a-model", Broke::Key);
+        s.failed = None;
+        assert_eq!(s.view().help, Some(Help::Key));
+        s.on(Event::KeysChanged(Change::Restart));
+        assert_eq!((s.view().problem, s.view().help), (None, None));
+        // A brain the user started has its own keys.
+        let mut s = shell(true);
+        s.settings.auto_start_brain = false;
+        let (why, what) = ("openai did not accept its key".to_string(), Broke::Key);
+        s.on(Event::Session(1, Report::Failed(Failure { why: why.clone(), what })));
+        assert_eq!(says(&s), (why, Some(Help::Retry)));
+        // Nobody this app has a key for: the brain's own words.
+        for (provider, what) in [
+            ("fake:m", Broke::Key),
+            ("someone:m", Broke::Key),
+            ("someone:m", Broke::Model),
+        ] {
+            let raw = "Model call failed (raw words)".to_string();
+            assert_eq!(says(&failed(provider, what)), (raw, Some(Help::Retry)), "{provider}");
+        }
     }
 
     #[test]

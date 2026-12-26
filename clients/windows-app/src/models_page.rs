@@ -39,6 +39,8 @@ pub enum Next {
     Not(String),
 }
 
+/// One key for every server that the user runs.
+const SERVER_KEY: &str = "OPENAI_COMPATIBLE_API_KEY";
 const NOTHING_PICKED: &str = "Nothing is sent until you pick and agree.";
 const NO_MODEL: &str = "Pick a model to see who would receive your screen.";
 
@@ -61,6 +63,9 @@ pub(crate) fn row_of(key: &str) -> Option<usize> {
 /// The short name of whom the key in this row is for.
 fn owner(row: usize) -> &'static str {
     let name = keys().get(row).map_or("", |k| k.1);
+    if name == SERVER_KEY {
+        return "server";
+    }
     PROVIDERS
         .iter()
         .find(|p| p.key == Some(name))
@@ -76,6 +81,15 @@ impl View<'_> {
         rows.dedup();
         rows.retain(|row| self.saved.get(*row).copied().flatten() != Some(true));
         rows
+    }
+
+    /// The key that is being typed, when it is for what is picked: one that is
+    /// missing, or another one for one that is saved.
+    fn typed(&self) -> Option<usize> {
+        let planner = self.form.picked().and_then(|p| p.key);
+        let check = self.form.check.and_then(models::check_key);
+        let used = [planner, check].map(|key| key.and_then(row_of));
+        self.entering.filter(|row| used.contains(&Some(*row)))
     }
 
     /// Only the key that is being typed keeps what is picked from counting,
@@ -108,7 +122,7 @@ impl View<'_> {
         let now = self.settings;
         let missing = self.missing();
         // The one whose field is open comes first.
-        if let Some(row) = self.entering.filter(|row| missing.contains(row)) {
+        if let Some(row) = self.typed() {
             return Next::Key(row);
         }
         let new = match self.form.apply(now) {
@@ -187,11 +201,18 @@ impl View<'_> {
             }
         };
         let lacks = match self.next() {
-            Next::Key(row) => Some(row),
+            Next::Key(row) if self.missing().contains(&row) => Some(row),
             _ => self.missing().first().copied(),
         };
         if let Some(row) = lacks {
-            said += &format!(" There is no {} key yet.", keys()[row].0);
+            // The brain does the same: without its key the checker is not asked.
+            said += &match self.for_checks(row) && settings.decider == self.settings.decider {
+                true => format!(
+                    " The {} key is missing, so the rules on this PC check instead.",
+                    owner(row)
+                ),
+                false => format!(" There is no {} key yet.", keys()[row].0),
+            };
         }
         if let Some(row) = self.chosen_model().filter(|row| !row.warning.is_empty()) {
             said += &format!(" {}", row.warning);
@@ -349,7 +370,8 @@ fn key(b: &mut Body, view: &View, row: usize) {
     b.f.gap(16);
     b.cut();
     if view.entering != Some(row) {
-        let (kind, label) = (Kind::Quiet(None), format!("Add the {whose} key"));
+        let does = if view.missing().contains(&row) { "Add" } else { "Change" };
+        let (kind, label) = (Kind::Quiet(None), format!("{does} the {whose} key"));
         let wide = b.f.button_width(&kind, &label);
         b.f.put(KEY_OPEN, kind, &label, [left, b.f.y, wide, 40]);
         let text = match view.for_checks(row) {
@@ -369,7 +391,10 @@ fn key(b: &mut Body, view: &View, row: usize) {
     } else {
         ""
     };
-    let text = format!("Paste your {whose} key{what}. It stays in Windows, on this computer.");
+    let text = match view.missing().contains(&row) {
+        true => format!("Paste your {whose} key{what}. It stays in Windows, on this computer."),
+        false => format!("Paste another {whose} key{what}. It takes the place of the saved one."),
+    };
     b.f.put(layout::PLAIN, caption, &text, [left, b.f.y, right - left, 16]);
     b.f.y += 22;
     let mut end = right;
@@ -467,10 +492,19 @@ fn server(b: &mut Body, view: &View, p: &Provider, usual: &str) {
     b.f.y += 32;
 }
 
+/// How well it checks was measured with real answers.
+fn measured(check: usize) -> bool {
+    !CHECKS[check].1.starts_with("structured:anthropic:")
+}
+
 fn checkers(b: &mut Body, view: &View) {
     b.f.gap(12);
     b.cut();
-    b.label("Double-checked by: Anthropic comes after our safety test");
+    let unmeasured = view.form.check.filter(|n| !measured(*n));
+    b.label(&match unmeasured {
+        Some(n) => format!("Double-checked by: {} is not measured yet", models::check_chip(n)),
+        None => "Double-checked by".to_string(),
+    });
     let mut row: Vec<Chip> = Vec::new();
     for n in 0..CHECKS.len() {
         let key = models::check_key(n);
@@ -478,7 +512,10 @@ fn checkers(b: &mut Body, view: &View) {
         let label = models::check_chip(n);
         let what = match key {
             None => "Rules on this PC. It cannot see your screen. Nothing leaves.".into(),
-            Some(_) => format!("Sees each step. Your screen goes to {label}."),
+            Some(_) if measured(n) => format!("Sees each step. Your screen goes to {label}."),
+            Some(_) => format!(
+                "Sees each step. Your screen goes to {label}. The rules on this PC count too. Not measured yet."
+            ),
         };
         row.push(Chip {
             id: CHECK + n as i32,
@@ -489,14 +526,6 @@ fn checkers(b: &mut Body, view: &View) {
             off: false,
         });
     }
-    row.push(Chip {
-        id: CHECK + CHECKS.len() as i32,
-        have: Have::Plain,
-        label: "Anthropic".into(),
-        name: "Anthropic, as a checker. It comes after our safety test.".into(),
-        on: false,
-        off: true,
-    });
     chips(b, row);
 }
 
@@ -504,8 +533,7 @@ pub(crate) fn fill(b: &mut Body, view: &View) {
     companies(b, view);
     // Also while no model is picked yet: the key can come first.
     let missing = view.missing();
-    let open = view.entering.filter(|row| missing.contains(row));
-    if let Some(row) = open.or(missing.first().copied()) {
+    if let Some(row) = view.typed().or(missing.first().copied()).or(view.changing) {
         key(b, view, row);
     }
     b.f.gap(16);
@@ -665,7 +693,8 @@ mod tests {
         case.form.model = "claude-sonnet-5-6".into();
         let view = case.view(Tab::Model);
         assert_eq!(used(view.next()).0, "Use this model");
-        assert!(view.who().contains("There is no "), "{}", view.who());
+        let says = "key is missing, so the rules on this PC check instead.";
+        assert!(view.who().contains(says), "{}", view.who());
         assert!(part(&shown(&view), KEY_OPEN).is_some());
         // Another checker without a key does not.
         case.form.check = Some(2);
@@ -689,6 +718,82 @@ mod tests {
         let ollama = PROVIDERS.iter().position(|p| p.vendor == "ollama").unwrap();
         case.form.choose(ollama, &case.settings);
         assert!(used(case.view(Tab::Model).next()).1);
+    }
+
+    #[test]
+    fn a_key_that_is_saved_can_be_typed_again_where_the_model_is() {
+        for (set, key, whose) in [
+            ("anthropic:claude-haiku-5-5", "ANTHROPIC_API_KEY", "Anthropic"),
+            ("openai-compatible:a-model", "OPENAI_COMPATIBLE_API_KEY", "server"),
+        ] {
+            let case = case(set);
+            let row = row_of(key).unwrap();
+            assert!(part(&shown(&case.view(Tab::Model)), ENTRY).is_none());
+            let view = View {
+                entering: Some(row),
+                ..case.view(Tab::Model)
+            };
+            assert_eq!(view.next(), Next::Key(row));
+            assert!(!view.who().contains("no "), "it has one: {}", view.who());
+            let page = shown(&view);
+            assert_eq!(part(&page, ENTRY).unwrap().text, format!("The {whose} key"));
+            assert_eq!(part(&page, SAVE).unwrap().text, "Save the key");
+            let words = format!("Paste another {whose} key.");
+            assert!(page.parts.iter().any(|p| p.text.starts_with(&words)), "{set}");
+        }
+        // The place for a key that nothing here uses does not show.
+        let case = case("openai:gpt-6-luna");
+        let view = View {
+            entering: row_of("OPENROUTER_API_KEY"),
+            ..case.view(Tab::Model)
+        };
+        assert_eq!(view.next(), Next::Same);
+        assert!(part(&shown(&view), ENTRY).is_none());
+    }
+
+    #[test]
+    fn anthropic_can_be_the_checker_and_is_named_like_every_other() {
+        let mut case = case("openai:gpt-6-luna");
+        case.form.check = Some(3);
+        let view = case.view(Tab::Model);
+        assert_eq!(used(view.next()).0, "Use this checker");
+        assert!(view.who().contains("OpenAI and Anthropic"), "{}", view.who());
+        let page = shown(&view);
+        let chip = part(&page, CHECK + 3).unwrap();
+        assert_eq!((chip.text.as_str(), chip.on, chip.off), ("Anthropic", true, false));
+        assert!(chip.name.contains("Your screen goes to Anthropic"), "{}", chip.name);
+        // Until somebody has measured it, the page says so.
+        assert!(chip.name.ends_with("Not measured yet."), "{}", chip.name);
+        let says = |page: &Page, what: &str| page.parts.iter().any(|p| p.text.contains(what));
+        assert!(says(&page, "Anthropic is not measured yet"));
+        case.form.check = Some(2);
+        let other = shown(&case.view(Tab::Model));
+        assert!(!says(&other, "not measured"));
+        assert!(!part(&other, CHECK + 2).unwrap().name.contains("measured"));
+        case.form.check = Some(3);
+        // Its key first, like a company that thinks.
+        let row = row_of("ANTHROPIC_API_KEY").unwrap();
+        case.saved[row] = Some(false);
+        assert_eq!(case.view(Tab::Model).next(), Next::Key(row));
+    }
+
+    #[test]
+    fn a_refused_key_keeps_its_button_when_the_field_closes() {
+        let case = case("anthropic:claude-haiku-5-5");
+        let row = row_of("ANTHROPIC_API_KEY").unwrap();
+        assert!(part(&shown(&case.view(Tab::Model)), KEY_OPEN).is_none());
+        let view = View {
+            changing: Some(row),
+            ..case.view(Tab::Model)
+        };
+        assert_eq!(view.next(), Next::Same);
+        assert_eq!(part(&shown(&view), KEY_OPEN).unwrap().text, "Change the Anthropic key");
+        let view = View {
+            entering: Some(row),
+            ..view
+        };
+        let open = shown(&view);
+        assert!(part(&open, ENTRY).is_some() && part(&open, KEY_OPEN).is_none());
     }
 
     #[test]

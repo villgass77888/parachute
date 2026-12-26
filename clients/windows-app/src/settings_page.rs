@@ -333,6 +333,8 @@ pub struct View<'a> {
     pub own: &'a str,
     /// The field for the address of a program on this computer is open.
     pub address_open: bool,
+    /// The saved key to put another one in the place of: it was refused.
+    pub changing: Option<usize>,
     /// The company to go back to, when the one that is set was refused.
     pub back: Option<&'a str>,
     pub done: Done,
@@ -1736,6 +1738,7 @@ pub(crate) mod tests {
                 typing: false,
                 own: "",
                 address_open: false,
+                changing: None,
                 back: None,
                 done: Done::Nothing,
             }
@@ -1844,9 +1847,12 @@ pub(crate) mod tests {
             }
             let new_to = ["OpenRouter (Anthropic model)".to_string(), "Google".to_string()];
             let missing = case.view(Tab::Model).missing().first().copied();
+            // One that is saved, to be typed again.
+            let used = case.form.picked().and_then(|p| p.key).and_then(models_page::row_of);
             let waits = Some((Said::Waiting, "What you picked is not in use yet."));
             for (busy, entering, typing) in [
                 (false, missing, false),
+                (false, used, false),
                 (true, None, false),
                 (false, None, true),
                 (true, missing, true),
@@ -2367,7 +2373,7 @@ pub(crate) mod tests {
             PROVIDER..=ADDRESS,
             SAVE..=WHO,
             PROVIDER_ROW..=PROVIDER_ROW + PROVIDERS.len() as i32 - 1,
-            CHECK..=CHECK + CHECKS.len() as i32,
+            CHECK..=CHECK + CHECKS.len() as i32 - 1,
             EARLIER..=NOTE,
             MEMORY..=LEFT_OUT,
             one(OUT_YES),

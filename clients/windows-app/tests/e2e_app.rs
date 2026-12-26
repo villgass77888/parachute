@@ -3,19 +3,24 @@
 //! a time. The others only read the program or its output.
 #![cfg(windows)]
 
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::os::windows::io::AsRawHandle;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use freefall_windows::keys::EXTRA_INFO;
+use freefall_windows_app::ask_box::PROBLEM;
 use freefall_windows_app::consent;
 use freefall_windows_app::hotkey::{DEFAULT_OPEN, Hotkey};
 use freefall_windows_app::models::PROVIDERS;
 use freefall_windows_app::secrets::{Secret, SecretStore};
 use freefall_windows_app::settings;
 use freefall_windows_app::settings_page::Tab;
-use freefall_windows_app::win::ask_box::{ANSWER, CLOSE, FIELD, SEND, STATE, WHO};
+use freefall_windows_app::win::ask_box::{ANSWER, CLOSE, FIELD, KEY, MODELS, RETRY, SEND, STATE, WHO};
 use freefall_windows_app::win::cred_manager::{self, CredManager};
 use freefall_windows_app::win::settings_window::{
     ADD, ADDRESS, BACK, CONFIRM, DELETE, DRAW, DRIVE, DRIVE_NO, DRIVE_YES, ENTRIES, ENTRY, ERASE, ERASE_SURE,
@@ -1026,6 +1031,123 @@ fn a_request_typed_in_the_box_runs_and_the_agent_cannot_send_one() {
             unsafe { GetWindowRect(control(SEND).unwrap(), &mut r) }.unwrap();
         }
     }
+}
+
+/// A server on this computer that answers every request with this status, and
+/// what is in it with words that no user should have to read.
+fn refuses(status: Arc<AtomicUsize>) -> String {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/v1", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut link in server.incoming().map_while(Result::ok) {
+            let mut got = Vec::new();
+            let mut some = [0; 65536];
+            // The head, then as much as it says that follows.
+            let whole = |got: &[u8]| {
+                let head = got.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+                let words = String::from_utf8_lossy(&got[..head]).to_ascii_lowercase();
+                let long = words
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:")?.trim().parse::<usize>().ok());
+                (got.len() >= head + long.unwrap_or(0)).then_some(())
+            };
+            while whole(&got).is_none() {
+                match link.read(&mut some) {
+                    Ok(n) if n > 0 => got.extend(&some[..n]),
+                    _ => break,
+                }
+            }
+            let body = r#"{"error": {"message": "raw words of the server"}}"#;
+            let status = status.load(Ordering::SeqCst);
+            let _ = write!(
+                link,
+                "HTTP/1.1 {status} No\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    address
+}
+
+/// From the server's no to the button that mends it, with the real brain: a
+/// failed request never says "Done".
+#[test]
+fn what_failed_is_named_and_one_press_leads_to_where_it_is_mended() {
+    if !real_desktop() {
+        return;
+    }
+    accepted(&[]);
+    let status = Arc::new(AtomicUsize::new(401));
+    let address = refuses(status.clone());
+    std::fs::write(
+        settings::path(&app_data()),
+        format!(
+            r#"{{"version": 1, "provider": "openai-compatible:made-up", "base_urls": {{"openai-compatible": "{address}"}}}}"#
+        ),
+    )
+    .unwrap();
+    let app = App::start_new(&["--tray"]);
+    let (tray, main) = (app.window(TRAY_CLASS), app.window(WINDOW_CLASS));
+    post(tray, TRAY_MESSAGE, 0, NIN_SELECT as isize);
+    until("the box", || visible(main).then_some(()));
+    // SAFETY: a control of the program under test.
+    let control = |on: HWND, id: i32| unsafe { GetDlgItem(Some(on), id) }.ok();
+    let state = || control(main, STATE).map(says).unwrap_or_default();
+    let ends = |with: &str| {
+        let start = Instant::now();
+        while !state().ends_with("Nothing is running.") || state().starts_with("Ready") {
+            assert!(start.elapsed() < Duration::from_secs(60), "{}", state());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(state(), "Failed. Nothing is running.");
+        assert_eq!(says(control(main, PROBLEM).unwrap()), with);
+    };
+    let helps = || [KEY, MODELS, RETRY].map(|id| control(main, id).is_some());
+    let ask = || {
+        let field = control(main, FIELD).unwrap();
+        for unit in "hello".encode_utf16() {
+            post(field, WM_CHAR, unit.into(), 0);
+        }
+        until("the text", || (says(field) == "hello").then_some(()));
+        post(control(main, SEND).unwrap(), BM_CLICK, 0, 0);
+        until("the field to be empty", || says(field).is_empty().then_some(()));
+    };
+
+    ask();
+    ends("The server did not accept the key.");
+    assert_eq!(helps(), [true, false, false]);
+    // The page may still be coming in: no press counts before it is there.
+    std::thread::sleep(Duration::from_millis(1500));
+    post(control(main, KEY).unwrap(), BM_CLICK, 0, 0);
+    let settings = until("the settings", || {
+        find(SETTINGS_CLASS, app.0.id()).filter(|w| visible(*w))
+    });
+    let entry = until("the place for the key", || control(settings, ENTRY));
+    assert!(excluded(settings) && says(entry).is_empty());
+    // Nothing is typed there. Without a new key it stays as it is.
+    post(entry, WM_KEYDOWN, VK_ESCAPE.0.into(), 0);
+    until("the place for the key to go", || {
+        control(settings, ENTRY).is_none().then_some(())
+    });
+    assert_eq!(helps(), [true, false, false]);
+    post(settings, WM_CLOSE, 0, 0);
+    until("the settings to go", || {
+        find(SETTINGS_CLASS, app.0.id()).is_none().then_some(())
+    });
+
+    status.store(404, Ordering::SeqCst);
+    post(tray, TRAY_MESSAGE, 0, NIN_SELECT as isize);
+    until("the box", || visible(main).then_some(()));
+    ask();
+    ends("The server does not know the model made-up.");
+    assert_eq!(helps(), [false, true, false]);
+    std::thread::sleep(Duration::from_millis(1500));
+    post(control(main, MODELS).unwrap(), BM_CLICK, 0, 0);
+    let settings = until("the settings", || {
+        find(SETTINGS_CLASS, app.0.id()).filter(|w| visible(*w))
+    });
+    until("the models", || control(settings, MODEL));
+    assert!(control(settings, ENTRY).is_none(), "no key is asked for");
 }
 
 /// Memory from the switch to the file and back: nothing is kept before the
