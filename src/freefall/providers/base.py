@@ -14,6 +14,12 @@ Adapter conventions (all providers, including the OpenAI ones):
   falls back to first-token time if it is missing.
 - Use httpx directly. No vendor SDKs.
 - Never log or raise with the API key in the message.
+- Optional: `takes_headroom = True` says `stream()` also takes `headroom=True`,
+  sent by the planner's turns only: room for thinking on top of `max_tokens`
+  (`with_headroom`). `takes_answer_schema = True` says it also takes
+  `answer_schema=`, sent by the structured decider only: the reply is JSON
+  with this schema, and a reply that did not end normally raises
+  `MalformedDecision`. A provider without them is never sent these arguments.
 - An adapter that can see the same text twice (a retried turn, a reconnect
   that resends, a tool call delivered again) yields `Delta`s: text with its
   position in the reply and the attempt it belongs to. The brain then runs
@@ -39,7 +45,24 @@ __all__ = [
     "StreamTiming",
     "ProviderError",
     "Delta",
+    "THINKING_HEADROOM",
+    "with_headroom",
 ]
+
+# Thinking tokens count against the output limit of a request, so a model that
+# thinks can spend a whole 600-token turn on it and write no command. Such a
+# turn gets this much room on top of its own max_tokens; unused room costs
+# nothing (measured on Gemini, see providers/gemini.py).
+THINKING_HEADROOM = 2048
+# The lowest output cap among current models (gemini-4-argon and -carbon).
+MAX_OUTPUT_CAP = 32768
+
+
+def with_headroom(max_tokens: int) -> int:
+    """The output limit for `max_tokens` visible tokens plus room to think.
+    The room never takes a limit over MAX_OUTPUT_CAP: a server refuses more
+    than its model can write."""
+    return max(max_tokens, min(max_tokens + THINKING_HEADROOM, MAX_OUTPUT_CAP))
 
 
 class Delta(str):
@@ -131,12 +154,39 @@ def blip_delay(exc: BaseException) -> float | None:
     return None
 
 
+# Google answers a wrong, unknown or expired key with 400, not 401: only its
+# words tell it from a bad request.
+_KEY_NOT_VALID = re.compile(r"\bAPI key (?:not valid|not found|expired)\b", re.IGNORECASE)
+
+
+def _key_refused(e: BaseException) -> bool:
+    status = _status(e)
+    return status in (401, 403) or (status == 400 and _KEY_NOT_VALID.search(str(e)) is not None)
+
+
+def failure_kind(exc: BaseException) -> str:
+    """What failed in a model call, as one stable word for the app (`failure`
+    in the `error` event): the button it offers depends on it, so the words
+    never change. Anything not named here is "failed"."""
+    for e in _chain(exc):
+        if _key_refused(e):
+            return "key_refused"
+        status = _status(e)
+        if status == 404:
+            return "model_unknown"
+        if status == 429:
+            return "busy"
+        if status is not None:
+            break
+    return "failed"
+
+
 def next_step(exc: BaseException) -> str | None:
     """What the user can do about a failed model call, in one sentence."""
     for e in _chain(exc):
-        status = _status(e)
-        if status in (401, 403):
+        if _key_refused(e):
             return "Re-enter the key in Settings > Models (or check the key variable for the command line)."
+        status = _status(e)
         if status == 429:
             return "Wait a minute or pick another model."
         if status in BLIP_STATUS:

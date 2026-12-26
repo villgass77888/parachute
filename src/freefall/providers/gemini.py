@@ -7,7 +7,8 @@ from typing import AsyncIterator, Sequence
 
 from ..redact import redact_provider_text
 from ._http import sse_json
-from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import MAX_OUTPUT_CAP, THINKING_HEADROOM  # noqa: F401  (still read from here)
+from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec, with_headroom
 
 
 def default_thinking(model: str) -> dict | None:
@@ -37,20 +38,15 @@ def default_thinking(model: str) -> dict | None:
 # Gemini counts thinking tokens against maxOutputTokens: gemini-4-hydrogen at
 # thinkingLevel low spent 53 to 183 of them on one planner turn, and with a
 # budget below that it returned no text (finishReason MAX_TOKENS). A model
-# that may think gets this much room on top of the turn's own max_tokens;
-# unused room costs nothing.
-THINKING_HEADROOM = 2048
-# The lowest output cap among current models (gemini-4-argon and -carbon).
-MAX_OUTPUT_CAP = 32768
-
-
+# that may think gets THINKING_HEADROOM (providers/base.py) on top of the turn's
+# own max_tokens; unused room costs nothing.
 def output_budget(max_tokens: int, thinking: dict | None) -> int:
     """maxOutputTokens for a turn of `max_tokens` visible tokens. No headroom
     when thinking is off (thinkingBudget 0) or minimal; otherwise the model
     may think, at the level asked or at its own default."""
     if thinking and (thinking.get("thinkingBudget") == 0 or thinking.get("thinkingLevel") == "minimal"):
         return max_tokens
-    return max(max_tokens, min(max_tokens + THINKING_HEADROOM, MAX_OUTPUT_CAP))
+    return with_headroom(max_tokens)
 
 
 def build_payload(messages: list[Message], images: Sequence[Frame], max_tokens: int, thinking: dict | None) -> dict:

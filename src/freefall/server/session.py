@@ -1288,7 +1288,11 @@ class Session:
                 self.tasks.note(failure_note(result, message), t.id)
                 self.stopped.add(t.id)
                 log(f"task {t.id} {result.status}: {message}")
-                await self.emit("error", code=result.status, message=message)
+                # What failed, for the button the app offers: absent reads as
+                # "failed" (an older brain never sends it).
+                failure = getattr(result, "failure", "")
+                extra = {"failure": failure} if failure else {}
+                await self.emit("error", code=result.status, message=message, **extra)
         except TimeoutError:
             message = with_hint("Task exceeded its time limit", slow_local_hint(self.cfg, self.platform))
             self.stopped.add(t.id)

@@ -3,8 +3,8 @@
 import json
 from time import perf_counter
 
-from ..providers.base import Message, Provider
-from .base import Answer, Question
+from ..providers.base import Message, Provider, ProviderError
+from .base import Answer, MalformedDecision, Question
 
 
 def validate(questions):
@@ -99,7 +99,62 @@ For choice add choice (exact option) and probabilities (object mapping every opt
 to a number from 0 to 1). For score add score (number from 0 to levels minus 1)."""
 
 
+def _row_schema(kind, **fields):
+    """One answer of this kind: every field required, no others."""
+    props = {"name": {"type": "string"}, "type": {"type": "string", "enum": [kind]}, **fields}
+    return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+
+
+_NUMBER = {"type": "number"}
+# The reply `_PROMPT` asks for, for a provider that can enforce a schema
+# (`takes_answer_schema`). One fixed schema for every request: a provider keeps
+# schemas longer than messages, and options can be names and values from the
+# user's screen, so nothing of a question is ever in it. `answers()` still
+# checks names, options and ranges, which a schema cannot.
+ANSWER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "answers": {
+            "type": "array",
+            "items": {
+                "anyOf": [
+                    _row_schema("predicate", probability=_NUMBER),
+                    _row_schema(
+                        "choice",
+                        choice={"type": "string"},
+                        probabilities={
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {"value": {"type": "string"}, "probability": _NUMBER},
+                                "required": ["value", "probability"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    ),
+                    _row_schema("score", score=_NUMBER),
+                ]
+            },
+        }
+    },
+    "required": ["answers"],
+    "additionalProperties": False,
+}
+
+
+# How a server says it does not take a request as sent. For a check with a
+# schema that can be the schema itself (an older server, a gateway, an account
+# without structured output), so it is no outage: the safety gate asks.
+_REQUEST_REFUSED = frozenset({400, 422})
+
+
 class StructuredDecider:
+    # The safety gate takes the higher of this score and the keyword score, as
+    # for a text-only decider: a chat model asked for JSON can be talked into a
+    # low number by text on the screen (the question and the screen share one
+    # message), so it can raise a risk but never lower it.
+    never_below_local = True
+
     def __init__(self, provider: Provider):
         self.provider = provider
         self.name = f"structured:{provider.name}"
@@ -124,14 +179,23 @@ class StructuredDecider:
             ],
         }
         messages = [Message("system", _PROMPT), Message("user", json.dumps(payload))]
-        chunks = [
-            chunk
-            async for chunk in self.provider.stream(messages, images=images, max_tokens=max(800, 128 * len(questions)))
-        ]
+        limit = max(800, 128 * len(questions))
+        extra = {"answer_schema": ANSWER_SCHEMA} if getattr(self.provider, "takes_answer_schema", False) else {}
+        try:
+            chunks = [chunk async for chunk in self.provider.stream(messages, images=images, max_tokens=limit, **extra)]
+        except ProviderError as exc:
+            if extra and exc.status in _REQUEST_REFUSED:
+                raise MalformedDecision(f"The checker's server refused the request (HTTP {exc.status})") from None
+            raise
         raw = "".join(chunks).strip()
         if raw.startswith("```") and raw.endswith("```"):
             raw = raw[3:-3].removeprefix("json").strip()
-        return answers(questions, _rows(raw), self.name, start)
+        # It answered, with nothing usable: the safety gate asks. Any other
+        # provider error and a timeout above stay a failed decider.
+        try:
+            return answers(questions, _rows(raw), self.name, start)
+        except ValueError as exc:
+            raise MalformedDecision(str(exc)) from None
 
 
 def create(spec_rest, config):

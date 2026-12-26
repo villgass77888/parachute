@@ -8,7 +8,7 @@ from dataclasses import asdict
 import httpx
 
 from ._http import _safe_error_text
-from .base import Frame, Message, ProviderError, StreamTiming, parse_retry_after
+from .base import Frame, Message, ProviderError, StreamTiming, parse_retry_after, with_headroom
 
 
 def image_part(frame: Frame):
@@ -30,6 +30,7 @@ def inputs(messages, images):
 class OpenAIResponses:
     supports_images = True
     supports_audio_in = False
+    takes_headroom = True  # reasoning counts against max_output_tokens
 
     def __init__(self, model="gpt-6-luna", *, api_key=None, base_url="https://api.openai.com/v1"):
         self.model = model
@@ -37,14 +38,14 @@ class OpenAIResponses:
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
 
-    async def stream(self, messages: list[Message], *, images=(), tools=(), max_tokens=800):
+    async def stream(self, messages: list[Message], *, images=(), tools=(), max_tokens=800, headroom=False):
         self.timing = StreamTiming()
         body = {
             "model": self.model,
             "input": inputs(messages, images),
             "stream": True,
             "store": False,
-            "max_output_tokens": max_tokens,
+            "max_output_tokens": with_headroom(max_tokens) if headroom else max_tokens,
         }
         if tools:
             body["tools"] = [{"type": "function", **asdict(t)} for t in tools]

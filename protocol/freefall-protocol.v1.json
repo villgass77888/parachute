@@ -503,8 +503,9 @@
     "Error": {
       "x-events": ["error"], "x-direction": "brain-to-client", "x-swift": "ErrorEvent",
       "type": "object", "required": ["code", "message"], "additionalProperties": false,
-      "properties": {"code": {"type": "string"}, "message": {"type": "string"}, "speech_fallback": {"type": "boolean"}},
-      "examples": [{"code": "dry_run_only", "message": "a scripted model plans in dry-run only"}, {"code": "audio", "message": "No key for OpenAI speech. See Settings.", "speech_fallback": true}]
+      "properties": {"code": {"type": "string"}, "message": {"type": "string"}, "speech_fallback": {"type": "boolean"},
+        "failure": {"type": "string", "description": "What failed in a planned task, for the button the app offers: key_refused (the company did not accept the key), model_unknown (it does not know the model), busy (it answered too many requests), failed (anything else). Absent, or a word not listed here, reads as failed. The message stays the text to show."}},
+      "examples": [{"code": "error", "message": "Model call failed (anthropic:some-model): HTTP 401 from api.anthropic.com", "failure": "key_refused"}, {"code": "dry_run_only", "message": "a scripted model plans in dry-run only"}, {"code": "audio", "message": "No key for OpenAI speech. See Settings.", "speech_fallback": true}]
     },
     "LiveState": {
       "x-events": ["live.state"], "x-direction": "brain-to-client", "x-swift": "LiveState",

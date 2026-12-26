@@ -45,7 +45,15 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..open_links import SCHEME
-from ..providers.base import Message, Provider, ProviderError, blip_delay, next_step, unreadable_reply
+from ..providers.base import (
+    Message,
+    Provider,
+    ProviderError,
+    blip_delay,
+    failure_kind,
+    next_step,
+    unreadable_reply,
+)
 from ..redact import error_text
 from ..safety.gate import (
     AX_FOCUS_FAILED,
@@ -512,6 +520,9 @@ class RunResult:
     # call itself failed (bad key, rate limit, network, a reply that could not
     # be read); "" for any other failure.
     failed_model: str = ""
+    # status "error": what failed, as one stable word for the app
+    # (providers.base.failure_kind); "" when nothing in the run named it.
+    failure: str = ""
     # status "stuck": why the repeat guard stopped, in plain words for the
     # user (no typed text), when it has more to say than "the same actions".
     stuck_reason: str = ""
@@ -2161,7 +2172,10 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        # A planner turn gets room to think where the adapter knows how; no
+        # other caller of a provider asks for it.
+        room = {"headroom": True} if getattr(self.provider, "takes_headroom", False) else {}
+        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens, **room)
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
@@ -3054,6 +3068,7 @@ class Brain:
                         "the model server could not read the model's reply twice in a row, so the task "
                         f"stopped ({error_text(exc, limit=200)}). Try again, or pick another model."
                     )
+                result.failure = failure_kind(exc) if self._model_failed else "failed"
                 if self._model_failed:
                     result.failed_model = str(getattr(self.provider, "name", "") or "the model")[:80]
                 break
