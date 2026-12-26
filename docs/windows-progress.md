@@ -1677,3 +1677,28 @@ and no longer rebuilds the settings window.
 
 Not tried: battery saver, remote desktop and high contrast for real (the rule for each is a test);
 a graphics card that goes away while a window is open.
+
+---
+
+Phase 2, branch `windows/fm-brain`: the brain's part of the Models page. It was planned as pieces
+of the third and fourth part of `docs/windows-flow-motion-plan.md` and is its own pull request, so
+that the change to the safety gate can be read alone.
+
+- **Room to think.** OpenAI and Anthropic count thinking against the length of the answer, as
+  Google does. A planner turn now gets 2048 tokens more, as Google's already did. No other call
+  asks for it: the test of a key, the finder of a place on the screen and the checker stay short.
+- **What failed has a name.** The `error` event of a task that failed can carry `failure`:
+  `key_refused`, `model_unknown`, `busy` or `failed`. The app does not use it yet; a wrong Google
+  key (400, not 401) is recognised by Google's own words.
+- **Anthropic can check steps** (`structured:anthropic:claude-haiku-5-5`). The answer has to
+  follow a fixed form that Anthropic enforces, and anything but a normal end of the answer counts
+  as unreadable. No app offers it before it has been measured.
+- **The gate asks more, never less.** A reply of a `structured:` checker that cannot be read now
+  makes the gate ask, and its score never counts for less than that of the keyword check. This
+  holds for all `structured:` checkers, on the Mac and on Linux too. The old gate and the new one
+  were compared on 8568 made-up cases: 0 ask less, 1059 ask more, 7509 are the same.
+
+Not measured: nothing here ran against a real model. Anthropic prepares a new form at its first
+use and keeps it for 24 hours; if that first check takes longer than the gate's 2.5 seconds, the
+keyword check decides alone, as with every slow checker. When Anthropic answers 400 for another
+reason, an account without credit for example, every checked step would ask.

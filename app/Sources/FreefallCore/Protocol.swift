@@ -698,11 +698,15 @@ public struct ErrorEvent: Codable, Equatable, Sendable {
     /// Push to talk only: the brain could not transcribe the recording, so the
     /// app may transcribe its own copy on device (docs/PROTOCOL.md).
     public var speech_fallback: Bool?
+    /// What failed in a planned task: key_refused, model_unknown, busy or
+    /// failed. Absent (an older brain) or unknown reads as failed.
+    public var failure: String?
 
-    public init(code: String, message: String, speech_fallback: Bool? = nil) {
+    public init(code: String, message: String, speech_fallback: Bool? = nil, failure: String? = nil) {
         self.code = code
         self.message = message
         self.speech_fallback = speech_fallback
+        self.failure = failure
     }
 }
 

@@ -2713,7 +2713,8 @@ class SafetyGate:
             if score is None:
                 problem = "no risk answer" if a is None else f"unusable risk score {a.score!r}"
                 backend = f"{backend} (decider returned {problem})"
-            if score is None or not getattr(self.decider, "text_only", False):
+            floored = getattr(self.decider, "text_only", False) or getattr(self.decider, "never_below_local", False)
+            if score is None or not floored:
                 ms = (time.perf_counter() - t0) * 1000
                 return score, ms, backend
         # The keyword heuristic cannot see the screen. With an element it
@@ -2726,6 +2727,7 @@ class SafetyGate:
         # Return in a compose box sends ("send Bob the report").
         # A text-only decider cannot see a pixel target either (it scored
         # `click 812 640` in "reply to Bob" 0.03), so it never scores below this.
+        # Nor does one that declares `never_below_local` (decide/structured.py).
         decided = score if answers is not None else None
         answers = await self.fallback.decide([question], text=text if not what or is_focus_key(cmd) else action)
         backend = backend or "local"

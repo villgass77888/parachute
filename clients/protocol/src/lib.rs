@@ -423,6 +423,10 @@ pub struct ErrorEvent {
     /// client may transcribe its own copy on device (the Mac app does).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speech_fallback: Option<bool>,
+    /// What failed in a planned task: `key_refused`, `model_unknown`, `busy`
+    /// or `failed`. Absent (an older brain) or unknown reads as `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
