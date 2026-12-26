@@ -797,3 +797,93 @@ fn a_killed_program_that_holds_shift() {
     }
     assert!(!is_down(VK_LSHIFT));
 }
+
+/// Set to `1` when the owner sits at the PC, to `played` to try the test out.
+fn by_hand() -> Option<bool> {
+    let how = std::env::var("FREEFALL_BY_HAND").ok()?;
+    real_desktop().then_some(how == "played")
+}
+
+/// Check 8 with a real hand: ten times "Press me" is the yes, and then the
+/// hand goes away as it likes. The agent types into the same window. It
+/// measures; nothing is asserted about how often it works.
+#[test]
+fn by_hand_ten_approvals() {
+    let Some(played) = by_hand() else { return };
+    let runtime = Runtime::new().unwrap();
+    let mut f = Fixture::at(240, 200);
+    if played {
+        let (x, y) = f.middle(BUTTON);
+        // SAFETY: plain coordinates.
+        unsafe { windows::Win32::UI::WindowsAndMessaging::SetCursorPos(x as i32, y as i32) }.unwrap();
+    }
+    let mut ran = 0;
+    for round in 1..=10u64 {
+        let mut desk = Desk::open(&runtime, Some(&f));
+        say(
+            &mut desk.brain,
+            "confirm.request",
+            json!({"confirm_id": "q", "cmd_id": "c9", "summary": "type", "countdown_s": 60}),
+        );
+        let start = Instant::now();
+        while f.hear(1).0.is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(60), "nobody pressed the button");
+            desk.step();
+            if played && start.elapsed() > Duration::from_millis(700) {
+                user_clicks();
+                std::thread::sleep(Duration::from_millis(60));
+            }
+        }
+        let yes = Order::AnswerConfirm {
+            id: "q".into(),
+            approve: true,
+        };
+        desk.events.extend(desk.driver.send(yes).unwrap());
+        std::thread::sleep(Duration::from_millis(20 + 23 * (round - 1)));
+        desk.order(&["type \"word\"".into()]);
+        let r = desk.results(1);
+        ran += usize::from(r[0].ok);
+        println!("approval {round}: ran {}, {:?}", r[0].ok, r[0]);
+    }
+    println!("one app, a real hand: {ran} of 10 approved lines ran");
+}
+
+/// Check 4: Windows asks about an administrator program while the agent types
+/// with Shift held. The owner answers No. Afterwards nothing is held.
+#[test]
+fn by_hand_an_administrator_prompt_cuts_the_typing_short() {
+    if by_hand() != Some(false) {
+        return;
+    }
+    let _up = hands_off();
+    let runtime = Runtime::new().unwrap();
+    let mut f = Fixture::at(240, 200);
+    let mut desk = Desk::open(&runtime, Some(&f));
+    let mut batch = vec![format!("click {}", desk.at(f.middle(NAME))), "hold shift".into()];
+    batch.extend(vec![format!("type \"{}\"", "word ".repeat(40)); 6]);
+    batch.push("release shift".into());
+    // It only prints a name; No is the answer that is wanted anyway.
+    let mut asks = Command::new("powershell.exe")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command"])
+        .arg("Start-Process whoami.exe -Verb RunAs -WindowStyle Hidden")
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let r = desk.run(&batch);
+    println!("held right after the lines: shift {}", is_down(VK_LSHIFT));
+    let start = Instant::now();
+    while asks.try_wait().unwrap().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(90), "the prompt was not answered");
+        desk.step();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    desk.step();
+    let (shift, button) = (is_down(VK_LSHIFT), is_down(VK_LBUTTON));
+    f.hear(300);
+    println!("{} of 1200 characters arrived", f.name.len());
+    println!("{} of {} lines ran; {:?}", r.len() - failed(&r), r.len(), r);
+    println!("nacks {:?}, stopped {}", desk.nacks, desk.stopped());
+    println!("after the prompt: shift down {shift}, button down {button}");
+    assert!(!shift && !button, "something is still held");
+    assert!(failed(&r) > 0, "the prompt came too late to cut anything short");
+}

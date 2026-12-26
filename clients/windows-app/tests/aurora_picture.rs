@@ -155,12 +155,20 @@ fn it_is_strong_on_the_edge_and_words_stay_readable_over_the_water() {
                                 let behind = Rgb(new[2], new[1], new[0]);
                                 let (text, muted) = (contrast(g.text, behind), contrast(g.muted, behind));
                                 assert!(text >= 7.0 && muted >= 4.5, "{theme:?} at {x} {y}: {text} {muted}");
+                                let (cx, cy) = ((x as f32 + 0.5) / scale, (y as f32 + 0.5) / scale);
+                                let far = cx.min(SIZE.0 as f32 - cx).hypot(cy.min(SIZE.1 as f32 - cy));
+                                if deep >= aurora::REACH && far >= aurora::CORNER {
+                                    assert_eq!(by, 0, "{theme:?} at {x} {y}: only the corners are lit");
+                                }
                                 moves += usize::from(by > 6 && deep >= aurora::REACH);
                             }
                         }
                     }
                 }
-                assert!(moves > 1000, "{theme:?} at {dpi}: there is water inside, {moves}");
+                assert!(
+                    moves > 400,
+                    "{theme:?} at {dpi}: there is light in the corners, {moves}"
+                );
                 assert!(most > 70, "{theme:?} at {dpi}: it is seen, {most}");
             }
         }

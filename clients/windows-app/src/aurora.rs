@@ -101,6 +101,9 @@ pub const REACH: f32 = 28.0;
 /// its ceiling.
 pub const WORDS: f32 = 12.0;
 
+/// The light inside ends so many units from a corner of the card.
+pub const CORNER: f32 = 130.0;
+
 /// At the edge, in the dark and the light look.
 pub fn peak(theme: Theme) -> f32 {
     [0.90, 0.70][usize::from(theme == Theme::Light)]
@@ -111,7 +114,7 @@ pub fn cap(theme: Theme) -> f32 {
     [0.08, 0.06][usize::from(theme == Theme::Light)]
 }
 
-/// The most there may be of the slow light inside, all over the card. In the
+/// The most there may be of the slow light in the corners. In the
 /// dark look it is added, so white words stay white; in the light look it
 /// tints. Words stay readable over it (`tests/aurora_picture.rs`).
 pub fn water(theme: Theme) -> f32 {

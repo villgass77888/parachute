@@ -1892,7 +1892,8 @@ over a place the agent wants to click, the MSI's names, a way to hide the ghost.
   picked has none, the company with the key thinks and checks. No Google model
   has passed our safety checks on the direct route, so the user picks one.
 - **Light.** The glow round the box ends after about 12 units. Inside the glass
-  slow light flows like water; a test holds words over it at 7:1 and quiet
-  words at 4.5:1.
+  slow, soft light sits in the corners only, up to 130 units from them (the
+  owner found it too much all over the box); the sides keep a thin thread. A
+  test holds the middle clear, words at 7:1 and quiet words at 4.5:1.
 - **Not built:** several tasks at the same time. The arrows of the ghost fly in
   threes, but the agent still does one step after the other. That needs a plan.
