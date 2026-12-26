@@ -147,6 +147,8 @@ struct Open {
     screens: RefCell<Vec<(Display, String)>>,
     /// Which part of a long page is shown, of how many.
     part: Cell<(usize, usize)>,
+    /// The page that was shown last. None: one that asks was over it.
+    turned: Cell<Option<(Tab, usize)>>,
     /// What the last press led to.
     note: RefCell<Option<(Said, String)>>,
     /// The fields get their text, and nobody types it.
@@ -205,6 +207,7 @@ pub fn open(host: Host) -> Result<(), String> {
         apps: RefCell::default(),
         screens: RefCell::default(),
         part: Cell::new((0, 1)),
+        turned: Cell::new(None),
         note: RefCell::new(None),
         filling: Cell::new(false),
         drawn: Cell::new(0),
@@ -262,6 +265,11 @@ pub fn look_again() {
     }
 }
 
+/// Light runs round its edge; for the tests.
+pub fn flowing() -> bool {
+    current().is_some_and(|open| open.sheet.flowing())
+}
+
 pub fn close() {
     if let Some(open) = OPEN.take() {
         open.leave_key();
@@ -276,6 +284,11 @@ pub fn waving() -> bool {
 /// Tab, Enter and Esc in this window. True when `msg` is done with.
 pub fn takes(msg: &MSG) -> bool {
     current().is_some_and(|open| open.sheet.takes(msg))
+}
+
+/// Who plans the steps.
+fn company(s: &Settings) -> Option<&str> {
+    s.provider.as_deref()?.split(':').next()
 }
 
 /// How the window is drawn again.
@@ -431,11 +444,15 @@ impl Open {
         let focused = controls.focused();
         let there = FIELDS.map(|id| controls.get(id).is_some());
         let size = self.sheet.size();
+        let page = self.over.borrow().is_none().then(|| (self.tab.get(), made.part));
+        if self.turned.replace(page) != page && page.is_some() {
+            self.sheet.turns();
+        }
         match how.saved.and_then(|id| self.sheet.middle_of(id)) {
-            Some(from) => self.sheet.set_waving(made.page, false, Kind::Saved, from),
+            Some(from) => self.sheet.set_waving(made.page, None, Kind::Saved, from),
             None => {
                 self.sheet.end_wave();
-                self.sheet.set(made.page, false);
+                self.sheet.set(made.page, None);
             }
         }
         self.filling.set(true);
@@ -713,9 +730,14 @@ impl Open {
         if !kept {
             return false;
         }
-        self.form.replace(Form::new(&(self.host.settings)()));
+        let now = (self.host.settings)();
+        self.form.replace(Form::new(&now));
         // The page that asks is on its way.
-        !self.say_who_waits()
+        let used = !self.say_who_waits();
+        if used && company(&now) != company(&before) {
+            self.sheet.once();
+        }
+        used
     }
 
     /// Somebody in the settings was not agreed to: say so.
@@ -882,6 +904,7 @@ impl Open {
         {
             self.done.set(Done::Agreed);
             self.say(Ok(format!("Ready. {name} is in use.")));
+            self.sheet.once();
         }
         self.front();
         let focus = match self.next() {

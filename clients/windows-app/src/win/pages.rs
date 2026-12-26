@@ -168,8 +168,8 @@ impl Open {
         let page = consent_page::page(&view, pages.page(), self.first_time, &self.sheet.sizes(), work);
         self.sheet.guard(pages.page() == Page::Shares);
         match wave {
-            Some((kind, from)) => self.sheet.set_waving(page, false, kind, from),
-            None => self.sheet.set(page, false),
+            Some((kind, from)) => self.sheet.set_waving(page, None, kind, from),
+            None => self.sheet.set(page, None),
         }
         // A screen reader says the title when the page changes.
         if let Some(title) = view.blocks.first() {

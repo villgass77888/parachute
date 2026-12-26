@@ -143,26 +143,13 @@ pub fn pools(theme: Theme) -> [Pool; 5] {
     })
 }
 
-/// The warm light in the lower corner while something is live.
-pub fn warm(theme: Theme) -> Pool {
-    Pool {
-        paint: Glass::get(theme).leak_live,
-        centre: (1.0, 1.0),
-        radii: (0.45, 0.35),
-    }
-}
-
 /// The colour of a card at a place in it, both to 1, before sheen and grain.
-pub fn card_at(theme: Theme, live: bool, x: f32, y: f32) -> Rgb {
-    let warm = live.then(|| warm(theme));
-    pools(theme)
-        .into_iter()
-        .chain(warm)
-        .fold(Glass::get(theme).tint, |under, p| {
-            let d = ((x - p.centre.0) / p.radii.0).hypot((y - p.centre.1) / p.radii.1);
-            let alpha = (f32::from(p.paint.alpha) * fall(d)).round() as u16;
-            Paint { alpha, ..p.paint }.over(under)
-        })
+pub fn card_at(theme: Theme, x: f32, y: f32) -> Rgb {
+    pools(theme).into_iter().fold(Glass::get(theme).tint, |under, p| {
+        let d = ((x - p.centre.0) / p.radii.0).hypot((y - p.centre.1) / p.radii.1);
+        let alpha = (f32::from(p.paint.alpha) * fall(d)).round() as u16;
+        Paint { alpha, ..p.paint }.over(under)
+    })
 }
 
 /// How far the light reaches around a card, at 96 DPI.
@@ -204,11 +191,11 @@ pub enum Glow {
     /// #D1FAE5
     Mist,
     /// Only while something is live.
-    Ember,
+    Gold,
 }
 
 /// The light behind a card. All of it is blurred afterwards.
-pub fn halo(live: bool) -> Vec<Light> {
+pub fn halo() -> Vec<Light> {
     let ellipse = |of, percent, centre, radii, gone| Light::Ellipse {
         of,
         percent,
@@ -216,7 +203,7 @@ pub fn halo(live: bool) -> Vec<Light> {
         radii,
         gone,
     };
-    let mut all = vec![
+    vec![
         ellipse(Glow::Emerald, 80, (0.14, 0.12), (0.30, 0.26), 0.72),
         ellipse(Glow::Blue, 70, (0.62, 0.06), (0.36, 0.20), 1.0),
         ellipse(Glow::Violet, 65, (0.94, 0.55), (0.20, 0.34), 1.0),
@@ -234,12 +221,50 @@ pub fn halo(live: bool) -> Vec<Light> {
                 (1.0, Glow::Mist, 0),
             ],
         },
-    ];
-    if live {
-        // 6 % from the right and 8 % from the bottom.
-        all.push(ellipse(Glow::Ember, 70, (0.76, 0.77), (0.18, 0.15), 1.0));
-    }
-    all
+    ]
+}
+
+/// What comes on top of that while something is live: a quarter more of each,
+/// and gold near the corner at the bottom right.
+pub fn halo_live() -> Vec<Light> {
+    let more = |light| match light {
+        Light::Ellipse {
+            of,
+            percent,
+            centre,
+            radii,
+            gone,
+        } => Light::Ellipse {
+            of,
+            percent: percent / 4,
+            centre,
+            radii,
+            gone,
+        },
+        Light::Beam {
+            top,
+            width,
+            height,
+            degrees,
+            around,
+            stops,
+        } => Light::Beam {
+            top,
+            width,
+            height,
+            degrees,
+            around,
+            stops: stops.map(|(at, of, percent)| (at, of, percent / 4)),
+        },
+    };
+    let gold = Light::Ellipse {
+        of: Glow::Gold,
+        percent: 60,
+        centre: (0.76, 0.77),
+        radii: (0.18, 0.15),
+        gone: 1.0,
+    };
+    halo().into_iter().map(more).chain([gold]).collect()
 }
 
 impl Glow {
@@ -252,7 +277,7 @@ impl Glow {
             Glow::Violet => aurora(2),
             Glow::Magenta => aurora(3),
             Glow::Mist => Rgb(0xD1, 0xFA, 0xE5),
-            Glow::Ember => Rgb(0xE8, 0x69, 0x3C),
+            Glow::Gold => aurora(4),
         }
     }
 }
@@ -512,12 +537,19 @@ mod tests {
     }
 
     #[test]
-    fn ember_is_only_in_a_live_light() {
-        let ember = |live| {
-            let is = |l: &Light| matches!(l, Light::Ellipse { of: Glow::Ember, .. });
-            halo(live).iter().filter(|l| is(l)).count()
+    fn gold_is_only_in_a_live_light_and_that_is_not_much_more() {
+        let gold = |all: Vec<Light>| {
+            let is = |l: &&Light| matches!(l, Light::Ellipse { of: Glow::Gold, .. });
+            all.iter().filter(is).count()
         };
-        assert_eq!((ember(false), ember(true)), (0, 1));
+        assert_eq!((gold(halo()), gold(halo_live())), (0, 1));
+        let percent = |l: &Light| match l {
+            Light::Ellipse { percent, .. } => *percent,
+            Light::Beam { stops, .. } => stops.iter().map(|s| s.2).max().unwrap(),
+        };
+        for (rest, more) in halo().iter().zip(&halo_live()) {
+            assert!(percent(more) > 0 && percent(more) * 4 <= percent(rest), "{more:?}");
+        }
     }
 
     #[test]
@@ -530,12 +562,10 @@ mod tests {
         for theme in [Theme::Dark, Theme::Light] {
             // Only violet reaches the middle of the right edge that far down.
             let violet = pools(theme)[2];
-            let at = card_at(theme, false, 1.0, 0.72);
+            let at = card_at(theme, 1.0, 0.72);
             assert_ne!(at, Glass::get(theme).tint);
             let strong = fall((0.72 - violet.centre.1) / violet.radii.1);
             assert!(strong > 0.8, "{strong}");
-            assert_ne!(card_at(theme, true, 0.99, 0.99), card_at(theme, false, 0.99, 0.99));
-            assert_eq!(card_at(theme, true, 0.1, 0.1), card_at(theme, false, 0.1, 0.1));
         }
     }
 

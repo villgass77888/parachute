@@ -6,8 +6,8 @@
 mod picture;
 
 use freefall_windows_app::glass::{Device, Icon};
-use freefall_windows_app::layout::{Dot, Field, Font, Ink, Kind, Page, Part, Tone};
-use freefall_windows_app::motion::{Calm, Flags, Store};
+use freefall_windows_app::layout::{self, Dot, Field, Font, Ink, Kind, Page, Part, Tone};
+use freefall_windows_app::motion::{Calm, Flags, Newcomer, Store};
 use freefall_windows_app::theme::{Glass, Paint, Rgb, Skin, SystemColors, Theme, contrast};
 use freefall_windows_app::win::glass::{Brush, Card, Devices, Glowing, REACH, Shape, grain, plain_card};
 use freefall_windows_app::win::letters::{Fit, Letters};
@@ -17,6 +17,8 @@ use windows::Win32::Graphics::Direct2D::{ID2D1Brush, ID2D1DeviceContext};
 
 /// Of the cards here, at 96 DPI.
 const SIZE: (f32, f32) = (440.0, 300.0);
+const BOTH: [Theme; 2] = [Theme::Dark, Theme::Light];
+/// The light at rest, and what comes on top of it while something is live.
 const EVERY: [(Theme, bool); 4] = [
     (Theme::Dark, false),
     (Theme::Dark, true),
@@ -36,12 +38,11 @@ fn rgb([b, g, r, _]: [u8; 4]) -> Rgb {
     Rgb(r, g, b)
 }
 
-fn card(d: &Devices, theme: Theme, live: bool, dpi: u32) -> Picture {
+fn card(d: &Devices, theme: Theme, dpi: u32) -> Picture {
     let scale = |v: f32| (v * dpi as f32 / 96.0) as u32;
     let card = Card {
         shape: Shape([0.0, 0.0, SIZE.0, SIZE.1], 28.0),
         theme,
-        live,
         calm: false,
         alone: false,
     };
@@ -51,9 +52,9 @@ fn card(d: &Devices, theme: Theme, live: bool, dpi: u32) -> Picture {
 #[test]
 fn text_can_be_read_at_every_point_of_a_card() {
     for d in devices() {
-        for (theme, live) in EVERY {
+        for theme in BOTH {
             for dpi in [96, 144] {
-                let (g, p) = (Glass::get(theme), card(&d, theme, live, dpi));
+                let (g, p) = (Glass::get(theme), card(&d, theme, dpi));
                 assert_eq!(p.at(0, 0), [0; 4], "a corner is not part of it");
                 // No text is this near to the edge.
                 for y in 4..p.height - 4 {
@@ -66,7 +67,7 @@ fn text_can_be_read_at_every_point_of_a_card() {
                         assert_eq!(point[3], 255, "nothing shows through at {x} {y}");
                         for text in [g.text, g.muted] {
                             let c = contrast(text, rgb(point));
-                            assert!(c >= 4.5, "{theme:?} live {live} at {x} {y}: {c:.2} on {point:?}");
+                            assert!(c >= 4.5, "{theme:?} at {x} {y}: {c:.2} on {point:?}");
                         }
                     }
                 }
@@ -76,32 +77,26 @@ fn text_can_be_read_at_every_point_of_a_card() {
 }
 
 #[test]
-fn a_card_is_lit_from_one_corner_and_warm_only_while_live() {
+fn a_card_is_lit_from_one_corner() {
     for d in devices() {
-        for theme in [Theme::Dark, Theme::Light] {
-            let (still, live) = (card(&d, theme, false, 96), card(&d, theme, true, 96));
-            let (right, bottom) = (still.width - 40, still.height - 30);
-            let green = |p: [u8; 4]| i32::from(p[1]) - i32::from(p[2]);
-            let (lit, dim) = (green(still.at(40, 30)), green(still.at(right, bottom)));
+        for theme in BOTH {
+            let p = card(&d, theme, 96);
+            let green = |[_, g, r, _]: [u8; 4]| i32::from(g) - i32::from(r);
+            let (lit, dim) = (green(p.at(40, 30)), green(p.at(p.width - 40, p.height - 30)));
             // The light card has a white sheen over most of it.
             let more = if theme == Theme::Dark { 8 } else { 2 };
             assert!(lit >= dim + more, "{theme:?}: {lit} and {dim}");
-            assert!(
-                green(live.at(right, bottom)) + 8 < green(still.at(right, bottom)),
-                "{theme:?}"
-            );
-            assert_eq!(live.at(40, 100), still.at(40, 100), "{theme:?}");
         }
     }
 }
 
-fn light(d: &Devices, theme: Theme, live: bool, half: bool) -> Picture {
+fn light(d: &Devices, theme: Theme, more: bool, half: bool) -> Picture {
     let side = |v: f32| v as u32 + 2 * REACH as u32;
     let glow = Glowing {
         card: SIZE,
         radius: 28.0,
         theme,
-        live,
+        more,
         half,
     };
     Picture::draw(d, (side(SIZE.0), side(SIZE.1)), 96, |dc| glow.paint(dc))
@@ -121,7 +116,10 @@ fn the_light_is_around_the_card_and_never_on_it() {
                     }
                 }
             }
-            assert!(p.at(reach + 20, reach - 20)[3] > 40, "{theme:?}: it is there");
+            // What is live only adds light; the shadow is there already.
+            let least = if live { 4 } else { 40 };
+            let there = p.at(reach + 20, reach - 20)[3];
+            assert!(there > least, "{theme:?} live {live}: {there}");
             // It ends before its window does: no straight edge is seen.
             let (right, bottom) = (p.width - 1, p.height - 1);
             let edge = (0..=right).flat_map(|x| [(x, 0), (x, bottom)]);
@@ -258,7 +256,6 @@ fn one_of_each() -> Vec<Part> {
         (Kind::Tile(Icon::Key, Tone::Off), "", [32, 32]),
         (Kind::Dashes(1, 4), "", [160, 4]),
         (Kind::Time(400), "", [160, 4]),
-        (Kind::Working, "", [160, 3]),
         (Kind::Orb(true), "", [32, 32]),
         (Kind::Orb(false), "", [32, 32]),
         (Kind::Bars(vec![0, 90, 255, 40]), "", [24, 28]),
@@ -321,6 +318,112 @@ fn kept(d: &Devices, letters: &Letters, skin: &Skin, part: &Part, state: State, 
         };
         painter.paint(&page.parts, &[state])
     })
+}
+
+/// What says who gets something, and what is typed into, is there at once;
+/// the rest comes in, and ends exactly where it belongs.
+#[test]
+fn a_page_flows_in_and_what_matters_is_there_from_the_first_frame() {
+    let letters = Letters::new().unwrap();
+    let make = |id: i32, kind: Kind, text: &str, at: [i32; 4]| Part {
+        id,
+        kind,
+        text: text.into(),
+        name: text.into(),
+        at,
+        on: false,
+        off: false,
+    };
+    let field = Field {
+        large: false,
+        secret: false,
+        hint: "Type here".into(),
+        room: 0,
+    };
+    let steady = [
+        make(layout::PLAIN, Kind::Strip, "", [10, 10, 280, 40]),
+        make(
+            layout::PLAIN,
+            Kind::Text(Font::Body, Ink::Text),
+            "It goes to OpenAI.",
+            [20, 20, 200, 20],
+        ),
+        make(300, Kind::Field(field), "Name", [10, 60, 280, 40]),
+        make(
+            layout::PLAIN,
+            Kind::Text(Font::Sub, Ink::Muted),
+            "Nothing is sent.",
+            [10, 102, 200, 16],
+        ),
+    ];
+    let comes = [
+        make(
+            layout::PLAIN,
+            Kind::Text(Font::Title, Ink::Text),
+            "Models",
+            [10, 120, 200, 28],
+        ),
+        make(301, Kind::Main(None), "Use it", [10, 150, 120, 40]),
+    ];
+    let parts = [&steady[..], &comes[..]].concat();
+    let states = vec![State::default(); parts.len()];
+    let shown = |p: &Picture, at: [i32; 4]| {
+        let [x, y, w, h] = at.map(|v| v as usize);
+        (y..y + h)
+            .flat_map(|y| (x..x + w).map(move |x| (x, y)))
+            .map(|(x, y)| p.at(x, y))
+            .collect::<Vec<_>>()
+    };
+    for d in devices() {
+        let skin = Skin::new(Theme::Dark, None);
+        let draw = |store: Option<&Store>| {
+            Picture::draw(&d, (300, 210), 96, |dc| {
+                let card = Shape([0.0, 0.0, 300.0, 210.0], 0.0);
+                let painter = Painter {
+                    dc,
+                    letters: &letters,
+                    skin: &skin,
+                    card,
+                    clock: Some(0.0),
+                    store,
+                };
+                painter.paint(&parts, &states)
+            })
+        };
+        let flags = Flags {
+            moving_light: true,
+            ..Flags::default()
+        };
+        let there = draw(None);
+        let mut store = Store::default();
+        let new: Vec<Newcomer> = parts
+            .iter()
+            .map(|p| Newcomer {
+                id: p.id,
+                at: p.at,
+                steady: layout::steady(p, &parts),
+            })
+            .collect();
+        store.aim(&truths(&parts, &states, None), None, flags, Calm::Full);
+        store.enter(&new);
+        let first = draw(Some(&store));
+        for p in &steady {
+            assert!(shown(&first, p.at) == shown(&there, p.at), "{:?} {:?}", d.kind, p.kind);
+        }
+        for p in &comes {
+            let solid = |p: &Picture, at| shown(p, at).iter().map(|v| u32::from(v[3])).sum::<u32>();
+            assert!(solid(&first, p.at) * 4 < solid(&there, p.at), "{:?} comes in", p.kind);
+        }
+        for _ in 0..12 {
+            store.step(1.0 / 60.0);
+        }
+        let between = draw(Some(&store));
+        assert!(between.points != first.points && between.points != there.points);
+        for _ in 0..120 {
+            store.step(1.0 / 60.0);
+        }
+        assert!(draw(Some(&store)).points == there.points, "{:?}", d.kind);
+    }
 }
 
 #[test]

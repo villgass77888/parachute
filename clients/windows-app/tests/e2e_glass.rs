@@ -157,7 +157,6 @@ fn a_card_and_its_light_are_in_no_frame_and_the_light_takes_nothing() {
     let frost = Card {
         shape: Shape([0.0, 0.0, CARD[2] as f32, CARD[3] as f32], 28.0),
         theme: Theme::Dark,
-        live: true,
         calm: false,
         alone: false,
     };
@@ -168,10 +167,11 @@ fn a_card_and_its_light_are_in_no_frame_and_the_light_takes_nothing() {
         card: (0.0, 0.0),
         radius: 28.0,
         theme: Theme::Dark,
-        live: true,
+        more: false,
         half: false,
     };
     halo.follow(CARD, 96, glow).unwrap();
+    halo.live(true, false, false).unwrap();
     halo.show(true);
     show(card.hwnd);
     // SAFETY: a window of this thread.

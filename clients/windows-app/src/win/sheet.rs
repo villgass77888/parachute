@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap1, ID2D1DeviceContext};
+use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Graphics::Gdi::{RDW_NOCHILDREN, RDW_VALIDATE, RedrawWindow, ScreenToClient};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -20,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_CLIPCHILDREN, WS_POPUP, WS_SYSMENU, WindowFromPoint,
 };
 
+use super::aurora::border;
 use super::controls::{self, Controls, GlassStyle};
 use super::glass::{self, Card, Devices, Glowing, Halo, Shape, Surface, grain, plain_card};
 use super::letters::Letters;
@@ -29,9 +31,10 @@ use super::parts::{Painter, Sizes, State, truths};
 use super::pill;
 use super::wave::Pictures;
 use super::window::Window;
+use crate::aurora::{self, Aurora, End, Mode, Way};
 use crate::glass::Look;
 use crate::layout::{self, Page, Part};
-use crate::motion::{Calm, Flags, Store};
+use crate::motion::{Calm, Flags, Newcomer, Store};
 use crate::theme::{Skin, SystemColors, Theme, scale};
 use crate::wave::{self, Kind, Wave};
 
@@ -40,7 +43,8 @@ pub const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_POPUP.0 | WS_SYSMENU.0 | WS_CLIP
 
 /// Of the timer that lets lights move.
 const BEAT: usize = 0xBEA7;
-const BEAT_MS: u32 = 33;
+/// Two ticks of the clock of Windows: about 30 pictures a second.
+const BEAT_MS: u32 = 30;
 /// Of the timer that a wave runs on. Not one frame right after the other:
 /// Windows would give nobody else on this thread a paint or a timer.
 const WAVE: usize = 0xBEA8;
@@ -141,7 +145,6 @@ const BACK: f32 = 0.1;
 struct Shown {
     page: Page,
     states: Vec<State>,
-    live: bool,
     clock: Option<f32>,
 }
 
@@ -185,16 +188,27 @@ pub struct Sheet {
     clothes: RefCell<Clothes>,
     page: RefCell<Page>,
     dpi: Cell<u32>,
-    /// Something listens or works: the light is warm.
-    live: Cell<bool>,
-    /// Since when lights move.
+    /// Something listens or works.
+    live: Cell<Option<Mode>>,
+    /// Since when it does, where lights may move.
     clock: Cell<Option<Instant>>,
+    /// The light on the edge while something does, when it was last moved on,
+    /// and whether there is any that moves.
+    aurora: RefCell<Aurora>,
+    flowed: Cell<Option<Instant>>,
+    flows: Cell<bool>,
+    /// What goes on ends like this.
+    end: Cell<End>,
+    /// The timer [`BEAT`] runs, each so many milliseconds.
+    beats: Cell<Option<u32>>,
     wave: RefCell<Option<Running>>,
     /// What it showed, a moment ago.
     kept: RefCell<Option<(Instant, Shown)>>,
     appeared: Cell<Option<Instant>>,
     /// What is on its way. A new one has everything where it goes.
     store: RefCell<Store>,
+    /// Another page has come, and this is what was on the one before.
+    turned: RefCell<Option<Vec<Part>>>,
     /// The last frame.
     last: Cell<Option<Instant>>,
     /// The timer [`MOVE`] runs.
@@ -217,6 +231,20 @@ fn presses(msg: &MSG, typed: bool) -> bool {
         WM_KEYDOWN => key(&[VK_RETURN]) || !typed && key(&[VK_SPACE, VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN]),
         _ => false,
     }
+}
+
+/// The parts of a page that has come. What was there before, just so, stays.
+fn newcomers(parts: &[Part], before: &[Part]) -> Vec<Newcomer> {
+    let was_there = |part: &Part| {
+        let same = |b: &Part| (b.id, b.at, &b.kind, &b.text) == (part.id, part.at, &part.kind, &part.text);
+        before.iter().any(same)
+    };
+    let new = |part: &Part| Newcomer {
+        id: part.id,
+        at: part.at,
+        steady: layout::steady(part, parts) || was_there(part),
+    };
+    parts.iter().map(new).collect()
 }
 
 fn clothes(devices: &Devices) -> Result<Clothes, String> {
@@ -249,12 +277,18 @@ impl Sheet {
                 parts: Vec::new(),
             }),
             dpi: Cell::new(dpi),
-            live: Cell::new(false),
+            live: Cell::new(None),
             clock: Cell::new(None),
+            aurora: RefCell::default(),
+            flowed: Cell::new(None),
+            flows: Cell::new(false),
+            end: Cell::default(),
+            beats: Cell::new(None),
             wave: RefCell::new(None),
             kept: RefCell::new(None),
             appeared: Cell::new(None),
             store: RefCell::default(),
+            turned: RefCell::default(),
             last: Cell::new(None),
             moves: Cell::new(false),
             calm: Cell::new(None),
@@ -426,6 +460,9 @@ impl Sheet {
                 store.tap(id);
             }
             store.aim(&truths, at, flags(), self.calm_now());
+            if let Some(before) = self.turned.take() {
+                store.enter(&newcomers(&page.parts, &before));
+            }
             store.step(since)
         };
         if !moves {
@@ -454,13 +491,54 @@ impl Sheet {
     }
 
     /// It shows just this already.
-    pub fn shows(&self, page: &Page, live: bool) -> bool {
+    pub fn shows(&self, page: &Page, live: Option<Mode>) -> bool {
         self.live.get() == live && *self.page.borrow() == *page
     }
 
-    /// What is in the window now. Place it when its size changed.
-    pub fn set(&self, page: Page, live: bool) {
+    /// The page that is set next is another one: it flows in.
+    pub fn turns(&self) {
+        // SAFETY: our own window.
+        if unsafe { IsWindowVisible(self.window.hwnd) }.as_bool() {
+            self.turned.replace(Some(self.page.borrow().parts.clone()));
+        }
+    }
+
+    /// What goes on in it was done when it ends next, and not stopped. Say it
+    /// before the page is set.
+    pub fn is_done(&self) {
+        self.end.set(End::Done);
+    }
+
+    /// A step is done, or an answer has come: all of the light, for a moment.
+    pub fn spur(&self) {
+        self.aurora.borrow_mut().spur();
+    }
+
+    /// Light runs round the edge once: something has come into use. Not in a
+    /// low window, where the words about who receives something are in its way.
+    pub fn once(&self) {
+        if layout::under_light(&self.page.borrow(), aurora::REACH as i32) {
+            return;
+        }
+        self.aurora.borrow_mut().once();
+        self.flows.set(true);
+        self.follow();
+        self.repaint();
+    }
+
+    fn lives(&self, live: Option<Mode>) {
+        let end = self.end.take();
         self.live.set(live);
+        let mut aurora = self.aurora.borrow_mut();
+        match live {
+            Some(mode) => aurora.begin(mode),
+            None => aurora.end(end),
+        }
+    }
+
+    /// What is in the window now. Place it when its size changed.
+    pub fn set(&self, page: Page, live: Option<Mode>) {
+        self.lives(live);
         self.controls.show(&page);
         if let Some(running) = self.wave.borrow_mut().as_mut() {
             running.stale = true;
@@ -483,10 +561,16 @@ impl Sheet {
                 *bars = levels[levels.len() - n..].to_vec();
             }
         }
+        self.loud(levels);
         if let Some(running) = self.wave.borrow_mut().as_mut() {
             running.stale = true;
         }
         self.repaint();
+    }
+
+    fn loud(&self, levels: &[u8]) {
+        let last = levels.last().map_or(0.0, |level| f32::from(*level) / 255.0);
+        self.aurora.borrow_mut().hear(last);
     }
 
     fn shown(&self) -> Shown {
@@ -494,7 +578,6 @@ impl Sheet {
         Shown {
             states: self.controls.stand_ins(&page, self.under().map(|u| u.0)),
             page,
-            live: self.live.get(),
             clock: self.clock.get().map(|since| since.elapsed().as_secs_f32()),
         }
     }
@@ -520,7 +603,7 @@ impl Sheet {
 
     /// [`Sheet::set`], and light crosses the window from `from`, where it
     /// happened. All that is new is there at once, as without it.
-    pub fn set_waving(&self, page: Page, live: bool, kind: Kind, from: (i32, i32)) {
+    pub fn set_waving(&self, page: Page, live: Option<Mode>, kind: Kind, from: (i32, i32)) {
         let kept = self.kept.take().filter(|(at, _)| at.elapsed() < KEPT);
         if !self.may_wave() {
             return self.set(page, live);
@@ -538,6 +621,7 @@ impl Sheet {
         }));
         // What moves goes on from where the wave leaves it.
         self.rest();
+        self.turned.take();
         // SAFETY: our own window and timer.
         unsafe { SetTimer(Some(self.window.hwnd), WAVE, WAVE_MS, None) };
         self.set(page, live);
@@ -604,10 +688,18 @@ impl Sheet {
     }
 
     /// What is in a window that has no controls at all: the parts are only
-    /// painted. True when the picture is there. `live`: something listens.
-    pub fn set_painted(&self, page: Page, states: Vec<State>, live: bool) -> bool {
-        if self.live.replace(live) != live {
+    /// painted. True when the picture is there.
+    pub fn set_painted(&self, page: Page, states: Vec<State>, live: Option<Mode>) -> bool {
+        if self.live.get() != live {
+            self.lives(live);
             self.follow();
+        }
+        let levels = page.parts.iter().find_map(|p| match &p.kind {
+            layout::Kind::Bars(levels) => Some(levels),
+            _ => None,
+        });
+        if let Some(levels) = levels {
+            self.loud(levels);
         }
         self.states.replace(Some(states));
         self.page.replace(page);
@@ -638,7 +730,8 @@ impl Sheet {
         self.appeared.set(Some(Instant::now()));
         if self.clothes.borrow().lively && glass::wave_wanted() {
             // Made now, so that the first wave does not stumble.
-            let _ = self.devices.borrow().wave();
+            let devices = self.devices.borrow();
+            let _ = (devices.wave(), devices.aurora());
         }
         if glass::moves() {
             if let Some(surface) = self.surface.borrow().as_ref() {
@@ -674,15 +767,22 @@ impl Sheet {
 
     /// Lights move only in a window that is there.
     fn keep_time(&self, there: bool) {
-        let wanted = there && self.live.get() && self.clothes.borrow().lively;
-        if wanted == self.clock.get().is_some() {
+        let there = there && self.clothes.borrow().lively;
+        let live = there && self.live.get().is_some();
+        if live != self.clock.get().is_some() {
+            self.clock.set(live.then(Instant::now));
+        }
+        // What goes on is over, but its light is not gone yet.
+        let wanted = live || there && self.flows.get();
+        let brisk = self.flows.get() && self.aurora.borrow().brisk();
+        let every = wanted.then_some(if brisk { WAVE_MS } else { BEAT_MS });
+        if every == self.beats.replace(every) {
             return;
         }
-        self.clock.set(wanted.then(Instant::now));
         // SAFETY: our own window and timer.
         unsafe {
-            if wanted {
-                SetTimer(Some(self.window.hwnd), BEAT, BEAT_MS, None);
+            if let Some(every) = every {
+                SetTimer(Some(self.window.hwnd), BEAT, every, None);
             } else {
                 let _ = KillTimer(Some(self.window.hwnd), BEAT);
             }
@@ -697,6 +797,9 @@ impl Sheet {
         if !there {
             self.end_wave();
             self.rest();
+            self.turned.take();
+            self.aurora.borrow_mut().put_out();
+            self.flows.set(false);
         }
         let Ok(mut halo) = self.halo.try_borrow_mut() else {
             return;
@@ -711,19 +814,91 @@ impl Sheet {
                 card: (0.0, 0.0),
                 radius: self.form.radius as f32,
                 theme: self.clothes.borrow().theme,
-                live: self.live.get(),
+                more: false,
                 half: self.form.half,
             };
             let at = [r.left, r.top, r.right - r.left, r.bottom - r.top];
             if let Err(e) = halo.follow(at, self.dpi.get(), glow) {
                 eprintln!("light: {e}");
             }
+            self.light_lives(halo);
+        } else {
+            halo.put_out();
         }
         halo.show(there);
     }
 
+    /// How lights that run by themselves are painted here now. Never ask while
+    /// the question itself is being painted.
+    fn way(&self) -> Way {
+        let clothes = self.clothes.borrow();
+        aurora::way(
+            clothes.look,
+            clothes.lively,
+            flags(),
+            self.guarded.get(),
+            self.live.get(),
+        )
+    }
+
+    /// The light around the window knows whether something goes on in it.
+    fn light_lives(&self, halo: &mut Halo) {
+        // SAFETY: our own window. What nobody sees lights up when it is shown.
+        if !unsafe { IsWindowVisible(self.window.hwnd) }.as_bool() {
+            return;
+        }
+        let live = self.live.get();
+        if live.is_none() && halo.lit() == (0.0, false) {
+            return;
+        }
+        let moves = self.way() == Way::Flows;
+        if let Err(e) = halo.live(live.is_some(), moves, live == Some(Mode::Working)) {
+            eprintln!("light: {e}");
+        }
+    }
+
+    /// The light on the edge, one frame further.
+    fn flow(&self) -> (Way, Option<aurora::Shown>) {
+        if self.aurora.borrow().idle() {
+            self.flowed.set(None);
+            self.flows.set(false);
+            return (Way::Never, None);
+        }
+        let way = self.way();
+        let now = Instant::now();
+        let since = self
+            .flowed
+            .replace(Some(now))
+            .map_or(0.0, |last| (now - last).as_secs_f32());
+        let mut aurora = self.aurora.borrow_mut();
+        let shown = match way {
+            Way::Flows => {
+                aurora.light_up();
+                self.flows.set(aurora.step(since));
+                aurora.now()
+            }
+            _ => {
+                aurora.put_out();
+                self.flows.set(false);
+                aurora.mode().filter(|_| way != Way::Never).map(aurora::Shown::still)
+            }
+        };
+        (way, shown)
+    }
+
+    /// Some light still flows round its edge; for the tests.
+    pub fn flowing(&self) -> bool {
+        self.flows.get()
+    }
+
+    /// How much of the light around it is there because something goes on in
+    /// it, and whether that breathes; for the tests.
+    pub fn halo_lit(&self) -> Option<(f32, bool)> {
+        self.halo.borrow().as_ref().map(Halo::lit)
+    }
+
     /// The card itself, `w` wide and `h` high.
-    fn card(&self, dc: &ID2D1DeviceContext, (w, h): (f32, f32), radius: f32, live: bool) -> windows::core::Result<()> {
+    fn card(&self, dc: &ID2D1DeviceContext, (w, h): (f32, f32), radius: f32) -> windows::core::Result<()> {
         let mut noise = self.noise.borrow_mut();
         let noise = match noise.as_ref() {
             Some(noise) => noise,
@@ -732,15 +907,15 @@ impl Sheet {
         let card = Card {
             shape: Shape([0.0, 0.0, w, h], radius),
             theme: self.clothes.borrow().theme,
-            live,
             calm: self.form.half,
             alone: self.halo.borrow().is_none(),
         };
         card.paint(dc, noise)
     }
 
-    /// One frame of the wave. False when there is none, or no more.
-    fn draw_wave(&self, surface: &Surface) -> windows::core::Result<bool> {
+    /// One frame of the wave, and `light` over it. False when there is none, or
+    /// no more.
+    fn draw_wave(&self, surface: &Surface, light: Option<&aurora::Block>) -> windows::core::Result<bool> {
         let mut running = self.wave.borrow_mut();
         let Some(running) = running.as_mut() else {
             return Ok(false);
@@ -757,8 +932,8 @@ impl Sheet {
         let radius = self.form.radius as f32;
         let paint = |dc: &ID2D1DeviceContext, shown: &Shown| {
             // The corners too: the shader cuts them.
-            self.card(dc, size, 0.0, shown.live)?;
-            self.card(dc, size, radius, shown.live)?;
+            self.card(dc, size, 0.0)?;
+            self.card(dc, size, radius)?;
             let painter = Painter {
                 dc,
                 letters: &self.letters,
@@ -783,7 +958,6 @@ impl Sheet {
             let new = Shown {
                 page: page.clone(),
                 states: self.controls.stand_ins(&page, self.under().map(|u| u.0)),
-                live: self.live.get(),
                 clock: self.clock.get().map(|_| 0.0),
             };
             pictures.paint(dc, 1, |dc| paint(dc, &new))?;
@@ -796,7 +970,13 @@ impl Sheet {
             clothes.theme,
             &clothes.skin.glass.prism,
         );
-        surface.wave_frame(|onto| pass.draw(onto, &pictures, &block))?;
+        surface.wave_frame(|onto| {
+            pass.draw(onto, &pictures, &block)?;
+            match devices.aurora().zip(light) {
+                Some((pass, light)) => pass.draw(onto, surface.pixels(), light),
+                None => Ok(()),
+            }
+        })?;
         running.pictures = Some(pictures);
         Ok(true)
     }
@@ -811,7 +991,23 @@ impl Sheet {
             }
             None => surface.insert(Surface::new(&self.devices.borrow(), self.window.hwnd, size, dpi)?),
         };
-        match self.draw_wave(surface) {
+        let (way, shown) = self.flow();
+        // SAFETY: our own window.
+        self.keep_time(unsafe { IsWindowVisible(self.window.hwnd) }.as_bool());
+        if let Ok(mut halo) = self.halo.try_borrow_mut()
+            && let Some(halo) = halo.as_mut()
+        {
+            self.light_lives(halo);
+        }
+        let (theme, radius) = (self.clothes.borrow().theme, self.form.radius as f32);
+        let devices = self.devices.borrow().clone();
+        // On a pill one brush is enough.
+        let round = 2 * self.form.radius >= self.page.borrow().size.1;
+        let pass = devices.aurora().filter(|_| way == Way::Flows && !round);
+        let block = shown
+            .filter(|_| pass.is_some())
+            .map(|shown| shown.block(surface.pixels(), dpi as f32 / 96.0, radius, theme));
+        match self.draw_wave(surface, block.as_ref()) {
             Ok(true) => {
                 self.fade();
                 return Ok(());
@@ -830,22 +1026,32 @@ impl Sheet {
             self.go_on(&page, &states, under.map(|u| u.1));
         }
         let store = self.store.borrow();
-        surface.frame(|dc| {
+        let pixels = surface.pixels();
+        let over = pass
+            .zip(block)
+            .map(|(pass, block)| move |onto: &ID3D11Texture2D| pass.draw(onto, pixels, &block));
+        let edge = shown.filter(|_| over.is_none());
+        let draw = |dc: &ID2D1DeviceContext| {
             let (w, h) = (page.size.0 as f32, page.size.1 as f32);
+            let card = Shape([0.0, 0.0, w, h], radius);
             match &clothes.system {
                 Some(colors) => plain_card(dc, [0.0, 0.0, w, h], colors)?,
-                None => self.card(dc, (w, h), self.form.radius as f32, self.live.get())?,
+                None => self.card(dc, (w, h), radius)?,
+            }
+            if let Some(edge) = &edge {
+                border(dc, card, edge, theme, way != Way::Line)?;
             }
             let painter = Painter {
                 dc,
                 letters: &self.letters,
                 skin: &clothes.skin,
-                card: Shape([0.0, 0.0, w, h], self.form.radius as f32),
+                card,
                 clock: self.clock.get().map(|since| since.elapsed().as_secs_f32()),
                 store: moving.then_some(&*store),
             };
             painter.paint(&page.parts, &states)
-        })
+        };
+        surface.frame_under(draw, over)
     }
 
     /// Answer WM_PAINT. False when there is no picture.
@@ -869,6 +1075,10 @@ impl Sheet {
             return false;
         };
         self.devices.replace(devices);
+        // Another device may be able to do less.
+        if let Ok(new) = clothes(&self.devices.borrow()) {
+            self.clothes.replace(new);
+        }
         self.light();
         self.follow();
         if let Err(e) = self.draw() {

@@ -193,9 +193,6 @@ fn arrange(view: &View, now: &Now, m: &dyn Measure, compact: bool, answer_most: 
     f.y += 36;
     f.gap(20);
 
-    if view.busy {
-        f.put(PLAIN, Kind::Working, "", [0, 0, WIDTH, 3]);
-    }
     if view.busy || view.hears.is_some() {
         f.text(STATE, Font::Title, Ink::Text, &view.state);
         f.gap(12);

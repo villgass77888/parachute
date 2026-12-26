@@ -239,7 +239,6 @@ pub struct Glass {
     pub edge: Paint,
     pub edge_top: Paint,
     pub dash: Paint,
-    pub leak_live: Paint,
     /// The light under the pointer.
     pub light: Paint,
     pub sheen: Paint,
@@ -347,7 +346,6 @@ impl Glass {
             edge: paint("edge")?,
             edge_top: paint("edge_top")?,
             dash: paint("dash")?,
-            leak_live: paint("leak_live")?,
             light: paint("light")?,
             sheen: paint("sheen")?,
             grain: paint("grain")?,
@@ -525,7 +523,6 @@ impl Skin {
                 tile_stop: none,
                 tile_plain: none,
                 edge_top: none,
-                leak_live: none,
                 light: none,
                 sheen: none,
                 on_primary: [none, none],
@@ -708,11 +705,9 @@ mod tests {
             let places = (0..grid * grid).map(|n| (at(n % grid), at(n / grid)));
             let mut cards = Vec::new();
             for (x, y) in places {
-                for live in [false, true] {
-                    let card = crate::glass::card_at(theme, live, x, y);
-                    for card in [card, g.sheen.over(card)] {
-                        cards.extend([card, g.light.over(card)]);
-                    }
+                let card = crate::glass::card_at(theme, x, y);
+                for card in [card, g.sheen.over(card)] {
+                    cards.extend([card, g.light.over(card)]);
                 }
             }
             let mut fills = cards.clone();
@@ -763,6 +758,24 @@ mod tests {
                                 check("muted on a press", mix(g.muted, g.text, strong), lit);
                             }
                         }
+                    }
+                }
+            }
+            // The aurora where words begin. It lies on them too, also while
+            // there is light at the pointer.
+            let cap = f64::from(crate::aurora::cap(theme));
+            for (x, y) in (0..grid * grid).map(|n| (at(n % grid), at(n / grid))) {
+                let card = crate::glass::card_at(theme, x, y);
+                let plain = [card, g.sheen.over(card), g.strip, g.well];
+                for ground in plain.into_iter().chain(plain.map(|c| g.light.over(c))) {
+                    for color in g.aurora.map(|p| p.rgb).into_iter().chain([g.prism.crest]) {
+                        let lit = |of| with(color, cap, of);
+                        check("text under the aurora", lit(g.text), lit(ground));
+                        check("muted under the aurora", lit(g.muted), lit(ground));
+                        check("emerald under the aurora", lit(g.emerald_text), lit(ground));
+                        check("ember under the aurora", lit(g.ember_text), lit(ground));
+                        check("waiting under the aurora", lit(g.waiting_text), lit(ground));
+                        check("stopped under the aurora", lit(g.stopped_text), lit(ground));
                     }
                 }
             }

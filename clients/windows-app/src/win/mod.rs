@@ -3,6 +3,7 @@
 
 mod app;
 pub mod ask_box;
+pub mod aurora;
 pub mod autostart;
 pub mod controls;
 pub mod cred_manager;

@@ -20,6 +20,7 @@ use windows::core::{PCWSTR, w};
 use super::parts::State;
 use super::sheet::{self, Form, Sheet};
 use super::window::{self, Spec};
+use crate::aurora::Mode;
 use crate::glass::Icon;
 use crate::layout::{BAR_STEP, Flow, Font, Ink, Kind, Measure, PLAIN, Page};
 use crate::shell::Event;
@@ -242,7 +243,8 @@ impl Open {
             ..State::default()
         };
         let states = page.parts.iter().map(|p| state(p.id)).collect();
-        self.sheet.set_painted(page, states, self.listens.get())
+        self.sheet
+            .set_painted(page, states, self.listens.get().then_some(Mode::Listening))
     }
 
     /// The same while it is on the screen: one that can no longer be seen goes,
