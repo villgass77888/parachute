@@ -471,6 +471,17 @@ impl Lively {
         }
     }
 
+    /// Enter pressed it: a short dip, and light from its middle.
+    fn tap(&mut self) {
+        if self.truth.off || !self.truth.react.lights() {
+            return;
+        }
+        let [x, y, w, h] = floats(self.truth.at);
+        self.press = Some((Track::new(PRESS_LONG, 0.0), (x + w / 2.0, y + h / 2.0)));
+        self.glow.turn(true);
+        self.down.v = TAP;
+    }
+
     fn darken(&mut self) {
         self.press = None;
         self.glow = Envelope::at(false);
@@ -549,6 +560,19 @@ impl Lively {
         self.down.x.clamp(0.0, 1.0)
     }
 
+    /// How much of `text` is in its muted words: the light of a press would
+    /// make them hard to read.
+    pub fn words(&self) -> f32 {
+        let ring = self.ring().map_or(0.0, |ring| ring.strength);
+        self.bright().max(self.pressed()).max(ring)
+    }
+
+    /// How much of the light of a press is in its body. One that is chosen has
+    /// a ground of its own, and only its rim lights.
+    pub fn body(&self) -> f32 {
+        1.0 - self.chosen()
+    }
+
     /// How much of what a chosen one wears it wears.
     pub fn chosen(&self) -> f32 {
         self.on.x.clamp(0.0, 1.0)
@@ -586,7 +610,11 @@ impl Lively {
     pub fn knob(&self) -> Knob {
         let (k, v) = self.place_of_on();
         let down = if self.moves() { self.down.x } else { 0.0 };
-        Knob::new(self.truth.at, k, v, down)
+        Knob {
+            // Its colours may fade where it does not travel.
+            on: self.chosen(),
+            ..Knob::new(self.truth.at, k, v, down)
+        }
     }
 
     /// The radius of the dot in the round mark of a row.
@@ -665,6 +693,9 @@ fn squash([_, _, w, h]: Place, over: f32, down: f32) -> (f32, f32) {
     };
     (size(0.045, w), size(0.025, h))
 }
+
+/// So fast a part goes down when Enter presses it: about half of the way.
+const TAP: f32 = 25.0;
 
 /// How long the light of a press lasts, and from when on it fades.
 const PRESS_LONG: f32 = 0.52;
@@ -1109,6 +1140,14 @@ impl Store {
         }
         if self.allowed.calm == Calm::Still {
             self.settle();
+        }
+    }
+
+    /// Enter pressed this part. Whether that may show, `aim` says after it.
+    pub fn tap(&mut self, id: i32) {
+        if let Some((_, part)) = self.parts.iter_mut().find(|(of, _)| *of == id) {
+            part.tap();
+            self.awake = true;
         }
     }
 
@@ -1754,6 +1793,7 @@ mod tests {
                 let [one, two, three] = [1, 2, 3].map(|id| store.of(id).unwrap());
                 let way = |x: f32| if on { x } else { 1.0 - x };
                 let fills = [one.bright(), one.pressed(), two.chosen(), three.knob().on];
+                assert_eq!(three.knob().on, two.chosen(), "it fades as well");
                 assert!(fills[2..].iter().all(|x| way(*x) >= last || !moves));
                 assert!(two.bright() >= 0.0 && two.bright() <= 1.0);
                 assert_eq!((one.squash(), two.squash()), ((1.0, 1.0), (1.0, 1.0)));
@@ -1887,6 +1927,61 @@ mod tests {
         let (long, back) = dip(&mut store, 60);
         assert!((0.2..0.8).contains(&tap), "{tap}");
         assert!(long > 0.95 && (-0.131..=-0.12).contains(&back), "{long} {back}");
+    }
+
+    #[test]
+    fn enter_presses_as_a_tap_does_from_the_middle() {
+        let mut store = Store::default();
+        aim(&mut store, &[button(1)]);
+        rest(&mut store);
+        store.tap(1);
+        aim(&mut store, &[button(1)]);
+        let ring = store.of(1).unwrap().ring().unwrap();
+        let [x, y, w, h] = floats(button(1).at);
+        assert_eq!(ring.from, (x + w / 2.0, y + h / 2.0));
+        let (mut most, mut glow) = (0.0_f32, 0.0_f32);
+        while store.step(0.004) {
+            let part = store.of(1).unwrap();
+            (most, glow) = (most.max(part.pressed()), glow.max(part.glow.value()));
+        }
+        assert!((0.3..0.7).contains(&most), "{most}");
+        assert_eq!(glow, 1.0);
+        assert_eq!(store.of(1).unwrap().ring(), None, "and it ends");
+
+        // Not where all is still, not what cannot be used, not what is gone.
+        store.tap(1);
+        store.aim(&[button(1)], None, LIT, Calm::Still);
+        assert!(!store.step(FRAME) && store.of(1).unwrap().ring().is_none());
+        let off = Truth { off: true, ..button(1) };
+        aim(&mut store, &[off]);
+        rest(&mut store);
+        store.tap(1);
+        aim(&mut store, &[off]);
+        assert!(!store.step(FRAME));
+        store.tap(77);
+    }
+
+    #[test]
+    fn words_are_bright_as_long_as_the_light_of_a_press_is_there() {
+        let mut store = Store::default();
+        aim(&mut store, &[button(1)]);
+        rest(&mut store);
+        // By the space bar: the pointer is somewhere else.
+        aim(
+            &mut store,
+            &[Truth {
+                down: true,
+                ..button(1)
+            }],
+        );
+        store.step(FRAME);
+        aim(&mut store, &[button(1)]);
+        while store.step(FRAME) {
+            let part = store.of(1).unwrap();
+            assert!(part.ring().is_none_or(|ring| part.words() >= ring.strength));
+            assert!(part.words() >= part.bright());
+        }
+        assert_eq!(store.of(1).unwrap().words(), 0.0);
     }
 
     #[test]

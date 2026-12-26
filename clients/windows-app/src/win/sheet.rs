@@ -29,7 +29,7 @@ use super::parts::{Painter, Sizes, State, truths};
 use super::pill;
 use super::wave::Pictures;
 use super::window::Window;
-use crate::glass::{Device, Look};
+use crate::glass::Look;
 use crate::layout::{self, Page, Part};
 use crate::motion::{Calm, Flags, Store};
 use crate::theme::{Skin, SystemColors, Theme, scale};
@@ -227,8 +227,7 @@ fn clothes(devices: &Devices) -> Result<Clothes, String> {
         skin: Skin::new(theme, system),
         system,
         look: crate::glass::look(&facts).ok_or("this computer cannot draw the window")?,
-        // It costs too much without a graphics card, and over a network.
-        lively: facts.animations && !facts.battery_saver && !facts.remote && devices.kind == Device::Hardware,
+        lively: crate::glass::lively(&facts),
     })
 }
 
@@ -343,10 +342,27 @@ impl Sheet {
         calm
     }
 
-    /// Windows shows more or less movement than before.
+    /// Windows shows more or less movement than before. Unlike `restyle` it
+    /// leaves what is being typed alone.
     pub fn ask_calm(&self) {
         self.calm.set(None);
+        let lively = crate::glass::lively(&glass::facts(self.devices.borrow().kind));
+        self.set_lively(lively);
         self.repaint();
+    }
+
+    /// Lights may run by themselves, or not: one that runs ends.
+    pub fn set_lively(&self, lively: bool) {
+        self.clothes.borrow_mut().lively = lively;
+        if !lively {
+            self.end_wave();
+        }
+        self.follow();
+    }
+
+    /// A light runs by itself; for the tests.
+    pub fn running(&self) -> bool {
+        self.clock.get().is_some() || self.wave.borrow().is_some()
     }
 
     /// The same for now: only the window that was touched last moves.
@@ -406,6 +422,9 @@ impl Sheet {
             .map_or(0.0, |last| (now - last).as_secs_f32());
         let moves = {
             let mut store = self.store.borrow_mut();
+            if let Some(id) = self.controls.entered() {
+                store.tap(id);
+            }
             store.aim(&truths, at, flags(), self.calm_now());
             store.step(since)
         };
@@ -417,6 +436,11 @@ impl Sheet {
             // SAFETY: our own window and timer.
             unsafe { SetTimer(Some(self.window.hwnd), MOVE, WAVE_MS, None) };
         }
+    }
+
+    /// The screen has taken the last frame: there is room for one more.
+    fn free(&self) -> bool {
+        self.surface.borrow().as_ref().is_none_or(Surface::free)
     }
 
     /// Something moves in it; for the tests.
@@ -839,12 +863,20 @@ impl Sheet {
         self.halo.replace(None);
         self.noise.replace(None);
         let failed = self.devices.borrow().clone();
-        let Ok(devices) = failed.after() else { return false };
+        let Ok(devices) = failed.after() else {
+            // Nothing asks again by itself; the next message does.
+            self.rest();
+            return false;
+        };
         self.devices.replace(devices);
         self.light();
         self.follow();
-        let again = self.draw();
-        again.map_err(|e| eprintln!("glass: {e}")).is_ok()
+        if let Err(e) = self.draw() {
+            eprintln!("glass: {e}");
+            self.rest();
+            return false;
+        }
+        true
     }
 
     /// The messages that are the same in every sheet. None: it is not one of
@@ -856,6 +888,7 @@ impl Sheet {
                 self.paint();
             }
             WM_ERASEBKGND => return Some(LRESULT(1)),
+            WM_TIMER if matches!(wparam.0, BEAT | WAVE | MOVE) && !self.free() => {}
             WM_TIMER if matches!(wparam.0, BEAT | WAVE) => self.repaint(),
             WM_TIMER if wparam.0 == MOVE => {
                 if MOVER.get() != self.window.hwnd.0 as isize {

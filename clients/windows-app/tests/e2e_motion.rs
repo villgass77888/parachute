@@ -18,13 +18,16 @@ use freefall_windows_app::layout::{Field, Flow, Font, Ink, Kind, Page};
 use freefall_windows_app::pill::Question;
 use freefall_windows_app::secrets;
 use freefall_windows_app::settings::Settings;
+use freefall_windows_app::wave;
+use freefall_windows_app::win::controls::{self, Told};
 use freefall_windows_app::win::sheet::{self, Form, STYLE, Sheet};
 use freefall_windows_app::win::window::{self, Spec};
 use freefall_windows_app::win::{SETTINGS_CLASS, glass, pill, settings_window};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_CLICK, DefWindowProcW, DispatchMessageW, FindWindowW, GetCursorPos, GetDlgItem, GetWindowRect,
-    GetWindowTextLengthW, KillTimer, MSG, PM_REMOVE, PeekMessageW, SPI_SETCLIENTAREAANIMATION, SendMessageW,
+    GetWindowTextLengthW, IDOK, KillTimer, MSG, PM_REMOVE, PeekMessageW, SPI_SETCLIENTAREAANIMATION, SendMessageW,
     SetCursorPos, SetTimer, TranslateMessage, WM_CHAR, WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
@@ -374,6 +377,69 @@ fn only_the_window_touched_last_moves_and_other_timers_keep_time() {
     let (x, y) = middle(second.controls.get(SAVE).unwrap());
     pointer.to(x, y);
     assert!(second.moving() && !first.moving());
+}
+
+#[test]
+fn enter_shows_and_no_light_runs_where_windows_wants_none() {
+    if !real_desktop() {
+        return;
+    }
+    let _runtime = freefall_windows::win::Runtime::new().unwrap();
+    glass::want_wave(true);
+    let (pointer, sheet) = (Pointer::new(), open());
+    let [_, _, right, bottom] = rect(sheet.hwnd());
+    pointer.to(right + 60, bottom + 60);
+    wait(1000);
+    assert!(!sheet.moving());
+
+    // Enter presses what has the keyboard, and it shows.
+    // SAFETY: a control of this thread.
+    unsafe { SetFocus(Some(sheet.controls.get(SAVE).unwrap())) }.unwrap();
+    wait(1000);
+    assert!(!sheet.moving());
+    let told = controls::told(WPARAM(IDOK.0 as usize), &sheet.controls);
+    assert!(matches!(told, Told::Pressed(SAVE)));
+    wait(60);
+    assert!(sheet.moving(), "Enter");
+    wait(1500);
+    assert!(!sheet.moving());
+
+    // Windows' "no animations", switched on and off while the window is there.
+    let wave = || sheet.set_waving(page(&sheet), true, wave::Kind::Send, (300, 40));
+    sheet.set(page(&sheet), true);
+    assert!(sheet.running(), "something works");
+    sheet.set_lively(false);
+    assert!(!sheet.running());
+    wave();
+    assert!(!sheet.running());
+    sheet.set_lively(true);
+    assert!(sheet.running());
+    sheet.set(page(&sheet), false);
+    assert!(!sheet.running());
+}
+
+#[test]
+fn a_window_that_goes_while_it_moves_leaves_nothing_behind() {
+    if !real_desktop() {
+        return;
+    }
+    let _runtime = freefall_windows::win::Runtime::new().unwrap();
+    glass::want_wave(true);
+    let (pointer, first) = (Pointer::new(), open());
+    let (x, y) = middle(first.controls.get(SAVE).unwrap());
+    pointer.to(x, y);
+    assert!(first.moving());
+    SHEETS.with_borrow_mut(Vec::clear);
+    drop(first);
+    wait(50);
+    let before = PAINTS.get();
+    wait(300);
+    assert_eq!(PAINTS.get(), before);
+    // The next one moves as if it were the first.
+    let second = open();
+    let (x, y) = middle(second.controls.get(LATER).unwrap());
+    pointer.to(x, y);
+    assert!(second.moving());
 }
 
 #[test]

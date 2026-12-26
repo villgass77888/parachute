@@ -43,6 +43,12 @@ pub struct Facts {
     pub live_built: bool,
 }
 
+/// Lights may run by themselves: the wave, and what shows that a task works. It
+/// costs too much without a graphics card, and over a network.
+pub fn lively(f: &Facts) -> bool {
+    f.animations && !f.battery_saver && !f.remote && f.device == Device::Hardware
+}
+
 /// How much may move in a window: nothing where Windows or the user says so, or
 /// where nothing draws it fast enough.
 pub fn calm(f: &Facts) -> Calm {
@@ -398,6 +404,32 @@ pub fn compact(normal: i32, work: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_light_runs_by_itself_where_less_is_wanted() {
+        let all = Facts {
+            high_contrast: false,
+            device: Device::Hardware,
+            remote: false,
+            battery_saver: false,
+            transparency: true,
+            animations: true,
+            build: 26100,
+            live_built: false,
+        };
+        assert!(lively(&all));
+        let less: [fn(&mut Facts); 4] = [
+            |f| f.animations = false,
+            |f| f.battery_saver = true,
+            |f| f.remote = true,
+            |f| f.device = Device::Software,
+        ];
+        for change in less {
+            let mut f = all;
+            change(&mut f);
+            assert!(!lively(&f), "{f:?}");
+        }
+    }
 
     #[test]
     fn it_is_still_where_less_is_wanted() {

@@ -261,6 +261,7 @@ impl Painter<'_> {
         let g = self.glass();
         let light = self.skin.theme == Theme::Light;
         let (body, rim) = motion::peaks(main, light);
+        let body = body * life.body();
         let crest = solid(g.prism.crest);
         let [_, blue, violet, ..] = g.aurora.map(|p| solid(p.rgb));
         let colors = if main {
@@ -280,7 +281,9 @@ impl Painter<'_> {
                 .collect();
             b.round(ring.from, (wide, wide), &stops)
         };
-        b.fill(shape, &brush(ground, body)?);
+        if body > 0.0 {
+            b.fill(shape, &brush(ground, body)?);
+        }
         b.line(shape, 1.5, &brush(colors, rim)?);
         Ok(())
     }
@@ -476,6 +479,10 @@ impl Painter<'_> {
         let known = self.store.and_then(|store| store.of(part.id));
         let still = || Lively::still(&truth(part, state, layout::PLAIN, None));
         let life = known.cloned().unwrap_or_else(still);
+        // It lies under all of them: it does not go down with the first.
+        if matches!(part.kind, Kind::Segment | Kind::Entry(_)) {
+            self.plates(part, state)?;
+        }
         self.posed(middle(boxed(part.at)), life.squash(), 0.0, || {
             self.inner(part, state, &life)
         })?;
@@ -501,7 +508,7 @@ impl Painter<'_> {
             if on {
                 solid(g.text)
             } else {
-                blend(solid(g.muted), solid(g.text), life.bright())
+                blend(solid(g.muted), solid(g.text), life.words())
             }
         };
         let radius = &g.radius;
@@ -657,20 +664,18 @@ impl Painter<'_> {
             }
             Kind::Segment => {
                 let shape = self.shape(part);
-                self.plates(part, state)?;
                 if !state.on {
                     let over = blend(none(g.quiet), g.quiet, life.bright());
                     self.fill(shape, blend(over, g.down, life.pressed()))?;
                 }
                 self.press(shape, life, false)?;
-                let ink = if state.on { solid(g.segment_text) } else { muted(false) };
+                let ink = blend(muted(false), solid(g.segment_text), life.chosen());
                 let ink = if part.off { self.dim(ink) } else { ink };
                 let locked = part.off.then_some(Icon::Lock);
                 self.labelled(&part.text, Font::ButtonSmall, locked, at, ink, None)
             }
             Kind::Entry(icon) => {
                 let shape = self.shape(part);
-                self.plates(part, state)?;
                 if !state.on {
                     let over = blend(none(g.over), g.over, life.bright());
                     self.fill(shape, blend(over, g.down, life.pressed()))?;
@@ -694,11 +699,12 @@ impl Painter<'_> {
                 let fill = blend(blend(over, g.down, life.pressed()), g.tile, life.chosen());
                 self.fill(shape, fill)?;
                 self.line(shape, 1.0, times(g.quiet_line, life.line() * (1.0 - life.chosen())))?;
+                self.edge(shape)?;
                 self.press(shape, life, false)?;
                 if state.on {
                     self.chosen(shape, life)?;
                 }
-                let ink = if state.on { solid(g.tile_ink) } else { muted(false) };
+                let ink = blend(muted(false), solid(g.tile_ink), life.chosen());
                 self.text(&part.text, Font::Caption, Fit::Middle, lower(at, low), ink)
             }
             Kind::Row(icon) => {

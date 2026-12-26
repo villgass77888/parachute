@@ -741,6 +741,35 @@ mod tests {
                 check("a stopped tile", g.stopped_text, g.tile_stop.over(*card));
                 check("a plain tile", g.muted, g.tile_plain.over(*card));
             }
+            // The light of a press, as strong as it gets and on its way out,
+            // while the words go back to muted (`Lively::words`).
+            let mix = |a: Rgb, b: Rgb, t: f64| {
+                let of = |a: u8, b: u8| (f64::from(a) + (f64::from(b) - f64::from(a)) * t).round() as u8;
+                Rgb(of(a.0, b.0), of(a.1, b.1), of(a.2, b.2))
+            };
+            let with = |light: Rgb, share: f64, fill: Rgb| mix(fill, light, share);
+            let (body, _) = crate::motion::peaks(false, theme == Theme::Light);
+            let [_, blue, violet, ..] = g.aurora.map(|p| p.rgb);
+            let stops = [(violet, 0.5), (blue, 0.7), (g.prism.crest, 1.0)];
+            let grounds: Vec<Rgb> = cards.iter().step_by(7).copied().chain([g.well, g.strip]).collect();
+            for card in grounds {
+                for under in [card, g.panel.over(card)] {
+                    for fill in [under, g.quiet.over(under), g.over.over(under), g.down.over(under)] {
+                        for (color, share) in stops {
+                            for step in 1..=4 {
+                                let strong = f64::from(step) / 4.0;
+                                let lit = with(color, share * strong * f64::from(body), fill);
+                                check("text on a press", g.text, lit);
+                                check("muted on a press", mix(g.muted, g.text, strong), lit);
+                            }
+                        }
+                    }
+                }
+            }
+            let (body, _) = crate::motion::peaks(true, theme == Theme::Light);
+            let light = if theme == Theme::Light { g.text } else { g.prism.crest };
+            let pressed = with(light, f64::from(body), g.primary);
+            check("the main button, pressed", g.primary_ink, pressed);
             check("a chosen segment", g.segment_text, g.segment.over(g.well));
             check("the main button", g.primary_ink, g.primary);
             for paint in g.on_primary {

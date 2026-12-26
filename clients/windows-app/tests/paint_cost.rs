@@ -7,15 +7,16 @@ use std::time::Instant;
 use freefall_client_core::protocol::Mode;
 use freefall_windows_app::ask_box;
 use freefall_windows_app::glass::Device;
-use freefall_windows_app::layout::Page;
+use freefall_windows_app::layout::{Page, Part};
 use freefall_windows_app::memory::Memories;
 use freefall_windows_app::models::{Form, PROVIDERS, keys};
+use freefall_windows_app::motion::{Calm, Flags, Store};
 use freefall_windows_app::settings::Settings;
 use freefall_windows_app::settings_page::{self, Tab, View};
 use freefall_windows_app::theme::{Skin, Theme};
 use freefall_windows_app::win::glass::{Card, Devices, Shape, grain};
 use freefall_windows_app::win::letters::Letters;
-use freefall_windows_app::win::parts::{Painter, Sizes, State};
+use freefall_windows_app::win::parts::{self, Painter, Sizes, State};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_U, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
 };
@@ -25,8 +26,40 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
+/// The pointer is on a button of the page and has just pressed it: every light
+/// there is.
+fn touched(page: &Page) -> Store {
+    let last = page.parts.iter().rposition(|p| p.kind.is_button()).unwrap();
+    let states = |down: bool| -> Vec<State> {
+        let of = |(n, p): (usize, &Part)| State {
+            on: p.on,
+            over: n == last,
+            down: down && n == last,
+            ..State::default()
+        };
+        page.parts.iter().enumerate().map(of).collect()
+    };
+    let [x, y, w, h] = page.parts[last].at;
+    let at = ((x + w / 2) as f32, (y + h / 2) as f32);
+    let flags = Flags {
+        moving_light: true,
+        ..Flags::default()
+    };
+    let mut store = Store::default();
+    for down in [false, true] {
+        let truths = parts::truths(&page.parts, &states(down), down.then_some(at));
+        store.aim(&truths, Some(at), flags, Calm::Full);
+        for _ in 0..6 {
+            store.step(0.016);
+        }
+    }
+    let part = store.of(page.parts[last].id).unwrap();
+    assert!(store.light().is_some() && part.ring().is_some() && part.squash() != (1.0, 1.0));
+    store
+}
+
 /// Milliseconds: until all is told to the graphics card, and until it is done.
-fn cost(d: &Devices, letters: &Letters, page: &Page, dpi: u32, frames: usize) -> (f32, f32) {
+fn cost(d: &Devices, letters: &Letters, page: &Page, dpi: u32, frames: usize, store: Option<&Store>) -> (f32, f32) {
     let skin = Skin::new(Theme::Dark, None);
     let (w, h) = (page.size.0 as f32, page.size.1 as f32);
     let card = Card {
@@ -80,7 +113,7 @@ fn cost(d: &Devices, letters: &Letters, page: &Page, dpi: u32, frames: usize) ->
                 skin: &skin,
                 card: card.shape,
                 clock: None,
-                store: None,
+                store,
             };
             painter.paint(&page.parts, &states).unwrap();
             dc.EndDraw(None, None).unwrap();
@@ -177,11 +210,14 @@ fn a_frame_is_painted_long_before_the_next_one() {
         for (name, page) in &pages {
             for dpi in [96, 144] {
                 // The first ones make what is kept.
-                cost(&d, &letters, page, dpi, 5);
-                let (told, done) = cost(&d, &letters, page, dpi, frames);
-                println!("{kind:?}, {name}, {dpi} DPI: {told:.2} ms, with the graphics card {done:.2} ms");
-                // Without a graphics card nothing moves.
-                assert!(kind != Device::Hardware || done < 16.7, "{name}: {done} ms");
+                cost(&d, &letters, page, dpi, 5, None);
+                let lit = touched(page);
+                for (how, store) in [("at rest", None), ("touched", Some(&lit))] {
+                    let (told, done) = cost(&d, &letters, page, dpi, frames, store);
+                    println!("{kind:?}, {name}, {how}, {dpi} DPI: {told:.2} ms, with the graphics card {done:.2} ms");
+                    // Without a graphics card nothing moves.
+                    assert!(kind != Device::Hardware || done < 16.7, "{name}, {how}: {done} ms");
+                }
             }
         }
     }

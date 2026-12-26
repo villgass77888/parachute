@@ -1647,22 +1647,33 @@ of `docs/windows-flow-motion-plan.md`.
   slow frame changes nothing. `win/parts.rs` paints from it; `win/sheet.rs` has the clock.
 - **It stops by itself.** The clock runs only while something moves, in one window at a time,
   the one touched last. On the real desktop nothing is painted in the two seconds after it.
-- **Nothing that can be clicked moves.** Only the picture is larger or smaller, by 2 units at
-  most. The test compares the place of every control before, during and after.
+- **Nothing that can be clicked moves.** Only the picture does: at most 2 units a side larger, and
+  under a press up to 4.5 % narrower and 2.5 % lower. The test compares the place of every control before, during and after.
 - **What stays still:** the question before a risky step; every other window while it is there or
   while the microphone is open; every page that asks for a yes or "are you sure". While a task
   runs, no light follows the pointer: the agent may be moving it.
 - The switch in General is now "Moving light". Without it, springs stay and lights go. Where
   Windows shows no animations, it says so under the switch and everything is at once in place.
-- **Measured** (this PC, debug build, 96 to 144 DPI, until the graphics card is done): 2.2 to
-  3.6 ms for a frame before, 1.5 to 1.8 after texts are kept from frame to frame. In the
-  test 67 to 90 frames a second while the pointer moves, and a timer of 30 ms, as the one that
-  looks whether the talk keys are let go, came as often as at rest.
+- **Measured** (this PC, debug build, 96 and 144 DPI, until the graphics card is done): 1.3 to
+  2.0 ms for a frame at rest and 1.8 to 2.7 with every light on it, after texts are kept from frame
+  to frame (2.2 to 3.6 at rest before). Settings and the ask box only; the first pages were not
+  measured. In the test 60 frames a second while the pointer moves, one for each picture of the
+  screen, and a timer of 30 ms, as the one that looks whether the talk keys are let go, came as
+  often as at rest.
+- **A window does not wait for the screen.** It asks whether Windows has taken the last picture
+  and else leaves a frame out. Before, it stood still up to 16 ms in each frame and heard nothing.
+- **An independent review and the desktop tests found, and this has fixed:** lights that went on
+  after "no animations" was switched on in Windows; the ground under a choice that shrank with the
+  first of its group; Enter that showed nothing; words under the light of a press below 4.5:1 (that
+  is part of the test for colours now); a window that kept trying each 10 ms after its graphics
+  card was gone; and a window that took the movement back when the pointer left it for another.
 
 **Deviations from the plan.** Brushes, shapes and the state of a button are not kept from frame to
-frame: with the texts kept a frame is far inside its budget. The battery saver is asked for at
+frame: with the texts kept a frame is far inside its budget. The drawn tick comes with the last
+part, where Send turns into Stop and then into a tick. The battery saver is asked for at
 most every 2 seconds while something moves, instead of by a notice from Windows: fewer parts, and
 it cannot disturb a key that is being typed. The change of "no animations" does come as a notice,
 and no longer rebuilds the settings window.
 
-Not tried: battery saver, remote desktop and high contrast for real (the rule for each is a test).
+Not tried: battery saver, remote desktop and high contrast for real (the rule for each is a test);
+a graphics card that goes away while a window is open.

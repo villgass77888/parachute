@@ -55,6 +55,8 @@ pub struct Controls {
     parent: HWND,
     all: RefCell<Vec<Control>>,
     glass: RefCell<Option<GlassStyle>>,
+    /// Enter pressed this one. Windows does not press it down for that.
+    entered: Cell<i32>,
 }
 
 /// The letters and colours of what is typed on glass: these controls draw
@@ -97,9 +99,14 @@ pub fn told(wparam: WPARAM, controls: &Controls) -> Told {
         return Told::Escape;
     }
     // Enter: the button that has the keyboard, never another one.
-    let id = if id == IDOK.0 { controls.focused() } else { id };
+    let enter = id == IDOK.0;
+    let id = if enter { controls.focused() } else { id };
     // A quick second click arrives as a double click; it is a click too.
     if controls.is_button(id) && [BN_CLICKED, BN_DOUBLECLICKED].contains(&code) {
+        if enter {
+            controls.entered.set(id);
+            super::sheet::wake(controls.parent);
+        }
         return Told::Pressed(id);
     }
     Told::Other(id, code)
@@ -111,7 +118,13 @@ impl Controls {
             parent,
             all: RefCell::default(),
             glass: RefCell::default(),
+            entered: Cell::new(PLAIN),
         }
+    }
+
+    /// What Enter pressed since the last time.
+    pub fn entered(&self) -> Option<i32> {
+        Some(self.entered.replace(PLAIN)).filter(|id| *id != PLAIN)
     }
 
     /// Show the last lines of an area.
@@ -555,11 +568,21 @@ fn repaint(parent: HWND) {
     }
 }
 
-fn repaint_parent(hwnd: HWND) {
+/// `touched`: the user did something to it, so its window is the one that
+/// moves. When the pointer or the keyboard goes away from it, another window
+/// may have it already.
+fn repaint_parent(hwnd: HWND, touched: bool) {
     // SAFETY: any handle may be asked.
     if let Ok(parent) = unsafe { GetParent(hwnd) } {
-        super::sheet::wake(parent);
+        match touched {
+            true => super::sheet::wake(parent),
+            false => repaint(parent),
+        }
     }
+}
+
+fn goes_away(msg: u32) -> bool {
+    [WM_MOUSELEAVE, WM_KILLFOCUS, WM_CAPTURECHANGED].contains(&msg)
 }
 
 /// What a screen reader calls a field: the text in it is not its name, and by
@@ -631,7 +654,7 @@ extern "system" fn button_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _id: 
         WM_MOUSEMOVE => {
             if tell_leaving(hwnd, false) {
                 // The pointer has just come.
-                repaint_parent(hwnd);
+                repaint_parent(hwnd, true);
             }
         }
         // There is nothing under it to wipe.
@@ -659,7 +682,7 @@ extern "system" fn button_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _id: 
         BM_SETCHECK,
     ];
     if changes.contains(&msg) {
-        repaint_parent(hwnd);
+        repaint_parent(hwnd, !goes_away(msg));
     }
     answer
 }
@@ -709,9 +732,11 @@ extern "system" fn field_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _id: u
         // A letter wipes only its own place: the rest of the hint would stay.
         WM_CHAR | WM_SETTEXT | WM_PASTE | WM_CUT | WM_CLEAR | WM_UNDO | WM_KEYDOWN | WM_IME_ENDCOMPOSITION => {
             repaint(hwnd);
-            repaint_parent(hwnd);
+            repaint_parent(hwnd, true);
         }
-        WM_MOUSELEAVE | WM_SETFOCUS | WM_KILLFOCUS | EM_LINESCROLL | EM_SCROLL | EM_SCROLLCARET => repaint_parent(hwnd),
+        WM_MOUSELEAVE | WM_SETFOCUS | WM_KILLFOCUS | EM_LINESCROLL | EM_SCROLL | EM_SCROLLCARET => {
+            repaint_parent(hwnd, !goes_away(msg));
+        }
         _ => {}
     }
     answer
