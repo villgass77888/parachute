@@ -90,6 +90,9 @@ pub enum Kind {
     Bar,
     /// Behind the list at the side of the window.
     Side,
+    /// Behind words about safety, who receives what, and what went wrong: no
+    /// light shines through it.
+    Strip,
     /// A thin line between two rows.
     Line,
     /// Parachute's own mark.
@@ -170,7 +173,7 @@ impl Kind {
     pub fn is_ground(&self) -> bool {
         matches!(
             self,
-            Kind::Panel(_) | Kind::Well(_) | Kind::Bar | Kind::Side | Kind::Field(_) | Kind::Area(_)
+            Kind::Panel(_) | Kind::Well(_) | Kind::Bar | Kind::Side | Kind::Strip | Kind::Field(_) | Kind::Area(_)
         )
     }
 
@@ -181,6 +184,7 @@ impl Kind {
             Kind::Panel(_)
                 | Kind::Bar
                 | Kind::Side
+                | Kind::Strip
                 | Kind::Line
                 | Kind::Mark
                 | Kind::Tile(..)
@@ -439,14 +443,8 @@ impl<'a> Flow<'a> {
         let wide = self.right - 16 - words;
         let high = self.height(Font::Sub, text, wide);
         let inner = high.max(TILE);
-        let radius = Glass::get(Theme::Dark).radius.strip;
         let y = self.y;
-        self.put(
-            PLAIN,
-            Kind::Panel(radius),
-            "",
-            [self.left, y, self.width(), inner + 2 * pad],
-        );
+        self.put(PLAIN, Kind::Strip, "", [self.left, y, self.width(), inner + 2 * pad]);
         self.put(
             PLAIN,
             Kind::Tile(icon, Tone::Good),
@@ -535,7 +533,7 @@ pub mod fake {
             for b in &page.parts[i + 1..] {
                 // A box holds other parts; its own words do not.
                 let place = |p: &Part| match p.kind {
-                    Kind::Panel(_) | Kind::Well(_) | Kind::Bar | Kind::Side => None,
+                    Kind::Panel(_) | Kind::Well(_) | Kind::Bar | Kind::Side | Kind::Strip => None,
                     _ => Some(p.inside()),
                 };
                 let (Some(p), Some(q)) = (place(a), place(b)) else {

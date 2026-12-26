@@ -87,6 +87,67 @@ pub fn grain(seed: u32) -> Vec<u8> {
     (0..GRAIN * GRAIN).map(|_| next()).collect()
 }
 
+/// A soft spot of colour in a card. Its place and size are shares of the
+/// card's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pool {
+    pub paint: Paint,
+    pub centre: (f32, f32),
+    pub radii: (f32, f32),
+}
+
+/// How strong a pool is at a share of its radius; straight lines between.
+pub const FALL: [(f32, f32); 5] = [(0.0, 1.0), (0.25, 0.84), (0.5, 0.5), (0.75, 0.16), (1.0, 0.0)];
+
+pub fn fall(d: f32) -> f32 {
+    let step = |w: &[(f32, f32)]| {
+        let ((from, a), (to, b)) = (w[0], w[1]);
+        (from..=to).contains(&d).then(|| a + (b - a) * (d - from) / (to - from))
+    };
+    FALL.windows(2).find_map(step).unwrap_or(0.0)
+}
+
+/// The colours in a card, in the order they are laid over it: emerald, blue,
+/// violet, magenta, gold.
+pub fn pools(theme: Theme) -> [Pool; 5] {
+    const PLACES: [[(f32, f32); 2]; 5] = [
+        // Near Parachute's mark.
+        [(0.06, 0.04), (0.34, 0.42)],
+        [(0.72, 0.10), (0.50, 0.55)],
+        [(1.00, 0.62), (0.46, 0.60)],
+        [(0.40, 1.05), (0.48, 0.45)],
+        [(0.04, 0.98), (0.22, 0.26)],
+    ];
+    let paints = Glass::get(theme).pools;
+    std::array::from_fn(|n| Pool {
+        paint: paints[n],
+        centre: PLACES[n][0],
+        radii: PLACES[n][1],
+    })
+}
+
+/// The warm light in the lower corner while something is live.
+pub fn warm(theme: Theme) -> Pool {
+    Pool {
+        paint: Glass::get(theme).leak_live,
+        centre: (1.0, 1.0),
+        radii: (0.45, 0.35),
+    }
+}
+
+/// The colour of a card at a place in it, both to 1, before sheen and grain.
+pub fn card_at(theme: Theme, live: bool, x: f32, y: f32) -> Rgb {
+    let warm = live.then(|| warm(theme));
+    pools(theme)
+        .into_iter()
+        .chain(warm)
+        .fold(Glass::get(theme).tint, |under, p| {
+            let d = ((x - p.centre.0) / p.radii.0).hypot((y - p.centre.1) / p.radii.1);
+            let alpha = (f32::from(p.paint.alpha) * fall(d)).round() as u16;
+            Paint { alpha, ..p.paint }.over(under)
+        })
+}
+
 /// How far the light reaches around a card, at 96 DPI.
 pub const AROUND: i32 = 72;
 
@@ -120,8 +181,9 @@ pub enum Light {
 pub enum Glow {
     /// #34D399
     Emerald,
-    /// #6EE7B7
-    Bright,
+    Blue,
+    Violet,
+    Magenta,
     /// #D1FAE5
     Mist,
     /// Only while something is live.
@@ -138,9 +200,10 @@ pub fn halo(live: bool) -> Vec<Light> {
         gone,
     };
     let mut all = vec![
-        ellipse(Glow::Emerald, 95, (0.18, 0.14), (0.40, 0.30), 0.72),
-        ellipse(Glow::Mist, 45, (0.08, 0.36), (0.26, 0.24), 1.0),
-        ellipse(Glow::Emerald, 45, (0.46, 0.08), (0.30, 0.16), 1.0),
+        ellipse(Glow::Emerald, 80, (0.14, 0.12), (0.30, 0.26), 0.72),
+        ellipse(Glow::Blue, 70, (0.62, 0.06), (0.36, 0.20), 1.0),
+        ellipse(Glow::Violet, 65, (0.94, 0.55), (0.20, 0.34), 1.0),
+        ellipse(Glow::Magenta, 45, (0.50, 0.96), (0.34, 0.16), 1.0),
         Light::Beam {
             top: 0.24,
             width: 0.64,
@@ -148,8 +211,8 @@ pub fn halo(live: bool) -> Vec<Light> {
             degrees: -32.0,
             around: 0.18,
             stops: [
-                (0.0, Glow::Bright, 0),
-                (0.30, Glow::Bright, 90),
+                (0.0, Glow::Mist, 0),
+                (0.30, Glow::Mist, 90),
                 (0.58, Glow::Mist, 75),
                 (1.0, Glow::Mist, 0),
             ],
@@ -164,9 +227,13 @@ pub fn halo(live: bool) -> Vec<Light> {
 
 impl Glow {
     pub fn rgb(self) -> Rgb {
+        // The dark look's, in both.
+        let aurora = |n: usize| Glass::get(Theme::Dark).aurora[n].rgb;
         match self {
             Glow::Emerald => Rgb(0x34, 0xD3, 0x99),
-            Glow::Bright => Rgb(0x6E, 0xE7, 0xB7),
+            Glow::Blue => aurora(1),
+            Glow::Violet => aurora(2),
+            Glow::Magenta => aurora(3),
             Glow::Mist => Rgb(0xD1, 0xFA, 0xE5),
             Glow::Ember => Rgb(0xE8, 0x69, 0x3C),
         }
@@ -377,6 +444,25 @@ mod tests {
             halo(live).iter().filter(|l| is(l)).count()
         };
         assert_eq!((ember(false), ember(true)), (0, 1));
+    }
+
+    #[test]
+    fn a_pool_is_as_strong_as_the_brush_that_paints_it() {
+        for (at, strong) in FALL {
+            assert!((fall(at) - strong).abs() < 1e-6, "{at}");
+        }
+        assert!((fall(0.375) - 0.67).abs() < 1e-6);
+        assert_eq!((fall(1.5), fall(9.0)), (0.0, 0.0));
+        for theme in [Theme::Dark, Theme::Light] {
+            // Only violet reaches the middle of the right edge that far down.
+            let violet = pools(theme)[2];
+            let at = card_at(theme, false, 1.0, 0.72);
+            assert_ne!(at, Glass::get(theme).tint);
+            let strong = fall((0.72 - violet.centre.1) / violet.radii.1);
+            assert!(strong > 0.8, "{strong}");
+            assert_ne!(card_at(theme, true, 0.99, 0.99), card_at(theme, false, 0.99, 0.99));
+            assert_eq!(card_at(theme, true, 0.1, 0.1), card_at(theme, false, 0.1, 0.1));
+        }
     }
 
     #[test]

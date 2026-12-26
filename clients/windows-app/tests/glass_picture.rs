@@ -41,6 +41,7 @@ fn card(d: &Devices, theme: Theme, live: bool, dpi: u32) -> Picture {
         shape: Shape([0.0, 0.0, SIZE.0, SIZE.1], 28.0),
         theme,
         live,
+        calm: false,
         alone: false,
     };
     Picture::draw(d, (scale(SIZE.0), scale(SIZE.1)), dpi, |dc| card.paint(dc, &grain(dc)?))

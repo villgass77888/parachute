@@ -507,6 +507,7 @@ impl Sheet {
             shape: Shape([0.0, 0.0, w, h], radius),
             theme: self.clothes.borrow().theme,
             live,
+            calm: self.form.half,
             alone: self.halo.borrow().is_none(),
         };
         card.paint(dc, noise)

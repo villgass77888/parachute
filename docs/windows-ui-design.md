@@ -1,5 +1,9 @@
 # Parachute for Windows: the new look ("Canopy glass")
 
+> **Newer:** colours, the light in and around a card, corner radii, the sizes of titles and
+> the frame of the settings are those of `docs/windows-flow-motion-plan.md`, section 5, and of
+> `assets/parachute/tokens.json`. Where this file says otherwise, they are right.
+
 Written on 25 December 2026. This is a design and a build plan. Nothing in
 it is built yet. Read `CLAUDE.md`, `docs/windows-progress.md` and
 `docs/windows-phase1-plan.md` first: their rules hold here too.

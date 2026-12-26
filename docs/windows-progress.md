@@ -1608,3 +1608,28 @@ Phase 2, branch `windows/memory-7-pause`: pause one entry, forget one group.
 
 Left of M3: a copy of the file (it can be opened, so it can be copied), the numbers, and per-app
 notes.
+
+---
+
+Phase 2, branch `windows/fm-01-look`: the new look. The plan is
+`docs/windows-flow-motion-plan.md`; this is the first of its five parts.
+
+- The card is neutral near-black (or near-white) with five soft pools of colour in it: emerald
+  at the mark, blue, violet, magenta and a little gold. The light around it has the same colours.
+  Emerald stays the colour of the mark and of the one main button. Ember still means "live".
+- What can be pressed or typed into is a pill. Panels have an edge that is brighter at its
+  top. A chosen row has the colours around it, and its round mark as before.
+- Settings has no lines any more: the list at the side floats, and the sentence at the bottom
+  (who receives what, "this cannot be undone") stands on a solid strip. So do the companies on
+  the "I agree" pages, and errors.
+- **The rule for colour is a test.** It lays every light at its strongest over 48 x 48 places of
+  the card and asks 4.5:1 of every text there. The lowest are 4.65 (dark) and 4.56 (light). The
+  plan's own values failed it, because it now also looks at a pressed or lit row on a panel: the
+  muted grey is a little lighter and the light under the pointer a little weaker than planned.
+- The question before a risky step gets the emerald pool only.
+
+**One deviation from the plan.** The buttons at the bottom stand beside the sentence where it
+keeps at least 180 units, and on a line of their own only where not. Always below, as the plan
+said, the "I agree" pages no longer fit in one part on the smallest screen, and that is a rule.
+
+Nothing moves yet that did not move before; that is the next part.

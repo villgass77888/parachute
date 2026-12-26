@@ -458,7 +458,7 @@ mod tests {
             }
         }
         let page = page(&question("press return"), Duration::from_secs(3), false, &fake::Letters);
-        assert_eq!(page.size.1, 148);
+        assert_eq!(page.size.1, 150);
         let time = page.parts.iter().find_map(|p| match p.kind {
             Kind::Time(left) => Some(left),
             _ => None,

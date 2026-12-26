@@ -51,7 +51,7 @@ use windows::core::{BOOL, Interface, PCWSTR, w};
 use super::paint;
 use super::wave::Pass;
 use super::window::{self, Spec, Window};
-use crate::glass::{self, AROUND, Device, Facts, GRAIN, Glow, Light, Look, Shadow};
+use crate::glass::{self, AROUND, Device, Facts, GRAIN, Glow, Light, Look, Pool, Shadow};
 use crate::settings;
 use crate::theme::{Glass, Paint, Rgb, SystemColors, Theme};
 
@@ -472,13 +472,22 @@ impl Brush<'_> {
 
     /// `p` in the middle, nothing at the radii.
     fn radial(&self, middle: (f32, f32), radii: (f32, f32), p: Paint) -> windows::core::Result<ID2D1Brush> {
+        self.round(middle, radii, &[(0.0, p), (1.0, faded(p))])
+    }
+
+    fn round(
+        &self,
+        middle: (f32, f32),
+        radii: (f32, f32),
+        stops: &[(f32, Paint)],
+    ) -> windows::core::Result<ID2D1Brush> {
         let mut round = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
             radiusX: radii.0,
             radiusY: radii.1,
             ..Default::default()
         };
         (round.center.X, round.center.Y) = middle;
-        let stops = self.stops(&[(0.0, p), (1.0, faded(p))])?;
+        let stops = self.stops(stops)?;
         // SAFETY: structures that outlive the call.
         unsafe { self.0.CreateRadialGradientBrush(&round, None, &stops) }?.cast()
     }
@@ -542,6 +551,8 @@ pub struct Card {
     pub theme: Theme,
     /// Something is listening or working.
     pub live: bool,
+    /// Only the emerald light is in it.
+    pub calm: bool,
     /// There is no light around it: it needs an outer line.
     pub alone: bool,
 }
@@ -553,11 +564,18 @@ impl Card {
         let Shape([x, y, w, h], _) = self.shape;
         let card = self.shape;
         b.fill(card, &b.solid(solid(g.tint))?);
-        let leak = b.radial((x, y), (w * 0.9 * 0.62, h * 0.7 * 0.62), g.leak)?;
-        b.fill(card, &leak);
-        if self.live {
-            let warm = b.radial((x + w, y + h), (w * 0.7 * 0.64, h * 0.55 * 0.64), g.leak_live)?;
-            b.fill(card, &warm);
+        let mut pools = glass::pools(self.theme).to_vec();
+        if self.calm {
+            pools.truncate(1);
+        }
+        pools.extend(self.live.then(|| glass::warm(self.theme)));
+        for Pool { paint, centre, radii } in pools {
+            let stops = glass::FALL.map(|(at, strong)| {
+                let alpha = (f32::from(paint.alpha) * strong).round() as u16;
+                (at, Paint { alpha, ..paint })
+            });
+            let middle = (x + w * centre.0, y + h * centre.1);
+            b.fill(card, &b.round(middle, (w * radii.0, h * radii.1), &stops)?);
         }
         let sheen = [(0.0, g.sheen), (1.0, faded(g.sheen))];
         b.fill(card, &b.linear((x, y), (x, y + h * 0.34), &sheen)?);
