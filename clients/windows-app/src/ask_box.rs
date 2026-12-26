@@ -310,18 +310,22 @@ fn arrange(view: &View, now: &Now, m: &dyn Measure, compact: bool, answer_most: 
     if !view.busy && view.hears.is_none() && answer.is_empty() {
         // The state, and the keys behind it where both fit.
         let y = f.y;
-        let pick = view.no_model.then_some(Kind::QuietSmall(Some(Icon::Gear)));
-        let room = end - left - pick.as_ref().map_or(0, |kind| f.button_width(kind, "Settings") + 12);
+        let pick = view.no_model.then_some(Kind::Main(None));
+        let room = end
+            - left
+            - pick
+                .as_ref()
+                .map_or(0, |kind| f.button_width(kind, "Pick a model") + 12);
         let state = one_line(Font::Caption, &view.state) + 1;
         let keys = layout::keys_width(m, text);
         let beside = pick.is_none() && state + 16 + keys <= room;
         let wide = if beside { state } else { room };
         let high = f.height(Font::Caption, &view.state, wide);
-        let row = if pick.is_some() { high.max(32) } else { high.max(line) };
+        let row = if pick.is_some() { high.max(40) } else { high.max(line) };
         let at = [left, y + (row - high) / 2, wide, high];
         f.put(STATE, Kind::Text(Font::Caption, Ink::Muted), &view.state, at);
         if let Some(kind) = pick {
-            f.button(PICK, kind, "Settings", right, (y, 32));
+            f.button(PICK, kind, "Pick a model", right, (y, 40));
         }
         if beside {
             keys_from = end - keys;
@@ -586,7 +590,7 @@ pub(crate) mod tests {
             (
                 "no model",
                 View {
-                    state: "No model yet. Choose Settings to pick one.".into(),
+                    state: "No model yet. Pick who does the thinking first.".into(),
                     no_model: true,
                     ..view()
                 },

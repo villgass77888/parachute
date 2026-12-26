@@ -1702,3 +1702,59 @@ Not measured: nothing here ran against a real model. Anthropic prepares a new fo
 use and keeps it for 24 hours; if that first check takes longer than the gate's 2.5 seconds, the
 keyword check decides alone, as with every slow checker. When Anthropic answers 400 for another
 reason, an account without credit for example, every checked step would ask.
+
+---
+
+Phase 2, branch `windows/fm-03-models`: the Models page. The third part of
+`docs/windows-flow-motion-plan.md`.
+
+- **A list instead of a text field.** A press on a company (OpenAI, Anthropic, Google,
+  OpenRouter, or "More") shows its models, each with one line about it. The list is
+  `src/freefall/model_list.json`, made by hand from the companies' own pages and dated on the
+  page. "Best in our test" and "Failed a safety check" are never written in it: they are worked
+  out from `model_picks.json`. A text field is there only for a key, a name of the user's own
+  ("Type another name") and a server of the user's.
+- **What a press counts for.** A model or company that everybody was agreed to counts at once.
+  Somebody new, a model that failed a safety check, a name that was typed, or anything while a
+  task runs waits for the button at the bottom, which says what it does. The page says "Anthropic
+  is not in use yet." until then, and what was picked stays when one looks at another page.
+- **The key is asked for in place.** Picking a company without a key opens the field right there,
+  with a button to the company's own page for keys (five fixed addresses, opened in the browser).
+  One button saves the key and uses the company. The field is wiped and closed when the user goes to
+  another window, and never opens by itself while a task runs.
+- **Arrow keys only look.** Over companies and models, and in the lists of companies, screens and
+  apps, they move the keyboard and pick nothing. Enter or Space picks.
+- **A no can be taken back.** After "no" to a new company, the page has "Ask me again" and "Go back
+  to ...", which puts back the company, model, checker and addresses that were agreed to.
+- Deleting one key asks first, as deleting all did.
+- **Two things that were wrong before.** An Ollama model that runs in Ollama's cloud was called
+  local; Ollama is now named as a receiver and asked about, and the page refuses such a name, also
+  when Ollama's address is set for LM Studio or "Other server". After
+  the first run without a model, the app now opens this page instead of saying "Ready".
+
+**What a review found and this part fixed before it was sent:** an arrow key in the "More" list
+picked a company; picking a model could push the open key field, with the key in it, off the page;
+the second press of a double click picked a model nobody chose; Enter in a server's field opened
+the key field and so stopped a task; the note about what is not in use yet was gone after a look at
+another page; a half-typed name was lost or used by a press on a checker; Esc in the field for a
+checker's key also threw away the company that was waiting; a checker that had lost its key kept
+every other change from counting.
+
+**On the real desktop** (`tests/e2e_models.rs`, and the older tests moved to the new page), with
+real clicks: picking a company and a model, single and double; the key in place, wiped when left;
+arrow keys; a typed name; "Ask me again" and "Go back"; a pick that waits on other pages; deleting
+one key; Enter while a task runs. A key being typed is in no capture on this page either. Only
+tested without a window: the refusal of a cloud name, and the first run without a model.
+
+**Deviations from the plan.** There are no tooltips, so the technical name of a model is in what a
+screen reader reads. "(new)" stands in the sentence about who receives data. Anthropic as a
+checker is shown with a lock and "comes after our safety test": the table of checkers keeps its three
+entries, because this part was not to add one. The sentence at the bottom is shorter than planned
+while there is a button beside it, so that the page fits in one part on a usual screen; with the
+place for a key or for a name open it has two.
+
+**For a release:** look at the companies' pages, update `model_list.json` and its date. A name that
+is gone there fails with the company's own message.
+
+Not tried: a real key, and with that whether each listed model accepts what the brain sends. The
+names come from the companies' pages.

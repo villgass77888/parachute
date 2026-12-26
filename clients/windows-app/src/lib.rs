@@ -23,6 +23,7 @@ pub mod ico;
 pub mod layout;
 pub mod memory;
 pub mod models;
+pub mod models_page;
 pub mod motion;
 pub mod overlay;
 pub mod pill;

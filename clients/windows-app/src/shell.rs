@@ -93,6 +93,8 @@ pub enum Event {
     SettingsChanged(Box<Settings>, Change),
     /// A key was saved or deleted, and what that means for what runs.
     KeysChanged(Change),
+    /// The user wants to pick who does the thinking.
+    PickModel,
     /// Look whether these settings need a yes.
     ConsentDue,
     /// The user took back every yes.
@@ -138,6 +140,12 @@ pub enum Effect {
     /// Show who would receive data and ask. Nothing is sent before the yes.
     AskConsent(Request),
     OpenSettings,
+    /// The settings, where the models are.
+    OpenModels,
+    /// The settings are open, and the user agreed to who receives data.
+    SettingsAgreed,
+    /// They are open, and the user did not agree.
+    SettingsRefused,
     /// The settings, where the user's voice is.
     OpenVoice,
     /// Show the mark, then send [`Event::MarkShown`].
@@ -312,6 +320,8 @@ pub struct Shell {
     problem: Option<String>,
     /// What the user has not said yes to.
     pending: Option<Request>,
+    /// The settings window is there: what the user answers is for it.
+    settings_open: bool,
     /// A key is being typed or pasted.
     key_field: bool,
     /// Until Parachute ends, or the user lets it draw again.
@@ -343,6 +353,7 @@ impl Shell {
             talk_by_key: false,
             problem: no_drive.map(session::dry_run_instead),
             pending: None,
+            settings_open: false,
             key_field: false,
             drawing_paused: false,
             screen: Shared::default(),
@@ -352,6 +363,10 @@ impl Shell {
     /// What still needs a yes with these settings; None: nothing does.
     pub fn consent_pending(&mut self, request: Option<Request>) {
         self.pending = request;
+    }
+
+    pub fn settings_open(&mut self, open: bool) {
+        self.settings_open = open;
     }
 
     /// The screen the user works on now, or the one picked in the settings.
@@ -459,7 +474,8 @@ impl Shell {
                 Task::Waiting(text) => self.ask(text),
                 task => {
                     self.task = task;
-                    vec![self.open()]
+                    let settings = self.settings_open && self.pending.is_none();
+                    vec![if settings { Effect::SettingsAgreed } else { self.open() }]
                 }
             },
             Event::ConsentRefused => {
@@ -468,8 +484,13 @@ impl Shell {
                     self.problem = Some("Nothing was sent: that needs your yes first.".into());
                     return vec![Effect::ShowQuietly];
                 }
-                Vec::new()
+                self.settings_open
+                    .then_some(Effect::SettingsRefused)
+                    .into_iter()
+                    .collect()
             }
+            Event::PickModel if self.allows(Command::Settings) => vec![Effect::OpenModels],
+            Event::PickModel => Vec::new(),
             // The agent never gives itself something to do.
             Event::Ask { by_agent: true, .. } => Vec::new(),
             Event::Ask { text, .. } => self.ask(text),
@@ -1000,7 +1021,9 @@ impl Shell {
                 Task::Running { .. } => "Working on your request".into(),
                 Task::Stopping { .. } => "Stopping".into(),
                 Task::Waiting(_) => "Your request waits for your yes.".into(),
-                Task::None if self.settings.provider.is_none() => "No model yet. Choose Settings to pick one.".into(),
+                Task::None if self.settings.provider.is_none() => {
+                    "No model yet. Pick who does the thinking first.".into()
+                }
                 Task::None => format!("{}. Nothing is running.", self.ended),
             },
             mode: self.mode(),
@@ -1852,6 +1875,25 @@ mod tests {
             s.consent_pending(None);
             assert_eq!(s.on(Event::ConsentStored), [Effect::OpenWindow], "{over:?}");
         }
+    }
+
+    #[test]
+    fn an_answer_goes_back_to_the_settings_when_they_are_open() {
+        let who = request(&["Anthropic"]);
+        let mut s = shell(false);
+        assert_eq!(s.on(Event::PickModel), [Effect::OpenModels]);
+        s.settings_open(true);
+        s.consent_pending(Some(who.clone()));
+        assert_eq!(s.on(Event::ConsentRefused), [Effect::SettingsRefused]);
+        let still = [Effect::AskConsent(who.clone())];
+        assert_eq!(s.on(Event::ConsentStored), still, "not everyone yet");
+        s.consent_pending(None);
+        assert_eq!(s.on(Event::ConsentStored), [Effect::SettingsAgreed]);
+        // A request that waits comes first.
+        s.consent_pending(Some(who));
+        s.on(ask("go"));
+        s.consent_pending(None);
+        assert_eq!(s.on(Event::ConsentStored), sent(1, "go"));
     }
 
     #[test]

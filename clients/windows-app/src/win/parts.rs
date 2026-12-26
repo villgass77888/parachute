@@ -12,7 +12,8 @@ use windows::Win32::Graphics::Direct2D::{
 use super::glass::{Brush, Shape};
 use super::letters::{Fit, Letters};
 use crate::glass::Icon;
-use crate::layout::{self, Dot, Font, Ink, Kind, Measure, Part, Place, Tone};
+use crate::layout::{self, Dot, Font, Have, Ink, Kind, Measure, Part, Place, Tone};
+use crate::models::Mark;
 use crate::motion::{self, Lively, Pose, React, Store, Truth};
 use crate::theme::{Glass, Paint, Rgb, Skin, Theme, Tokens};
 
@@ -70,9 +71,9 @@ pub struct Painter<'a> {
 fn react(kind: &Kind, group: i32) -> React {
     match kind {
         k if k.is_button() => React::Button,
-        Kind::Filter => React::Pick,
+        Kind::Filter | Kind::Pick(_) => React::Pick,
         Kind::Segment | Kind::Entry(_) => React::Member(group),
-        Kind::Row(_) => React::Model,
+        Kind::Row(_) | Kind::Model(_) => React::Model,
         Kind::Switch => React::Switch,
         _ => React::Nothing,
     }
@@ -83,8 +84,8 @@ fn truth(part: &Part, state: &State, group: i32, press: Option<(f32, f32)>) -> T
         Kind::Main(Some(i)) | Kind::Quiet(Some(i)) | Kind::QuietSmall(Some(i)) => (i.code(), 0),
         Kind::Round(i) | Kind::IconButton(i) => (i.code(), 0),
         // The same number is another one's on another page.
-        Kind::Row(_) => (0, motion::what(part.text.split('\n').next().unwrap_or_default())),
-        Kind::Filter | Kind::Segment => (0, motion::what(&part.text)),
+        Kind::Row(_) | Kind::Model(_) => (0, motion::what(part.text.split('\n').next().unwrap_or_default())),
+        Kind::Filter | Kind::Pick(_) | Kind::Segment => (0, motion::what(&part.text)),
         _ => (0, 0),
     };
     Truth {
@@ -611,6 +612,7 @@ impl Painter<'_> {
             Kind::Text(font, ink) => self.text(&part.text, *font, Fit::Wrap, at, self.ink(*ink)),
             Kind::Middle(font, ink) => self.text(&part.text, *font, Fit::Centre, at, self.ink(*ink)),
             Kind::Sign(icon) => self.icon(*icon, 16.0, at, solid(g.primary)),
+            Kind::Spot => self.fill(Shape(at, w / 2.0), solid(g.waiting_text)),
             Kind::Receiver => {
                 let (name, new) = match part.text.strip_suffix(" (new)") {
                     Some(name) => (name, true),
@@ -694,15 +696,9 @@ impl Painter<'_> {
                 self.text(&part.text, font, Fit::Cut, words, ink)
             }
             Kind::Filter => {
-                let shape = self.shape(part);
-                let over = blend(g.quiet, g.over, life.bright());
-                let fill = blend(blend(over, g.down, life.pressed()), g.tile, life.chosen());
-                self.fill(shape, fill)?;
-                self.line(shape, 1.0, times(g.quiet_line, life.line() * (1.0 - life.chosen())))?;
-                self.edge(shape)?;
-                self.press(shape, life, false)?;
+                self.chip_ground(part, life)?;
                 if state.on {
-                    self.chosen(shape, life)?;
+                    self.chosen(self.shape(part), life)?;
                 }
                 let ink = blend(muted(false), solid(g.tile_ink), life.chosen());
                 self.text(&part.text, Font::Caption, Fit::Middle, lower(at, low), ink)
@@ -732,15 +728,50 @@ impl Painter<'_> {
                 )?;
                 let under = [left, top + 22.0, wide, 18.0];
                 self.text(means, Font::Sub, Fit::Cut, under, muted(false))?;
-                // The round mark of a choice.
-                let round = Shape([x + w - 32.0, y + (h - 18.0) / 2.0, 18.0, 18.0], 9.0);
-                self.line(round, 1.5, times(muted(false), 1.0 - life.chosen()))?;
-                self.fill(round, times(solid(g.primary), life.chosen()))?;
-                let ((mx, my), dot) = (middle(round.0), life.dot());
-                self.fill(
-                    Shape([mx - dot, my - dot, 2.0 * dot, 2.0 * dot], dot),
-                    solid(g.primary_ink),
-                )
+                let round = [x + w - 32.0, y + (h - 18.0) / 2.0, 18.0, 18.0];
+                self.round_mark(round, life, muted(false))
+            }
+            Kind::Pick(have) => {
+                let shape = self.shape(part);
+                self.chip_ground(part, life)?;
+                let ink = blend(muted(false), solid(g.tile_ink), life.chosen());
+                let ink = if part.off { self.dim(ink) } else { ink };
+                let mut words = lower(at, low);
+                if *have != Have::Plain {
+                    let dot = Shape([x + 14.0, y + (h - 8.0) / 2.0, 8.0, 8.0], 4.0);
+                    match have {
+                        Have::Yes => self.fill(dot, solid(g.emerald_text))?,
+                        Have::Unknown => self.fill(dot, solid(g.stopped_text))?,
+                        _ => self.line(dot, 1.5, ink)?,
+                    }
+                    words = [words[0] + 16.0, words[1], w - 16.0, h];
+                }
+                let locked = part.off.then_some(Icon::Lock);
+                self.labelled(&part.text, Font::ButtonSmall, locked, words, ink, None)?;
+                if state.on { self.chosen(shape, life) } else { Ok(()) }
+            }
+            Kind::Model(mark) => {
+                let shape = self.shape(part);
+                self.chip_ground(part, life)?;
+                if state.on {
+                    self.chosen(shape, life)?;
+                }
+                let round = [x + w - 34.0, y + (h - 18.0) / 2.0, 18.0, 18.0];
+                let mut end = round[0] - 12.0;
+                if let Some(words) = mark.words() {
+                    let wide = layout::chip_width(&Sizes(self.letters), words, Dot::None) as f32;
+                    end -= wide;
+                    self.tag(words, *mark, [end, y + (h - 20.0) / 2.0, wide, 20.0])?;
+                    end -= 12.0;
+                }
+                let (name, means) = part.text.split_once('\n').unwrap_or((&part.text, ""));
+                let (left, wide) = (x + 20.0, end - x - 20.0);
+                let high = if means.is_empty() { 22.0 } else { 38.0 };
+                let top = y + low + (h - high) / 2.0;
+                self.text(name, Font::Heading, Fit::Cut, [left, top, wide, 22.0], solid(g.text))?;
+                let under = blend(muted(false), solid(g.tile_ink), life.chosen());
+                self.text(means, Font::Caption, Fit::Cut, [left, top + 21.0, wide, 16.0], under)?;
+                self.round_mark(round, life, muted(false))
             }
             Kind::Switch => {
                 let (shape, knob) = (self.shape(part), life.knob());
@@ -776,6 +807,40 @@ impl Painter<'_> {
                 self.fill(Shape(thumb, 2.0), ink)
             }
         }
+    }
+
+    /// Under a choice that is a pill of its own.
+    fn chip_ground(&self, part: &Part, life: &Lively) -> Done {
+        let (g, shape) = (self.glass(), self.shape(part));
+        let over = blend(g.quiet, g.over, life.bright());
+        let fill = blend(blend(over, g.down, life.pressed()), g.tile, life.chosen());
+        self.fill(shape, if part.off { weaker(fill, 50) } else { fill })?;
+        self.line(shape, 1.0, times(g.quiet_line, life.line() * (1.0 - life.chosen())))?;
+        self.edge(shape)?;
+        self.press(shape, life, false)
+    }
+
+    /// The round mark of a choice.
+    fn round_mark(&self, at: [f32; 4], life: &Lively, ink: Paint) -> Done {
+        let (g, round) = (self.glass(), Shape(at, at[2] / 2.0));
+        self.line(round, 1.5, times(ink, 1.0 - life.chosen()))?;
+        self.fill(round, times(solid(g.primary), life.chosen()))?;
+        let ((mx, my), dot) = (middle(round.0), life.dot());
+        let dot = Shape([mx - dot, my - dot, 2.0 * dot, 2.0 * dot], dot);
+        self.fill(dot, solid(g.primary_ink))
+    }
+
+    /// What Parachute knows about a model, in a word.
+    fn tag(&self, words: &str, mark: Mark, at: [f32; 4]) -> Done {
+        let (g, shape) = (self.glass(), Shape(at, at[3] / 2.0));
+        let (fill, ink) = match mark {
+            Mark::Best | Mark::Passed => (g.tile, g.tile_ink),
+            Mark::Failed => (g.tile_stop, g.stopped_text),
+            Mark::Typed | Mark::None => (g.quiet, g.muted),
+        };
+        self.fill(shape, fill)?;
+        self.line(shape, 1.0, g.quiet_line)?;
+        self.text(words, Font::Label, Fit::Middle, at, solid(ink))
     }
 
     fn well(&self, shape: Shape, state: &State) -> Done {

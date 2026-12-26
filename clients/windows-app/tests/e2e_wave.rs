@@ -8,6 +8,8 @@
 
 #[path = "common/click.rs"]
 mod click;
+#[path = "common/top.rs"]
+mod top;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -16,12 +18,14 @@ use std::time::{Duration, Instant};
 use freefall_client_core::consent::Request;
 use freefall_windows::keys::EXTRA_INFO;
 use freefall_windows_app::ask_box::{ANSWER, CLOSE, COPY, FIELD, SEND, STOP, View};
+use freefall_windows_app::hotkey;
 use freefall_windows_app::pill::Question;
 use freefall_windows_app::secrets;
 use freefall_windows_app::settings::Settings;
 use freefall_windows_app::shell::{Event, MODES};
 use freefall_windows_app::win::{SETTINGS_CLASS, ask_box, glass, pages, pill, settings_window};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::UI::Controls::EM_SETSEL;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_RETURN;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, FindWindowW, GetDlgItem, GetLayeredWindowAttributes, GetWindowDisplayAffinity, GetWindowRect,
@@ -262,17 +266,14 @@ fn it_is_only_a_picture_and_what_cannot_be_seen_does_not_count() {
 
 #[test]
 fn the_settings_send_it_when_they_are_saved() {
-    use settings_window::{DRIVE, DRIVE_NO, MODEL, PAGE, SAVE};
+    use settings_window::{DRIVE, DRIVE_NO, OPEN_KEY, PAGE, SHORTCUTS};
     if !real_desktop() {
         return;
     }
     let _runtime = freefall_windows::win::Runtime::new().unwrap();
     glass::want_wave(true);
     settings_window::register().unwrap();
-    let kept = Rc::new(RefCell::new(Settings {
-        provider: Some("anthropic:claude-haiku-5-5".into()),
-        ..Settings::default()
-    }));
+    let kept = Rc::new(RefCell::new(Settings::default()));
     let saved = Rc::new(RefCell::new(0));
     settings_window::open(settings_window::Host {
         settings: Box::new({
@@ -289,6 +290,11 @@ fn the_settings_send_it_when_they_are_saved() {
         }),
         keys: Box::new(secrets::Fake::default()),
         keys_changed: Box::new(|| ()),
+        pending: Box::new(|_| Vec::new()),
+        busy: Box::new(|| false),
+        ask_again: Box::new(|| ()),
+        ask: Box::new(|| ()),
+        browse: Box::new(|_| Ok(())),
         key_field: Box::new(|_| ()),
         forget: Box::new(|| Ok(())),
         memory: Box::new(Default::default),
@@ -299,6 +305,7 @@ fn the_settings_send_it_when_they_are_saved() {
     .unwrap();
     // SAFETY: a static name.
     let hwnd = unsafe { FindWindowW(SETTINGS_CLASS, None) }.unwrap();
+    top::bring(hwnd, &mut pump);
     // SAFETY: our own window.
     let control = |id: i32| unsafe { GetDlgItem(Some(hwnd), id) }.unwrap();
     let click = |id: i32| {
@@ -313,19 +320,28 @@ fn the_settings_send_it_when_they_are_saved() {
         pump();
     };
     wait(300);
-    click(SAVE);
+    // Shortcuts: there everything on the page is saved with one button.
+    click(PAGE + 4);
+    wait(300);
+    click(SHORTCUTS);
     assert_eq!(*saved.borrow(), 1);
     assert!(settings_window::waving());
-    click(SAVE);
+    click(SHORTCUTS);
     assert_eq!(*saved.borrow(), 1, "once, however fast one presses");
 
     // What is typed meanwhile can be seen: it is over at once.
-    // SAFETY: a control of this thread; no pointers.
-    unsafe { SendMessageW(control(MODEL), WM_CHAR, Some(WPARAM('x' as usize)), Some(LPARAM(0))) };
+    let typed = |unit: char| {
+        // SAFETY: a control of this thread; no pointers.
+        unsafe { SendMessageW(control(OPEN_KEY), WM_CHAR, Some(WPARAM(unit as usize)), Some(LPARAM(0))) };
+    };
+    typed('C');
     assert!(!settings_window::waving());
-    click(SAVE);
+    // SAFETY: a control of this thread; no pointers.
+    unsafe { SendMessageW(control(OPEN_KEY), EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1))) };
+    "Ctrl+Alt+K".chars().for_each(typed);
+    click(SHORTCUTS);
     assert_eq!(*saved.borrow(), 2);
-    assert!(kept.borrow().provider.as_ref().unwrap().contains('x'));
+    assert_eq!(kept.borrow().hotkey_open, hotkey::Hotkey::parse("Ctrl+Alt+K").unwrap());
     wait(OVER);
     assert!(!settings_window::waving());
 

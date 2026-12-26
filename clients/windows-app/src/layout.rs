@@ -5,6 +5,7 @@
 //! All sizes are at 96 DPI. Places are left, top, width, height.
 
 use crate::glass::Icon;
+use crate::models::Mark;
 use crate::theme::{Glass, Theme, Type, Types};
 
 pub type Place = [i32; 4];
@@ -81,6 +82,18 @@ pub enum Dot {
     Live,
 }
 
+/// Whether a company can be used now, on the dot before its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Have {
+    /// Its key is saved, or it needs none.
+    Yes,
+    No,
+    /// Windows does not say.
+    Unknown,
+    /// Not a question here: no dot.
+    Plain,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
     // Only painted.
@@ -114,6 +127,8 @@ pub enum Kind {
 
     /// An icon alone, before a line.
     Sign(Icon),
+    /// Something waits behind the name beside it.
+    Spot,
 
     // Read: a control that only holds the words, for screen readers.
     Text(Font, Ink),
@@ -143,6 +158,11 @@ pub enum Kind {
     /// One of a few choices under each other: its name, then on the next line
     /// what that means.
     Row(Icon),
+    /// One of a few companies beside each other.
+    Pick(Have),
+    /// One model of a list, on a pill of its own: its name, then on the next
+    /// line what is known of it.
+    Model(Mark),
     Switch,
     /// To type in. The place is that of the box around it.
     Field(Field),
@@ -190,6 +210,7 @@ impl Kind {
                 | Kind::Tile(..)
                 | Kind::Dashes(..)
                 | Kind::Sign(_)
+                | Kind::Spot
                 | Kind::Working
                 | Kind::Time(_)
                 | Kind::Well(_)
@@ -208,7 +229,24 @@ impl Kind {
 
     /// One of a group: the arrow keys go from one to the next.
     pub fn is_choice(&self) -> bool {
-        matches!(self, Kind::Segment | Kind::Entry(_) | Kind::Filter | Kind::Row(_))
+        self.choices() > 0
+    }
+
+    /// Choices of the same kind beside each other are one group; 0: no choice.
+    pub fn choices(&self) -> u8 {
+        match self {
+            Kind::Segment | Kind::Entry(_) | Kind::Filter => 1,
+            Kind::Pick(_) => 2,
+            Kind::Model(_) => 3,
+            Kind::Row(_) => 4,
+            _ => 0,
+        }
+    }
+
+    /// The arrow keys only go from one to the next: choosing it can open the
+    /// field for a key, or write the settings.
+    pub fn is_walked(&self) -> bool {
+        self.choices() > 1
     }
 
     /// The keyboard can come to it.
@@ -221,7 +259,7 @@ impl Kind {
         let class = |k: &Kind| match k {
             k if !k.is_control() => 0,
             k if k.is_button() => 1,
-            k if k.is_choice() => 2,
+            k if k.is_choice() => 7 + i32::from(k.choices()),
             Kind::Switch => 3,
             Kind::Field(f) => 4 + i32::from(f.secret),
             Kind::Area(_) => 6,
@@ -423,6 +461,10 @@ impl<'a> Flow<'a> {
             Kind::QuietSmall(icon) => (Font::ButtonSmall, 14, icon.is_some()),
             Kind::Main(icon) | Kind::Quiet(icon) => (Font::Button, 20, icon.is_some()),
             Kind::Filter => (Font::Caption, 10, false),
+            Kind::Pick(have) => {
+                let dot = if *have == Have::Plain { 0 } else { 8 + 8 };
+                return self.m.size(Font::ButtonSmall, label, 1000).0 + 2 * 14 + dot;
+            }
             _ => return 36,
         };
         self.m.size(font, label, 1000).0 + 2 * pad + if icon { 14 + 8 } else { 0 }
@@ -533,7 +575,7 @@ pub mod fake {
             for b in &page.parts[i + 1..] {
                 // A box holds other parts; its own words do not.
                 let place = |p: &Part| match p.kind {
-                    Kind::Panel(_) | Kind::Well(_) | Kind::Bar | Kind::Side | Kind::Strip => None,
+                    Kind::Panel(_) | Kind::Well(_) | Kind::Bar | Kind::Side | Kind::Strip | Kind::Spot => None,
                     _ => Some(p.inside()),
                 };
                 let (Some(p), Some(q)) = (place(a), place(b)) else {

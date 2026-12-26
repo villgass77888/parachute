@@ -5,14 +5,17 @@
 //! A page that is higher than the window is shown in parts, cut only between
 //! its rows: no line of it is ever half hidden, and a yes is only on the last.
 
+use std::borrow::Cow;
+
 use freefall_client_core::disclosure::{Goes, Speech};
 use freefall_client_core::memory::{Entry, Source};
 
-use crate::consent;
 use crate::glass::{self, Icon};
 use crate::layout::{self, Flow, Font, Ink, Kind, Measure, PLAIN, Page, Part, Tone};
 use crate::memory::{self, Memories};
-use crate::models::{CHECKS, Form, PROVIDERS, Provider, keys};
+use crate::models::{self, Form, PROVIDERS, Provider, keys};
+use crate::models_page;
+pub use crate::models_page::Done;
 use crate::remember;
 use crate::session::DRIVE_READY;
 use crate::settings::{CONFIRM_WAIT_S, Capture, Display, Look, Settings};
@@ -75,6 +78,9 @@ pub const ENTRY_LEAVE: i32 = 342;
 pub const DELETE_ALL: i32 = 343;
 pub const DELETE_SURE: i32 = 344;
 pub const DELETE_NOT: i32 = 345;
+/// Delete the one key that was asked about, or not.
+pub const KEY_SURE: i32 = 346;
+pub const KEY_NOT: i32 = 347;
 pub const SCREEN: i32 = 400;
 pub const ONE_APP: i32 = 401;
 pub const APP: i32 = 402;
@@ -109,6 +115,20 @@ pub const EDIT: i32 = 2000;
 pub const DELETE: i32 = 3000;
 pub const USE: i32 = 4000;
 pub const USE_LAST: i32 = 4999;
+/// On the Models page.
+pub const MODEL_OTHER: i32 = 5200;
+pub const ADDRESS_OPEN: i32 = 5201;
+pub const ASK: i32 = 5202;
+pub const KEY_HELP: i32 = 5204;
+pub const AGAIN: i32 = 5205;
+pub const REVERT: i32 = 5206;
+pub const KEY_OPEN: i32 = 5207;
+pub const MODEL_SAVE: i32 = 5208;
+pub const MODEL_CANCEL: i32 = 5209;
+/// Plus the row of the list.
+pub const MODEL_ROW: i32 = 6000;
+/// So many models are listed at most.
+pub const MODEL_ROWS: usize = 16;
 pub const SCREEN_ROW: i32 = 450;
 pub const APP_ROW: i32 = 500;
 /// The same apps, to leave them out of the memory.
@@ -156,12 +176,7 @@ pub enum Tab {
 
 /// In the list at the side: its name, and what it is about.
 pub const TABS: [(Tab, Icon, &str, &str); 8] = [
-    (
-        Tab::Model,
-        Icon::Robot,
-        "Model",
-        "Pick who plans the steps, and who checks them.",
-    ),
+    (Tab::Model, Icon::Robot, "Models", ""),
     (
         Tab::Keys,
         Icon::Key,
@@ -257,6 +272,26 @@ pub enum Over {
     LeftOut,
 }
 
+/// What "are you sure" is asked about. A yes counts for this one only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sure {
+    AllKeys,
+    /// By its row in [`keys`].
+    Key(usize),
+    Memory,
+    /// Into [`GROUPS`].
+    Group(usize),
+}
+
+/// How what the last press led to is said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Said {
+    Fine,
+    Wrong,
+    /// It does not count yet.
+    Waiting,
+}
+
 /// All that the window shows, but not where.
 pub struct View<'a> {
     pub tab: Tab,
@@ -267,8 +302,8 @@ pub struct View<'a> {
     pub saved: &'a [Option<bool>],
     /// The key row whose field is open.
     pub entering: Option<usize>,
-    /// "Delete all" was pressed once.
-    pub sure: bool,
+    /// What was pressed once, and asks again.
+    pub sure: Option<Sure>,
     pub screens: &'a [(Display, String)],
     /// Which of `screens` is shared.
     pub screen: usize,
@@ -281,13 +316,26 @@ pub struct View<'a> {
     pub row: Option<Row>,
     /// Which of [`GROUPS`] is shown. None: all.
     pub group: Option<usize>,
-    /// What the last press led to; false: it went wrong.
-    pub note: Option<(bool, &'a str)>,
+    /// What the last press led to.
+    pub note: Option<(Said, &'a str)>,
     /// Which part of the page is shown, unless `find` is in another one.
     pub part: usize,
     pub find: Option<i32>,
     /// Windows shows no animations.
     pub still: bool,
+    /// A task runs.
+    pub busy: bool,
+    /// Who would receive data with what is picked, and was not agreed to.
+    pub new_to: &'a [String],
+    /// The field for a model's name is open.
+    pub typing: bool,
+    /// The name the user typed for the picked company, chosen or not.
+    pub own: &'a str,
+    /// The field for the address of a program on this computer is open.
+    pub address_open: bool,
+    /// The company to go back to, when the one that is set was refused.
+    pub back: Option<&'a str>,
+    pub done: Done,
 }
 
 impl View<'_> {
@@ -302,35 +350,30 @@ impl View<'_> {
         p.sub_line(address, p.key.is_some_and(|key| self.has(key)))
     }
 
-    /// Who would receive data with what the form says now.
-    pub fn who(&self) -> String {
-        let Ok(settings) = self.form.apply(self.settings) else {
-            return String::new();
-        };
-        let names = consent::recipients(&settings);
-        let mut said = match names.is_empty() {
-            true => "Everything stays on this computer.".to_string(),
-            false => format!(
-                "Your screen and what you type go to {}. Parachute asks you before the first time.",
-                names.join(" and ")
-            ),
-        };
-        if let Some(p) = self.form.picked().filter(|p| p.key_needed)
-            && p.key.is_some_and(|key| !self.has(key))
-        {
-            said += &format!(" There is no {} key yet: add it under Keys.", p.label);
-        }
-        if settings.memory.on && settings.memory_to().is_none() {
-            said += " Nothing from your memory is sent there until you agree to it, under Memory.";
-        }
-        said
-    }
-
     /// What is in the group that is shown; nothing when all of them are.
     pub fn in_group(&self) -> Vec<&Entry> {
         let all = &self.memory.entries;
         let is = |e: &&Entry| self.group == Some(memory::group(e.class));
         all.iter().filter(is).collect()
+    }
+
+    fn sure_of_key(&self) -> String {
+        let Some(Sure::Key(row)) = self.sure else {
+            return String::new();
+        };
+        let all = keys();
+        let Some((label, name)) = all.get(row) else {
+            return String::new();
+        };
+        let set = Form::new(self.settings);
+        let planner = set.picked().filter(|p| p.key_needed && p.key == Some(*name));
+        let checks = set.check.and_then(models::check_key) == Some(*name);
+        let then = match (planner, checks) {
+            (Some(p), _) => format!(" {} stops working until you add a key again.", p.chip()),
+            (None, true) => " Your steps are checked only on this computer until you add a key again.".into(),
+            _ => String::new(),
+        };
+        format!("Delete the {label} key? You cannot get it back.{then}")
     }
 
     /// It asks for a yes, so it has the buttons for that.
@@ -347,7 +390,7 @@ impl View<'_> {
     /// The page asks for a yes, or whether the user is sure: nothing on it
     /// moves.
     pub fn guarded(&self) -> bool {
-        self.asks().is_some() || self.sure || matches!(self.row, Some(Row::Delete(_) | Row::LeaveOut(_)))
+        self.asks().is_some() || self.sure.is_some() || matches!(self.row, Some(Row::Delete(_) | Row::LeaveOut(_)))
     }
 
     fn title(&self) -> &'static str {
@@ -406,9 +449,10 @@ pub fn page(view: &View, m: &dyn Measure, work: (i32, i32)) -> Made {
     let (left, right) = (side + pad, width - pad);
 
     let mut f = Flow::new(m, compact, (left, right), 24);
-    list(&mut f, view.tab, narrow, side, height);
+    list(&mut f, view, narrow, side, height);
     top(&mut f, view, width);
-    f.gap(20);
+    // The page with the most on it.
+    f.gap(if view.tab == Tab::Model { 16 } else { 20 });
     let from = f.y;
 
     let mut body = Body {
@@ -453,7 +497,7 @@ pub fn page(view: &View, m: &dyn Measure, work: (i32, i32)) -> Made {
 }
 
 /// The pages, at the side.
-fn list(f: &mut Flow, open: Tab, narrow: bool, side: i32, height: i32) {
+fn list(f: &mut Flow, view: &View, narrow: bool, side: i32, height: i32) {
     f.put(PLAIN, Kind::Side, "", [8, 8, side - 12, height - 16]);
     let mark = if narrow { (side - 28) / 2 } else { 24 };
     // All of them are there on the smallest screen too, and none is too small
@@ -468,7 +512,15 @@ fn list(f: &mut Flow, open: Tab, narrow: bool, side: i32, height: i32) {
     let high = 40.min(each - 2);
     for (n, (tab, icon, name, _)) in TABS.iter().enumerate() {
         let at = [12, first + n as i32 * (high + 2), side - 24, high];
-        f.put(tab.id(), Kind::Entry(*icon), name, at).on = *tab == open;
+        let open = *tab == view.tab;
+        let part = f.put(tab.id(), Kind::Entry(*icon), name, at);
+        (part.on, part.name) = (open, (*name).into());
+        // The page itself says it with more words.
+        if *tab == Tab::Model && !open && view.waits().is_some() {
+            part.name = format!("{name}, a change is waiting");
+            let [x, y, w, h] = at;
+            f.put(PLAIN, Kind::Spot, "", [x + w - 18, y + (h - 8) / 2, 8, 8]);
+        }
     }
     if !narrow {
         let version = concat!("Parachute ", env!("CARGO_PKG_VERSION"));
@@ -493,10 +545,23 @@ fn top(f: &mut Flow, view: &View, width: i32) {
     f.put(TITLE, Kind::Text(font, Ink::Text), title, at);
     f.y += high;
     let (ink, said) = match view.note {
-        Some((true, note)) => (Ink::Good, note),
-        Some((false, note)) => (Ink::Stopped, note),
+        Some((Said::Fine, note)) => (Ink::Good, note),
+        Some((Said::Wrong, note)) => (Ink::Stopped, note),
+        Some((Said::Waiting, note)) => (Ink::Live, note),
         None => (Ink::Muted, view.lead()),
     };
+    if view.tab == Tab::Model && view.over.is_none() {
+        // Beside the title: what is below stays where it is with every pick.
+        let from = f.left + f.m.size(font, title, wide).0 + 20;
+        let (room, line) = (end - 12 - from, f.height(Font::Sub, "One", 1000));
+        if !said.is_empty() && f.height(Font::Sub, said, room) <= line {
+            let at = [from, y + 6 + (high - line) / 2 + 3, room, line];
+            f.put(NOTE, Kind::Text(Font::Sub, ink), said, at);
+            let title = f.parts.iter_mut().find(|p| p.id == TITLE);
+            title.expect("just put").at[2] = from - 20 - f.left;
+            return;
+        }
+    }
     if !said.is_empty() {
         f.y += 4;
         f.text(NOTE, Font::Sub, ink, said);
@@ -505,28 +570,34 @@ fn top(f: &mut Flow, view: &View, width: i32) {
 
 /// What is always at the bottom of a page.
 #[derive(Default)]
-struct Foot {
-    icon: Option<Icon>,
-    text: String,
-    ink: Option<Ink>,
+pub(crate) struct Foot {
+    pub icon: Option<Icon>,
+    pub text: String,
+    pub ink: Option<Ink>,
     /// From the right: id, kind, label.
-    buttons: Vec<(i32, Kind, &'static str)>,
+    pub buttons: Vec<(i32, Kind, Cow<'static, str>)>,
     /// The first button is a yes: it comes with the last part.
-    yes: bool,
+    pub yes: bool,
 }
 
 fn foot(view: &View) -> Foot {
     if let Some((no, yes, label)) = view.asks() {
         return Foot {
             text: "It is off until you say yes, and you can switch it off here at any time.".into(),
-            buttons: vec![(yes, Kind::Main(None), label), (no, Kind::Quiet(None), "Not now")],
+            buttons: vec![
+                (yes, Kind::Main(None), label.into()),
+                (no, Kind::Quiet(None), "Not now".into()),
+            ],
             yes: true,
             ..Foot::default()
         };
     }
     if view.over == Some(&Over::Entries) {
         let these = view.in_group();
-        if let Some(n) = view.group.filter(|_| !these.is_empty() && view.sure) {
+        if let Some(n) = view
+            .group
+            .filter(|n| !these.is_empty() && view.sure == Some(Sure::Group(*n)))
+        {
             let which = match these.len() {
                 1 => "Forget this one".into(),
                 many => format!("Forget all {many} in \"{}\"", GROUPS[n].0),
@@ -541,8 +612,8 @@ fn foot(view: &View) -> Foot {
                 text: format!("{which}{pinned}? This cannot be undone."),
                 ink: Some(Ink::Stopped),
                 buttons: vec![
-                    (CLEAR_SURE, Kind::QuietSmall(None), "Forget"),
-                    (CLEAR_NOT, Kind::QuietSmall(None), "Keep"),
+                    (CLEAR_SURE, Kind::QuietSmall(None), "Forget".into()),
+                    (CLEAR_NOT, Kind::QuietSmall(None), "Keep".into()),
                 ],
                 ..Foot::default()
             };
@@ -551,42 +622,43 @@ fn foot(view: &View) -> Foot {
             text: "What you pin stays. Most of the rest is forgotten after months without use.".into(),
             buttons: match view.row {
                 Some(Row::New) => Vec::new(),
-                None if !these.is_empty() => vec![(CLEAR, Kind::QuietSmall(None), "Forget these")],
-                _ => vec![(ADD, Kind::QuietSmall(None), "Add something")],
+                None if !these.is_empty() => vec![(CLEAR, Kind::QuietSmall(None), "Forget these".into())],
+                _ => vec![(ADD, Kind::QuietSmall(None), "Add something".into())],
             },
             ..Foot::default()
         };
     }
-    let saved = view.note.is_some_and(|(fine, _)| fine);
+    let saved = view.note.is_some_and(|(said, _)| said == Said::Fine);
     let save = |id: i32| match saved {
-        true => (id, Kind::Main(Some(Icon::Tick)), "Saved"),
-        false => (id, Kind::Main(None), "Save"),
+        true => (id, Kind::Main(Some(Icon::Tick)), "Saved".into()),
+        false => (id, Kind::Main(None), "Save".into()),
     };
     match view.tab {
         _ if view.over.is_some() => Foot::default(),
-        Tab::Model => {
-            let who = view.who();
-            Foot {
-                icon: (!who.is_empty()).then_some(Icon::Look),
-                text: who,
-                ink: Some(Ink::Text),
-                buttons: vec![save(SAVE)],
-                ..Foot::default()
-            }
-        }
-        Tab::Keys if view.sure => Foot {
+        Tab::Model => models_page::foot(view),
+        Tab::Keys if view.sure == Some(Sure::AllKeys) => Foot {
             icon: Some(Icon::Warning),
             text: "Delete every key Parachute saved? You cannot get them back.".into(),
             ink: Some(Ink::Stopped),
             buttons: vec![
-                (DELETE_SURE, Kind::QuietSmall(None), "Delete them"),
-                (DELETE_NOT, Kind::QuietSmall(None), "Keep them"),
+                (DELETE_SURE, Kind::QuietSmall(None), "Delete them".into()),
+                (DELETE_NOT, Kind::QuietSmall(None), "Keep them".into()),
+            ],
+            ..Foot::default()
+        },
+        Tab::Keys if matches!(view.sure, Some(Sure::Key(_))) => Foot {
+            icon: Some(Icon::Warning),
+            text: view.sure_of_key(),
+            ink: Some(Ink::Stopped),
+            buttons: vec![
+                (KEY_SURE, Kind::QuietSmall(None), "Delete it".into()),
+                (KEY_NOT, Kind::QuietSmall(None), "Keep it".into()),
             ],
             ..Foot::default()
         },
         Tab::Keys => {
             let any = view.saved.iter().any(|s| *s != Some(false));
-            let delete = (DELETE_ALL, Kind::QuietSmall(None), "Delete all saved keys");
+            let delete = (DELETE_ALL, Kind::QuietSmall(None), "Delete all saved keys".into());
             Foot {
                 text: "Parachute does not try a key out when you save it.".into(),
                 buttons: if any { vec![delete] } else { Vec::new() },
@@ -598,21 +670,21 @@ fn foot(view: &View) -> Foot {
             buttons: vec![save(SHORTCUTS)],
             ..Foot::default()
         },
-        Tab::Memory if view.sure => Foot {
+        Tab::Memory if view.sure == Some(Sure::Memory) => Foot {
             icon: Some(Icon::Warning),
             text: "Forget everything Parachute learned? This cannot be undone.".into(),
             ink: Some(Ink::Stopped),
             buttons: vec![
-                (ERASE_SURE, Kind::QuietSmall(None), "Forget it all"),
-                (ERASE_NOT, Kind::QuietSmall(None), "Keep it"),
+                (ERASE_SURE, Kind::QuietSmall(None), "Forget it all".into()),
+                (ERASE_NOT, Kind::QuietSmall(None), "Keep it".into()),
             ],
             ..Foot::default()
         },
         Tab::Memory if view.memory.there || view.memory.sent.is_some() => Foot {
             text: "Kept in one file on this computer.".into(),
             buttons: vec![
-                (ERASE, Kind::QuietSmall(None), "Forget everything"),
-                (OPEN_FILE, Kind::QuietSmall(None), "Open the file"),
+                (ERASE, Kind::QuietSmall(None), "Forget everything".into()),
+                (OPEN_FILE, Kind::QuietSmall(None), "Open the file".into()),
             ],
             ..Foot::default()
         },
@@ -628,13 +700,13 @@ fn bottom(
     (part, parts): (usize, usize),
 ) -> (Vec<Part>, i32) {
     let last = part + 1 == parts;
-    let mut buttons: Vec<(i32, Kind, &str)> = foot.buttons.clone();
+    let mut buttons = foot.buttons.clone();
     if foot.yes && !last {
         buttons.remove(0);
     }
     if parts > 1 {
-        let more = (MORE, Kind::QuietSmall(None), "More");
-        let earlier = (EARLIER, Kind::QuietSmall(None), "Go back up");
+        let more = (MORE, Kind::QuietSmall(None), "More".into());
+        let earlier = (EARLIER, Kind::QuietSmall(None), "Go back up".into());
         // Where the yes will be is not where a hand already is.
         let at = buttons.len();
         buttons.insert(at, if last { earlier.clone() } else { more });
@@ -699,8 +771,8 @@ fn bottom(
         (top + said - 8, FOOT_BUTTONS)
     };
     for (id, kind, label) in buttons.into_iter().rev() {
-        let (wide, high) = (f.button_width(&kind, label), tall(&kind));
-        f.put(id, kind, label, [end, line + (line_high - high) / 2, wide, high]);
+        let (wide, high) = (f.button_width(&kind, &label), tall(&kind));
+        f.put(id, kind, &label, [end, line + (line_high - high) / 2, wide, high]);
         end += wide + 8;
     }
     (f.parts, top)
@@ -749,21 +821,21 @@ fn shown(all: Vec<Part>, (from, to): (i32, i32), top: i32) -> Vec<Part> {
 }
 
 /// A page's own rows.
-struct Body<'a> {
-    f: Flow<'a>,
+pub(crate) struct Body<'a> {
+    pub f: Flow<'a>,
     /// Where it may be cut.
     cuts: Vec<i32>,
 }
 
 /// A panel with rows in it.
-struct Panel {
+pub(crate) struct Panel {
     /// Where it stands among the parts.
     at: usize,
     top: i32,
 }
 
 impl Body<'_> {
-    fn cut(&mut self) {
+    pub fn cut(&mut self) {
         self.cuts.push(self.f.y);
     }
 
@@ -773,12 +845,12 @@ impl Body<'_> {
         self.cut();
     }
 
-    fn label(&mut self, text: &str) {
+    pub fn label(&mut self, text: &str) {
         self.f.text(PLAIN, Font::Label, Ink::Muted, text);
         self.f.y += 8;
     }
 
-    fn panel(&self) -> Panel {
+    pub fn panel(&self) -> Panel {
         Panel {
             at: self.f.parts.len(),
             top: self.f.y,
@@ -791,7 +863,7 @@ impl Body<'_> {
         self.cut();
     }
 
-    fn end(&mut self, panel: Panel) {
+    pub fn end(&mut self, panel: Panel) {
         let at = [self.f.left, panel.top, self.f.width(), self.f.y - panel.top];
         self.f.put(PLAIN, Kind::Panel(24), "", at);
         let made = self.f.parts.pop();
@@ -853,7 +925,7 @@ impl Body<'_> {
     }
 
     /// A row to type in: what for, a field, and its buttons.
-    fn typed(&mut self, [id, save, leave]: [i32; 3], text: &str, field: layout::Field, name: &str) {
+    pub fn typed(&mut self, [id, save, leave]: [i32; 3], text: &str, field: layout::Field, name: &str) {
         let (left, right, y) = (self.f.left + 16, self.f.right - 16, self.f.y);
         let caption = Kind::Text(Font::Caption, Ink::Muted);
         self.f.put(PLAIN, caption, text, [left, y + 8, right - left, 16]);
@@ -869,7 +941,7 @@ impl Body<'_> {
     }
 
     /// A name at the left, and a field.
-    fn field(&mut self, id: i32, name: &str, hint: &str) {
+    pub fn field(&mut self, id: i32, name: &str, hint: &str) {
         const NAME: i32 = 128;
         let f = &mut self.f;
         let high = if f.compact { 38 } else { 44 };
@@ -928,7 +1000,7 @@ fn fill(b: &mut Body, view: &View) {
             }
         }
         None => match view.tab {
-            Tab::Model => model(b, view),
+            Tab::Model => models_page::fill(b, view),
             Tab::Keys => key_rows(b, view),
             Tab::Sharing => sharing(b, view),
             Tab::Safety => safety(b, view.settings),
@@ -992,53 +1064,6 @@ fn apps(b: &mut Body, view: &View) {
     let rows: Vec<String> = view.apps.iter().take(APPS).cloned().collect();
     let chosen = rows.iter().position(is);
     choices(b, APP_ROW, Icon::Window, rows, chosen);
-}
-
-fn model(b: &mut Body, view: &View) {
-    let form = view.form;
-    b.label("Who plans the steps");
-    let panel = b.panel();
-    let high = if b.f.compact { 60 } else { 72 };
-    let (name, line) = match form.picked() {
-        Some(p) => (p.label, view.provider_line(p, Some(&form.address))),
-        None if view.settings.provider.is_some() => ("As the settings file says", String::new()),
-        None => ("Nobody yet", "Pick a company, or a program on this computer.".into()),
-    };
-    let y = b.f.y;
-    let tile = [b.f.left + 16, y + (high - 40) / 2, 40, 40];
-    b.f.put(PLAIN, Kind::Tile(Icon::Robot, Tone::Good), "", tile);
-    let kind = Kind::QuietSmall(Some(Icon::Opens));
-    let end = b.f.right - 16;
-    let end = b.f.button(PROVIDER, kind, "Change", end, (y + (high - 32) / 2, 32));
-    b.f.parts.last_mut().expect("just put").name = "Change who plans the steps".into();
-    let (left, tall) = (b.f.left + 72, if line.is_empty() { 20 } else { 40 });
-    let top = y + (high - tall) / 2;
-    let wide = end - 12 - left;
-    let title = Kind::Text(Font::Heading, Ink::Text);
-    b.f.put(PLAIN, title, name, [left, top - 1, wide, 22]);
-    if !line.is_empty() {
-        let at = [left, top + 22, wide, 18];
-        b.f.put(PLAIN, Kind::Text(Font::Sub, Ink::Muted), &line, at);
-    }
-    b.f.y += high;
-    b.end(panel);
-    if form.picked().is_some() {
-        b.f.gap(16);
-        b.cut();
-        b.field(MODEL, "Model", "The model's name");
-        if let Some(usual) = form.picked().and_then(|p| p.address) {
-            b.f.gap(8);
-            b.cut();
-            b.field(ADDRESS, "Address", usual);
-        }
-    }
-    b.group();
-    b.label("Who checks each step");
-    let checks = CHECKS.iter().enumerate();
-    b.segments(CHECK, checks.map(|(n, (name, _))| (*name, form.check == Some(n))));
-    b.f.gap(8);
-    let text = "It looks at each step before the step happens. The rules on this computer always apply too.";
-    b.f.text(PLAIN, Font::Caption, Ink::Muted, text);
 }
 
 /// A row of the Keys page.
@@ -1341,7 +1366,7 @@ fn remembering(b: &mut Body, view: &View) {
         // The switch says it.
         (Some(_), _) => {}
         _ if planner == Goes::Off => {
-            let text = "Pick who plans the steps first, under Model.";
+            let text = "Pick who plans the steps first, under Models.";
             b.f.text(PLAIN, Font::Sub, Ink::Muted, text);
         }
         (None, Some(agreed)) if s.memory.on => {
@@ -1631,26 +1656,27 @@ fn entry(b: &mut Body, (at, e, icon): (i32, &Entry, Icon), view: &View) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::layout::fake::{Letters, check};
+    use crate::models::CHECKS;
     use crate::session::Memo;
     use freefall_client_core::memory::{Class, Memory, New};
 
     /// 1080p, 1366 x 768, 1080p at 200 %, 1024 x 768 at 150 % and at 200 %.
-    const SCREENS: [(i32, i32); 5] = [(1920, 1040), (1366, 720), (960, 492), (682, 464), (640, 346)];
+    pub(crate) const SCREENS: [(i32, i32); 5] = [(1920, 1040), (1366, 720), (960, 492), (682, 464), (640, 346)];
 
-    struct Case {
-        settings: Settings,
-        form: Form,
-        saved: Vec<Option<bool>>,
+    pub(crate) struct Case {
+        pub settings: Settings,
+        pub form: Form,
+        pub saved: Vec<Option<bool>>,
         screens: Vec<(Display, String)>,
         apps: Vec<String>,
         memory: Memories,
     }
 
     impl Case {
-        fn new(vendor: &str) -> Case {
+        pub(crate) fn new(vendor: &str) -> Case {
             let settings = Settings::default();
             let mut form = Form::new(&settings);
             if let Some(n) = PROVIDERS.iter().position(|p| p.vendor == vendor) {
@@ -1684,7 +1710,7 @@ mod tests {
             }
         }
 
-        fn view(&self, tab: Tab) -> View<'_> {
+        pub(crate) fn view(&self, tab: Tab) -> View<'_> {
             View {
                 tab,
                 over: None,
@@ -1692,7 +1718,7 @@ mod tests {
                 form: &self.form,
                 saved: &self.saved,
                 entering: None,
-                sure: false,
+                sure: None,
                 screens: &self.screens,
                 screen: 1,
                 apps: &self.apps,
@@ -1705,6 +1731,13 @@ mod tests {
                 part: 0,
                 find: None,
                 still: false,
+                busy: false,
+                new_to: &[],
+                typing: false,
+                own: "",
+                address_open: false,
+                back: None,
+                done: Done::Nothing,
             }
         }
     }
@@ -1762,9 +1795,11 @@ mod tests {
             };
             view.guarded()
         };
-        assert!(!guarded(false, None) && !guarded(false, Some(Row::New)));
-        assert!(guarded(true, None), "are you sure");
-        assert!(guarded(false, Some(Row::Delete(1))) && guarded(false, Some(Row::LeaveOut(0))));
+        assert!(!guarded(None, None) && !guarded(None, Some(Row::New)));
+        for sure in [Sure::AllKeys, Sure::Key(1), Sure::Memory, Sure::Group(0)] {
+            assert!(guarded(Some(sure), None), "are you sure");
+        }
+        assert!(guarded(None, Some(Row::Delete(1))) && guarded(None, Some(Row::LeaveOut(0))));
     }
 
     fn overs() -> [Over; 10] {
@@ -1795,15 +1830,36 @@ mod tests {
                 ..case.view(Tab::Model)
             }));
             let more = [
-                (Tab::Keys, true, None),
-                (Tab::Keys, false, Some(6)),
-                (Tab::Memory, true, None),
+                (Tab::Keys, Some(Sure::AllKeys), None),
+                (Tab::Keys, Some(Sure::Key(1)), None),
+                (Tab::Keys, None, Some(6)),
+                (Tab::Memory, Some(Sure::Memory), None),
             ];
             for (tab, sure, entering) in more {
                 views.push(View {
                     sure,
                     entering,
                     ..case.view(tab)
+                });
+            }
+            let new_to = ["OpenRouter (Anthropic model)".to_string(), "Google".to_string()];
+            let missing = case.view(Tab::Model).missing().first().copied();
+            let waits = Some((Said::Waiting, "What you picked is not in use yet."));
+            for (busy, entering, typing) in [
+                (false, missing, false),
+                (true, None, false),
+                (false, None, true),
+                (true, missing, true),
+            ] {
+                views.push(View {
+                    busy,
+                    entering,
+                    typing,
+                    new_to: &new_to,
+                    address_open: typing,
+                    back: Some("LM Studio"),
+                    note: waits,
+                    ..case.view(Tab::Model)
                 });
             }
             let id = case.memory.entries.last().map_or(0, |e| e.id);
@@ -1815,7 +1871,7 @@ mod tests {
                     ..case.view(Tab::Memory)
                 });
             }
-            for sure in [false, true] {
+            for sure in [None, Some(Sure::Group(2))] {
                 views.push(View {
                     over: Some(&Over::Entries),
                     group: Some(2),
@@ -1845,7 +1901,7 @@ mod tests {
 
     #[test]
     fn everything_is_inside_and_nothing_covers_anything_on_any_screen() {
-        for vendor in ["", "openai", "ollama"] {
+        for vendor in [""].into_iter().chain(PROVIDERS.iter().map(|p| p.vendor)) {
             all(&Case::new(vendor), |_, pages, name, (w, h)| {
                 for (n, page) in pages.iter().enumerate() {
                     check(page, &format!("{name}, part {n}"));
@@ -1860,7 +1916,7 @@ mod tests {
         let within = |[x, y, w, h]: [i32; 4], [ox, oy, ow, oh]: [i32; 4], gap: i32| {
             x >= ox + gap && y >= oy + gap && x + w <= ox + ow - gap && y + h <= oy + oh - gap
         };
-        for vendor in ["", "openai", "ollama"] {
+        for vendor in [""].into_iter().chain(PROVIDERS.iter().map(|p| p.vendor)) {
             all(&Case::new(vendor), |_, pages, name, _| {
                 for page in pages {
                     let of = |is: fn(&Kind) -> bool| page.parts.iter().filter(move |p| is(&p.kind));
@@ -1928,6 +1984,9 @@ mod tests {
                     CLEAR,
                     CLEAR_NOT,
                     CLEAR_SURE,
+                    KEY_SURE,
+                    KEY_NOT,
+                    REVERT,
                 ]
                 .contains(id);
                 let times = seen.iter().filter(|(other, _)| other == id).count();
@@ -2013,6 +2072,21 @@ mod tests {
                 let made = page(&view, &Letters, work).page;
                 assert!(ids(&made).contains(&ENTRY), "row {row} on {work:?}");
             }
+            // And under the models of a company, whichever is picked.
+            for p in PROVIDERS.iter().filter(|p| p.key_needed) {
+                let mut case = Case::new(p.vendor);
+                case.saved.fill(Some(false));
+                for row in models::rows(p.vendor, "") {
+                    case.form.model = row.id;
+                    let view = View {
+                        entering: p.key.and_then(models_page::row_of),
+                        find: Some(ENTRY),
+                        ..case.view(Tab::Model)
+                    };
+                    let made = page(&view, &Letters, work).page;
+                    assert!(ids(&made).contains(&ENTRY), "{} on {work:?}", p.vendor);
+                }
+            }
             let apps = Over::Apps;
             let last = APP_ROW + case.apps.len() as i32 - 1;
             let view = View {
@@ -2048,7 +2122,8 @@ mod tests {
         case.saved = vec![Some(true); keys().len()];
         assert!(!case.view(Tab::Model).who().contains("no OpenAI key"));
         case.form.model.clear();
-        assert_eq!(case.view(Tab::Model).who(), "", "nothing is said that is not known");
+        let unknown = case.view(Tab::Model).who();
+        assert_eq!(unknown, "Pick a model to see who would receive your screen.");
         let case = Case::new("ollama");
         assert_eq!(case.view(Tab::Model).who(), "Everything stays on this computer.");
     }
@@ -2089,16 +2164,16 @@ mod tests {
     #[test]
     fn the_memory_page_says_who_gets_it_and_when_nobody_does() {
         let mut case = Case::new("");
-        let shown = |case: &Case, sure: bool| {
+        let shown = |case: &Case, sure: Option<Sure>| {
             let view = View {
                 sure,
                 ..case.view(Tab::Memory)
             };
             page(&view, &Letters, SCREENS[0]).page
         };
-        let says = |case: &Case, text: &str| shown(case, false).parts.iter().any(|p| p.text.contains(text));
+        let says = |case: &Case, text: &str| shown(case, None).parts.iter().any(|p| p.text.contains(text));
         let using = |case: &Case| {
-            let part = shown(case, false).parts.into_iter().find(|p| p.id == MEMORY).unwrap();
+            let part = shown(case, None).parts.into_iter().find(|p| p.id == MEMORY).unwrap();
             (part.on, part.off)
         };
         assert_eq!(using(&case), (false, true), "there is no model yet");
@@ -2123,12 +2198,15 @@ mod tests {
         assert!(says(&case, "see General"));
         // Forgetting takes two presses, in two places of the foot.
         let there = |sure| ids(&shown(&case, sure));
-        assert!(there(false).contains(&ERASE) && !there(false).contains(&ERASE_SURE));
-        assert!(there(true).contains(&ERASE_SURE) && !there(true).contains(&ERASE));
+        assert!(there(None).contains(&ERASE) && !there(None).contains(&ERASE_SURE));
+        let asks = there(Some(Sure::Memory));
+        assert!(asks.contains(&ERASE_SURE) && !asks.contains(&ERASE));
+        let other = there(Some(Sure::AllKeys));
+        assert!(!other.contains(&ERASE_SURE), "another question");
         // And there has to be something.
         case.memory = Memories::default();
         for id in [ERASE, OPEN_FILE, SENT] {
-            assert!(!ids(&shown(&case, false)).contains(&id), "{id}");
+            assert!(!ids(&shown(&case, None)).contains(&id), "{id}");
         }
     }
 
@@ -2233,8 +2311,8 @@ mod tests {
             let made = foot(&view);
             (made.text, made.buttons.iter().map(|b| b.0).collect::<Vec<_>>())
         };
-        assert_eq!(of(None, false).1, [ADD]);
-        assert_eq!(of(None, true).1, [ADD], "not all of them, from here");
+        assert_eq!(of(None, None).1, [ADD]);
+        assert_eq!(of(None, Some(Sure::Group(0))).1, [ADD], "not all of them, from here");
         for (n, (name, _)) in GROUPS.iter().enumerate() {
             let these: Vec<_> = case
                 .memory
@@ -2243,8 +2321,10 @@ mod tests {
                 .filter(|e| memory::group(e.class) == n)
                 .collect();
             assert!(!these.is_empty(), "{name}");
-            assert_eq!(of(Some(n), false).1, [CLEAR]);
-            let (text, buttons) = of(Some(n), true);
+            assert_eq!(of(Some(n), None).1, [CLEAR]);
+            let other = Some(Sure::Group((n + 1) % GROUPS.len()));
+            assert_eq!(of(Some(n), other).1, [CLEAR], "another group was asked about");
+            let (text, buttons) = of(Some(n), Some(Sure::Group(n)));
             assert_eq!(buttons, [CLEAR_SURE, CLEAR_NOT]);
             assert_eq!(text.contains("pinned"), these.iter().any(|e| e.pinned), "{text}");
             assert!(these.len() == 1 || text.contains(name), "{text}");
@@ -2275,5 +2355,80 @@ mod tests {
         assert_eq!(split(&[0, 40, 90], 120, 95), [(0, 90), (90, 120)]);
         assert_eq!(split(&[0, 40, 90], 120, 45), [(0, 40), (40, 90), (90, 120)]);
         assert_eq!(split(&[0], 120, 45), [(0, 120)]);
+    }
+
+    /// Every range of ids in the settings window. A press is known by its id
+    /// alone.
+    #[test]
+    fn no_id_means_two_things() {
+        let one = |id: i32| id..=id;
+        let ranges = [
+            PAGE..=PAGE + TABS.len() as i32 - 1,
+            PROVIDER..=ADDRESS,
+            SAVE..=WHO,
+            PROVIDER_ROW..=PROVIDER_ROW + PROVIDERS.len() as i32 - 1,
+            CHECK..=CHECK + CHECKS.len() as i32,
+            EARLIER..=NOTE,
+            MEMORY..=LEFT_OUT,
+            one(OUT_YES),
+            GROUP..=GROUP + GROUPS.len() as i32,
+            OUT_NO..=CLEAR_NOT,
+            KEY_SET..=KEY_SET + keys().len() as i32 - 1,
+            KEY_DELETE..=KEY_DELETE_LAST,
+            ENTRY..=KEY_NOT,
+            SCREEN..=WHICH_SCREEN,
+            CONFIRM..=WAIT_MORE,
+            OPEN_KEY..=TALK_KEY,
+            one(VOICE),
+            VOICE_YES..=VOICE_NO,
+            ENGINE..=ENGINE + ENGINES.len() as i32 - 1,
+            LOOK..=LOOK + LOOKS.len() as i32 - 1,
+            one(LIGHT),
+            SCREEN_ROW..=APP_ROW - 1,
+            APP_ROW..=OUT_ROW - 1,
+            OUT_ROW..=PIN - 1,
+            PIN..=EDIT - 1,
+            EDIT..=DELETE - 1,
+            DELETE..=USE - 1,
+            USE..=USE_LAST,
+            MODEL_OTHER..=ASK,
+            KEY_HELP..=MODEL_CANCEL,
+            MODEL_ROW..=MODEL_ROW + MODEL_ROWS as i32 - 1,
+        ];
+        for (n, a) in ranges.iter().enumerate() {
+            // The message of a press has 16 bits for it.
+            assert!(a.start() <= a.end() && *a.start() > 2 && *a.end() <= 0xFFFF, "{a:?}");
+            for b in &ranges[n + 1..] {
+                assert!(a.end() < b.start() || b.end() < a.start(), "{a:?} and {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_is_deleted_only_after_its_own_question() {
+        let mut case = Case::new("openai");
+        case.settings.provider = Some("openai:a-model".into());
+        let row = |name: &str| keys().iter().position(|(_, key)| *key == name).unwrap();
+        let asks = |case: &Case, sure| {
+            let made = foot(&View {
+                sure,
+                ..case.view(Tab::Keys)
+            });
+            (made.text, made.buttons.iter().map(|b| b.0).collect::<Vec<_>>())
+        };
+        let (text, buttons) = asks(&case, Some(Sure::Key(row("OPENAI_API_KEY"))));
+        assert_eq!(buttons, [KEY_SURE, KEY_NOT]);
+        assert!(
+            text.contains("Delete the OpenAI key?") && text.contains("OpenAI stops working"),
+            "{text}"
+        );
+        let (text, _) = asks(&case, Some(Sure::Key(row("GEMINI_API_KEY"))));
+        assert!(!text.contains("stops working"), "{text}");
+        case.settings.decider = CHECKS[2].1.into();
+        let (text, _) = asks(&case, Some(Sure::Key(row("GEMINI_API_KEY"))));
+        assert!(text.contains("checked only on this computer"), "{text}");
+        for other in [None, Some(Sure::Memory), Some(Sure::Group(0)), Some(Sure::AllKeys)] {
+            assert!(!asks(&case, other).1.contains(&KEY_SURE), "{other:?}");
+        }
     }
 }

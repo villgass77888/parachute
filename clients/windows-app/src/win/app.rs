@@ -23,17 +23,17 @@ use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_ESCAPE,
 };
-use windows::Win32::UI::Shell::NIN_SELECT;
+use windows::Win32::UI::Shell::{NIN_SELECT, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CallNextHookEx, DefWindowProcW, DispatchMessageW, FindWindowExW, FindWindowW,
     GetCursorPos, GetMessageExtraInfo, GetMessageW, GetWindowThreadProcessId, HHOOK, ICON_BIG, ICON_SMALL, KillTimer,
     MSG, MSGF_MENU, PBT_APMSUSPEND, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON,
-    SendMessageW, SetTimer, SetWindowDisplayAffinity, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-    WDA_EXCLUDEFROMCAPTURE, WH_MSGFILTER, WM_APP, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_ENTERIDLE,
-    WM_HOTKEY, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETICON, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE,
-    WS_EX_TOOLWINDOW, WS_POPUP, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
+    SW_SHOWNORMAL, SendMessageW, SetTimer, SetWindowDisplayAffinity, SetWindowsHookExW, TranslateMessage,
+    UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WH_MSGFILTER, WM_APP, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION,
+    WM_ENTERIDLE, WM_HOTKEY, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETICON, WM_SETTINGCHANGE, WM_TIMER,
+    WM_WTSSESSION_CHANGE, WS_EX_TOOLWINDOW, WS_POPUP, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, w};
 
 use super::ask_box;
 use super::autostart::RunKey;
@@ -43,7 +43,7 @@ use super::glass;
 use super::mark;
 use super::pages;
 use super::pill;
-use super::settings_window::{self, Host};
+use super::settings_window::{self, Host, Tab};
 use super::sheet;
 use super::tray::{self, Icon};
 use super::window::{self, Spec, Window};
@@ -52,6 +52,7 @@ use crate::consent::{self, Consent};
 use crate::filter;
 use crate::hotkey::Hotkey;
 use crate::memory::{self, Keeper};
+use crate::models;
 use crate::pill::How;
 use crate::screens;
 use crate::session::{Job, Msg, Plan, Report, Told, What};
@@ -369,6 +370,30 @@ fn read_in_notepad(file: &Path) -> Result<(), String> {
         .map_err(|_| fail.into())
 }
 
+/// Open one of the companies' own pages for keys in the user's browser. Nothing
+/// goes along: the address is one of a few fixed ones.
+fn browse(page: &'static str) -> Result<(), String> {
+    if !models::PROVIDERS.iter().any(|p| p.key_page() == Some(page)) {
+        return Err("That page is not on the list.".into());
+    }
+    // SAFETY: strings that outlive the call; no window and no other pointers.
+    let done = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(page),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // By its own documentation, more than 32 is success.
+    match done.0 as usize > 32 {
+        true => Ok(()),
+        false => Err(format!("Windows opened no browser. The page is {page}")),
+    }
+}
+
 /// Let Windows start Parachute at sign-in, or no longer.
 fn at_sign_in(old: &Settings, new: &Settings) -> Result<(), String> {
     if old.launch_at_login == new.launch_at_login {
@@ -478,6 +503,7 @@ impl App {
             let mut shell = self.shell.borrow_mut();
             let pending = self.consent.pending(&consent::recipients(shell.settings()));
             shell.consent_pending(pending);
+            shell.settings_open(settings_window::is_open());
             look_for_screen(&mut shell);
             shell.on(event)
         };
@@ -491,8 +517,11 @@ impl App {
                 Effect::LeaveBox { sent, hide } => ask_box::leave(&sent, hide),
                 Effect::HideBox => ask_box::hide(),
                 Effect::AskConsent(request) => self.ask(request),
-                Effect::OpenSettings => self.open_settings(false),
-                Effect::OpenVoice => self.open_settings(true),
+                Effect::OpenSettings => self.open_settings(None),
+                Effect::OpenModels => self.open_settings(Some(Tab::Model)),
+                Effect::OpenVoice => self.open_settings(Some(Tab::Voice)),
+                Effect::SettingsAgreed => settings_window::answered(true),
+                Effect::SettingsRefused => settings_window::answered(false),
                 Effect::ShowMark => self.show_mark(),
                 Effect::MarkListens => mark::listens(),
                 Effect::HideMark => self.hide_mark(),
@@ -540,6 +569,7 @@ impl App {
             }
         }
         ask_box::refresh();
+        settings_window::look_again();
     }
 
     fn running(&self) -> bool {
@@ -755,7 +785,8 @@ impl App {
         }
     }
 
-    fn open_settings(&self, voice: bool) {
+    /// `at`: this page of them.
+    fn open_settings(&self, at: Option<Tab>) {
         let consent = Consent::new(self.consent_file.clone());
         let tell = |event: Event| {
             if let Some(app) = app() {
@@ -777,6 +808,14 @@ impl App {
                     app.on(Event::KeysChanged(change));
                 }
             }),
+            pending: Box::new(|s| {
+                let request = app().and_then(|a| a.consent.pending(&consent::recipients(s)));
+                request.map(|r| r.new).unwrap_or_default()
+            }),
+            busy: Box::new(|| app().is_some_and(|a| a.running())),
+            ask_again: Box::new(move || tell(Event::ConsentDue)),
+            ask: Box::new(move || tell(Event::Activated)),
+            browse: Box::new(browse),
             key_field: Box::new(move |open| tell(Event::KeyField(open))),
             forget: Box::new(move || {
                 consent.forget()?;
@@ -807,8 +846,11 @@ impl App {
             }),
         });
         match opened {
-            Ok(()) if voice => settings_window::show_voice(),
-            Ok(()) => {}
+            Ok(()) => {
+                if let Some(tab) = at {
+                    settings_window::show(tab);
+                }
+            }
             Err(problem) => self.shell.borrow_mut().problem(problem),
         }
     }
@@ -881,10 +923,12 @@ impl App {
         let store = Box::new(move |names: &[String]| consent.record(names));
         let closed = Box::new(|stored| {
             if let Some(app) = app() {
-                app.on(if stored {
-                    Event::ConsentStored
-                } else {
-                    Event::ConsentRefused
+                // With nothing picked there is nothing to ask for yet.
+                let picked = app.shell.borrow().settings().provider.is_some();
+                app.on(match stored {
+                    true if picked || settings_window::is_open() => Event::ConsentStored,
+                    true => Event::PickModel,
+                    false => Event::ConsentRefused,
                 });
             }
         });
