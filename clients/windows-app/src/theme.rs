@@ -192,13 +192,12 @@ pub struct Radii {
     pub compact: i32,
     pub panel: i32,
     pub strip: i32,
-    pub field: i32,
-    pub ask_field: i32,
-    pub segment: i32,
+    /// A box with several lines in it.
+    pub lines: i32,
+    /// The most a row to press is rounded. What is lower is a pill.
+    pub row: i32,
     pub tile: i32,
-    pub tile_small: i32,
-    pub button: i32,
-    pub button_small: i32,
+    pub tile_hero: i32,
     pub key_cap: i32,
 }
 
@@ -218,6 +217,8 @@ pub struct Glass {
     /// An icon on ember.
     pub on_ember: Rgb,
     pub well: Rgb,
+    /// Behind words about safety: no light is under them.
+    pub strip: Rgb,
     pub segment_text: Rgb,
     pub tile_ink: Rgb,
     pub focus: Rgb,
@@ -227,6 +228,9 @@ pub struct Glass {
     pub segment: Paint,
     pub line: Paint,
     pub quiet: Paint,
+    /// A quiet part under the pointer, and while it is pressed.
+    pub over: Paint,
+    pub down: Paint,
     pub quiet_line: Paint,
     pub tile: Paint,
     pub tile_wait: Paint,
@@ -235,8 +239,9 @@ pub struct Glass {
     pub edge: Paint,
     pub edge_top: Paint,
     pub dash: Paint,
-    pub leak: Paint,
     pub leak_live: Paint,
+    /// The light under the pointer.
+    pub light: Paint,
     pub sheen: Paint,
     pub grain: Paint,
     pub shadow_far: Paint,
@@ -245,6 +250,13 @@ pub struct Glass {
     pub rim: [Paint; 2],
     /// Behind the list at the side of a window: at its top, and at its foot.
     pub side: [Paint; 2],
+    /// Laid over the main button under the pointer, and while it is pressed.
+    pub on_primary: [Paint; 2],
+    /// The colours in the card (`crate::glass::pools`).
+    pub pools: [Paint; 5],
+    /// The colours of light that moves and of what is chosen: emerald, blue,
+    /// violet, magenta, gold. Never of a word or an icon.
+    pub aurora: [Paint; 5],
     /// How much of the light around the card is shown.
     pub halo_percent: u16,
     pub prism: Prism,
@@ -282,6 +294,11 @@ impl Glass {
         let parse = |v: &Value, name: &str| v.as_str().and_then(Paint::parse).ok_or(missing(name));
         let paint = |name: &str| parse(&of[name], name);
         let color = |name: &str| paint(name).and_then(|p| (p.alpha == 1000).then_some(p.rgb).ok_or(missing(name)));
+        let five = |name: &str| -> Result<[Paint; 5], String> {
+            let all = of[name].as_array().filter(|a| a.len() == 5).ok_or(missing(name))?;
+            let read: Result<Vec<Paint>, String> = all.iter().map(|v| parse(v, name)).collect();
+            read?.try_into().map_err(|_| missing(name))
+        };
         let light = |name: &str| of["wave"][name].as_str().and_then(Rgb::parse).ok_or(missing(name));
         let radius = |name: &str| {
             let n = all["radius"][name].as_i64().filter(|n| (1..=100).contains(n));
@@ -310,6 +327,7 @@ impl Glass {
             ember: color("ember")?,
             on_ember: color("on_ember")?,
             well: color("well")?,
+            strip: color("strip")?,
             segment_text: color("segment_text")?,
             tile_ink: color("tile_ink")?,
             focus: color("focus")?,
@@ -319,6 +337,8 @@ impl Glass {
             segment: paint("segment")?,
             line: paint("line")?,
             quiet: paint("quiet")?,
+            over: paint("over")?,
+            down: paint("down")?,
             quiet_line: paint("quiet_line")?,
             tile: paint("tile")?,
             tile_wait: paint("tile_wait")?,
@@ -327,14 +347,20 @@ impl Glass {
             edge: paint("edge")?,
             edge_top: paint("edge_top")?,
             dash: paint("dash")?,
-            leak: paint("leak")?,
             leak_live: paint("leak_live")?,
+            light: paint("light")?,
             sheen: paint("sheen")?,
             grain: paint("grain")?,
             shadow_far: paint("shadow_far")?,
             shadow_near: paint("shadow_near")?,
             rim: [parse(&of["rim"][0], "rim")?, parse(&of["rim"][1], "rim")?],
             side: [parse(&of["side"][0], "side")?, parse(&of["side"][1], "side")?],
+            on_primary: [
+                parse(&of["on_primary"][0], "on_primary")?,
+                parse(&of["on_primary"][1], "on_primary")?,
+            ],
+            pools: five("pools")?,
+            aurora: five("aurora")?,
             halo_percent: of["halo_percent"]
                 .as_u64()
                 .filter(|n| *n <= 100)
@@ -356,13 +382,10 @@ impl Glass {
                 compact: radius("compact")?,
                 panel: radius("panel")?,
                 strip: radius("strip")?,
-                field: radius("field")?,
-                ask_field: radius("ask_field")?,
-                segment: radius("segment")?,
+                lines: radius("lines")?,
+                row: radius("row")?,
                 tile: radius("tile")?,
-                tile_small: radius("tile_small")?,
-                button: radius("button")?,
-                button_small: radius("button_small")?,
+                tile_hero: radius("tile_hero")?,
                 key_cap: radius("key_cap")?,
             },
             space: serde_json::from_value(all["space"].clone()).map_err(|_| missing("space"))?,
@@ -473,6 +496,7 @@ impl Skin {
                 tile_ink: s.window_text,
                 tint: s.window,
                 well: s.window,
+                strip: s.window,
                 primary: s.highlight,
                 primary_ink: s.highlight_text,
                 ember: s.highlight,
@@ -488,14 +512,20 @@ impl Skin {
                 panel: none,
                 panel_strong: none,
                 quiet: none,
+                over: none,
+                down: none,
                 tile: none,
                 tile_wait: none,
                 tile_stop: none,
                 tile_plain: none,
                 edge_top: none,
-                leak: none,
                 leak_live: none,
+                light: none,
                 sheen: none,
+                on_primary: [none, none],
+                pools: [none; 5],
+                // What is chosen has a line around it then too.
+                aurora: [line; 5],
                 grain: none,
                 shadow_far: none,
                 shadow_near: none,
@@ -627,13 +657,14 @@ mod tests {
     #[test]
     fn the_glass_look_reads_and_a_broken_one_says_what_is_missing() {
         let (dark, light) = (Glass::get(Theme::Dark), Glass::get(Theme::Light));
-        assert_eq!((dark.tint, light.tint), (Rgb(0x0B, 0x15, 0x12), Rgb(0xF6, 0xFB, 0xF8)));
+        assert_eq!((dark.tint, light.tint), (Rgb(0x0B, 0x0D, 0x0E), Rgb(0xF5, 0xF6, 0xF8)));
         assert_eq!(dark.sheen.alpha, 45);
         assert_eq!((dark.space[0], dark.space[7]), (4, 32));
-        assert_eq!(dark.types.title.size, 22);
+        assert_eq!(dark.types.title.size, 24);
         for (have, bad, missing) in [
             ("\"halo_percent\": 80", "\"halo_percent\": 180", "halo_percent"),
-            ("\"tint\": \"#0B1512\"", "\"tint\": \"#0B1512 50%\"", "tint"),
+            ("\"tint\": \"#0B0D0E\"", "\"tint\": \"#0B0D0E 50%\"", "tint"),
+            ("\"pools\": [\"#34D399 10%\",", "\"pools\": [", "pools"),
             ("\"#FFFFFF 11%\"", "\"#FFFFFF 11\"", "well_line"),
         ] {
             let e = Glass::read(&TOKENS.replace(have, bad), Theme::Dark).unwrap_err();
@@ -651,25 +682,45 @@ mod tests {
         }
     }
 
-    /// Every text on everything it can stand on, at the brightest or darkest
-    /// place of the card.
+    /// Every text on everything it can stand on, at every place of the card
+    /// and with every light at its strongest.
     #[test]
     fn text_on_glass_can_be_read() {
         for theme in [Theme::Dark, Theme::Light] {
             let g = Glass::get(theme);
-            let lit = |leak: Paint| [leak.over(g.tint), g.sheen.over(leak.over(g.tint))];
-            let mut cards = vec![g.tint, g.sheen.over(g.tint)];
-            cards.extend(lit(g.leak));
-            cards.extend(lit(g.leak_live));
-            let mut fills = cards.clone();
-            for paint in [g.panel, g.panel_strong, g.quiet] {
-                fills.extend(cards.iter().map(|card| paint.over(*card)));
-            }
-            fills.push(g.well);
-            let check = |name: &str, text: Rgb, fill: Rgb| {
+            let mut lowest: Vec<(&str, f64)> = Vec::new();
+            let mut check = |name: &'static str, text: Rgb, fill: Rgb| {
                 let c = contrast(text, fill);
                 assert!(c >= 4.5, "{theme:?} {name} on {fill:?}: {c:.2}");
+                match lowest.iter_mut().find(|(n, _)| *n == name) {
+                    Some((_, low)) => *low = low.min(c),
+                    None => lowest.push((name, c)),
+                }
             };
+            let grid = 48;
+            let at = |n: i32| n as f32 / (grid - 1) as f32;
+            let places = (0..grid * grid).map(|n| (at(n % grid), at(n / grid)));
+            let mut cards = Vec::new();
+            for (x, y) in places {
+                for live in [false, true] {
+                    let card = crate::glass::card_at(theme, live, x, y);
+                    for card in [card, g.sheen.over(card)] {
+                        cards.extend([card, g.light.over(card)]);
+                    }
+                }
+            }
+            let mut fills = cards.clone();
+            for paint in [g.panel, g.panel_strong, g.quiet, g.over, g.down] {
+                fills.extend(cards.iter().map(|card| paint.over(*card)));
+            }
+            // A button stands on a panel too.
+            for paint in [g.quiet, g.over, g.down] {
+                fills.extend(cards.iter().map(|card| paint.over(g.panel.over(*card))));
+            }
+            for solid in [g.well, g.strip] {
+                fills.push(solid);
+                fills.extend([g.quiet, g.over, g.down].map(|paint| paint.over(solid)));
+            }
             for fill in fills {
                 check("text", g.text, fill);
                 check("muted", g.muted, fill);
@@ -683,9 +734,18 @@ mod tests {
                 check("a waiting tile", g.waiting_text, g.tile_wait.over(*card));
                 check("a stopped tile", g.stopped_text, g.tile_stop.over(*card));
                 check("a plain tile", g.muted, g.tile_plain.over(*card));
-                check("a chosen segment", g.segment_text, g.segment.over(g.well));
             }
+            check("a chosen segment", g.segment_text, g.segment.over(g.well));
             check("the main button", g.primary_ink, g.primary);
+            for paint in g.on_primary {
+                check("the main button, lit", g.primary_ink, paint.over(g.primary));
+            }
+            // Lines need less: 3.
+            for line in g.aurora {
+                let c = contrast(line.over(g.tint), g.tint);
+                assert!(c >= 3.0, "{theme:?} a line of {line:?}: {c:.2}");
+            }
+            println!("{theme:?}: {lowest:.2?}");
         }
     }
 

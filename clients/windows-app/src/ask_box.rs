@@ -150,7 +150,7 @@ fn arrange(view: &View, now: &Now, m: &dyn Measure, compact: bool, answer_most: 
 
     let y = f.y;
     f.put(PLAIN, Kind::Mark, "", [left, y + 4, 28, 28]);
-    let name = [left + 40, y + 8, one_line(Font::Heading, "Parachute") + 2, 20];
+    let name = [left + 40, y + 7, one_line(Font::Heading, "Parachute") + 2, 22];
     f.put(PLAIN, Kind::Text(Font::Heading, Ink::Text), "Parachute", name);
     let (close, gear) = ([right - 36, y, 36, 36], [right - 76, y, 36, 36]);
     f.put(CLOSE, Kind::IconButton(Icon::Close), "Close", close);
@@ -209,7 +209,7 @@ fn arrange(view: &View, now: &Now, m: &dyn Measure, compact: bool, answer_most: 
             let high = f.height(Font::Body, asked, wide).min(ASKED_MOST);
             f.put(
                 PLAIN,
-                Kind::Panel(16),
+                Kind::Panel(20),
                 "",
                 [left, y, right - left, 12 + 16 + 4 + high + 12],
             );
@@ -272,7 +272,7 @@ fn arrange(view: &View, now: &Now, m: &dyn Measure, compact: bool, answer_most: 
         let words = left + 12 + 32 + 12;
         let high = f.height(Font::Sub, problem, end - words);
         let inner = high.max(32);
-        f.put(PLAIN, Kind::Panel(16), "", [left, y, right - left, inner + 24]);
+        f.put(PLAIN, Kind::Strip, "", [left, y, right - left, inner + 24]);
         let tile = [left + 12, y + 12 + (inner - 32) / 2, 32, 32];
         f.put(PLAIN, Kind::Tile(Icon::Warning, Tone::Stopped), "", tile);
         let at = [words, y + 12 + (inner - high) / 2, end - words, high];
@@ -640,7 +640,7 @@ pub(crate) mod tests {
     #[test]
     fn the_box_is_as_high_as_it_was_drawn() {
         let high = |work| page(&view(), &now(), &fake::Letters, work).size.1;
-        assert_eq!(high(1032), 388);
+        assert_eq!(high(1032), 390);
         assert!(high(400) < 300, "small on a small screen: {}", high(400));
     }
 

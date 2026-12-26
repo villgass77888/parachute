@@ -274,7 +274,7 @@ fn receivers(f: &mut Flow, all: &[Block], across: usize) {
     }
     f.y += pad;
     let at = [f.left, from, f.width(), f.y - from];
-    f.put(PLAIN, Kind::Panel(16), "", at);
+    f.put(PLAIN, Kind::Strip, "", at);
     // Under what is in it.
     let panel = f.parts.pop().expect("just put");
     f.parts.insert(place, panel);

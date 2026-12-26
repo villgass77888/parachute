@@ -62,11 +62,6 @@ pub struct Painter<'a> {
     pub clock: Option<f32>,
 }
 
-const WHITE: Paint = Paint {
-    rgb: Rgb(255, 255, 255),
-    alpha: 1000,
-};
-
 fn solid(rgb: Rgb) -> Paint {
     Paint { rgb, alpha: 1000 }
 }
@@ -80,6 +75,11 @@ fn weaker(p: Paint, percent: u16) -> Paint {
 
 fn boxed([x, y, w, h]: Place) -> [f32; 4] {
     [x as f32, y as f32, w as f32, h as f32]
+}
+
+/// Round at both ends. What is high is not a half circle.
+fn pill(at: [f32; 4]) -> Shape {
+    Shape(at, (at[3] / 2.0).min(28.0))
 }
 
 fn lower([x, y, w, h]: [f32; 4], by: f32) -> [f32; 4] {
@@ -166,6 +166,36 @@ impl Painter<'_> {
         }
     }
 
+    /// A thin edge that catches the light at its top.
+    fn luminous(&self, shape: Shape) -> Done {
+        let g = self.glass();
+        // The user's own colours stay as they are.
+        if self.skin.gray.is_some() {
+            return self.line(shape, 1.0, g.quiet_line);
+        }
+        let (b, Shape([x, y, _, h], _)) = (Brush(self.dc), shape);
+        self.line(shape, 1.0, g.edge)?;
+        let top = Paint { alpha: 0, ..g.edge_top };
+        let lit = b.linear((x, y), (x, y + h.min(56.0)), &[(0.0, g.edge_top), (1.0, top)])?;
+        b.line(shape, 1.0, &lit);
+        Ok(())
+    }
+
+    /// The colours around what is chosen, still. A mark beside it says it too.
+    fn chosen(&self, shape: Shape) -> Done {
+        let (b, Shape([x, y, w, h], _)) = (Brush(self.dc), shape);
+        let [_, blue, violet, magenta, gold] = self.glass().aurora;
+        let stops = [(0.0, blue), (0.40, violet), (0.75, magenta), (1.0, gold)];
+        let tilt = (w * 20f32.to_radians().tan()).min(h) / 2.0;
+        let middle = y + h / 2.0;
+        b.line(
+            shape,
+            1.5,
+            &b.linear((x, middle - tilt), (x + w, middle + tilt), &stops)?,
+        );
+        Ok(())
+    }
+
     /// Around the control that has the keyboard.
     fn ring(&self, shape: Shape) -> Done {
         self.line(shape.around(4.0), 2.0, solid(self.glass().focus))
@@ -179,10 +209,10 @@ impl Painter<'_> {
             Kind::Panel(radius) => {
                 let shape = Shape(at, *radius as f32);
                 self.fill(shape, g.panel)?;
-                self.line(shape, 1.0, g.quiet_line)
+                self.luminous(shape)
             }
             Kind::Well(open) => {
-                let shape = Shape(at, radius.ask_field as f32);
+                let shape = pill(at);
                 self.fill(shape, solid(g.well))?;
                 if *open {
                     self.line(shape, 2.0, solid(g.ember))
@@ -191,7 +221,7 @@ impl Painter<'_> {
                 }
             }
             Kind::Bar => {
-                let shape = Shape(at, radius.field as f32);
+                let shape = pill(at);
                 self.fill(shape, solid(g.well))?;
                 self.line(shape, 1.0, g.well_line)
             }
@@ -199,8 +229,15 @@ impl Painter<'_> {
                 let b = Brush(self.dc);
                 let [top, foot] = g.side;
                 let shade = b.linear((x, y), (x, y + h), &[(0.0, top), (1.0, foot)])?;
-                b.fill_within(self.card, at, &shade);
-                Ok(())
+                let shape = Shape(at, radius.panel as f32);
+                self.fill(shape, g.panel)?;
+                b.fill(shape, &shade);
+                self.luminous(shape)
+            }
+            Kind::Strip => {
+                let shape = Shape(at, radius.strip as f32);
+                self.fill(shape, solid(g.strip))?;
+                self.luminous(shape)
             }
             Kind::Line => self.fill(Shape(at, 0.0), g.line),
             Kind::Mark => self.mark(at),
@@ -297,9 +334,9 @@ impl Painter<'_> {
                 self.icon(*icon, 16.0, lower(at, if state.down { 1.0 } else { 0.0 }), ink)
             }
             Kind::IconButton(icon) => {
-                let shape = Shape(at, radius.tile as f32);
+                let shape = pill(at);
                 if (state.over || state.down) && !part.off {
-                    self.fill(shape, if state.down { g.panel } else { g.quiet })?;
+                    self.fill(shape, if state.down { g.down } else { g.over })?;
                 }
                 let lit = state.over || self.skin.gray.is_some();
                 let pinned = *icon == Icon::Pinned;
@@ -317,7 +354,7 @@ impl Painter<'_> {
                 if state.focus { self.ring(shape) } else { Ok(()) }
             }
             Kind::Segment => {
-                let shape = Shape(at, radius.segment as f32);
+                let shape = pill(at);
                 if state.on {
                     self.fill(shape, g.segment)?;
                     self.line(shape, 1.0, g.quiet_line)?;
@@ -331,12 +368,13 @@ impl Painter<'_> {
                 if state.focus { self.ring(shape) } else { Ok(()) }
             }
             Kind::Entry(icon) => {
-                let shape = Shape(at, radius.tile as f32);
+                let shape = Shape(at, (h / 2.0).min(radius.row as f32));
                 if state.on {
                     self.fill(shape, g.panel_strong)?;
-                    self.fill(Shape([x, y + (h - 16.0) / 2.0, 3.0, 16.0], 1.5), solid(g.primary))?;
+                    self.line(shape, 1.0, g.quiet_line)?;
+                    self.fill(Shape([x + 5.0, y + (h - 16.0) / 2.0, 3.0, 16.0], 1.5), solid(g.primary))?;
                 } else if state.over {
-                    self.fill(shape, g.quiet)?;
+                    self.fill(shape, g.over)?;
                 }
                 let (font, ink) = if state.on {
                     (Font::Button, Ink::Text)
@@ -362,41 +400,48 @@ impl Painter<'_> {
                 let shape = Shape(at, h / 2.0);
                 let (fill, ink) = match state {
                     State { on: true, .. } => (g.tile, g.tile_ink),
-                    State { over: true, .. } => (g.panel_strong, g.muted),
+                    State { over: true, .. } => (g.over, g.muted),
                     _ => (g.quiet, g.muted),
                 };
                 self.fill(shape, fill)?;
-                self.line(shape, 1.0, g.quiet_line)?;
+                if state.on {
+                    self.chosen(shape)?;
+                } else {
+                    self.line(shape, 1.0, g.quiet_line)?;
+                }
                 self.text(&part.text, Font::Caption, Fit::Middle, at, solid(ink))?;
                 if state.focus { self.ring(shape) } else { Ok(()) }
             }
             Kind::Row(icon) => {
-                let shape = Shape(at, radius.tile as f32);
+                let shape = Shape(at, (h / 2.0).min(radius.row as f32));
                 if (state.over || state.down) && !part.off {
-                    self.fill(shape, g.quiet)?;
+                    self.fill(shape, if state.down { g.down } else { g.over })?;
+                }
+                if state.on {
+                    self.chosen(shape)?;
                 }
                 let tone = if state.on { Tone::Good } else { Tone::Off };
-                self.tile(*icon, tone, [x + 8.0, y + (h - 32.0) / 2.0, 32.0, 32.0])?;
+                self.tile(*icon, tone, [x + 10.0, y + (h - 32.0) / 2.0, 32.0, 32.0])?;
                 let (name, means) = part.text.split_once('\n').unwrap_or((&part.text, ""));
-                let (left, wide) = (x + 52.0, w - 52.0 - 40.0);
-                let high = if means.is_empty() { 20.0 } else { 38.0 };
+                let (left, wide) = (x + 54.0, w - 54.0 - 44.0);
+                let high = if means.is_empty() { 22.0 } else { 40.0 };
                 let top = y + (h - high) / 2.0;
                 self.text(
                     name,
                     Font::Heading,
                     Fit::Cut,
-                    [left, top, wide, 20.0],
+                    [left, top, wide, 22.0],
                     self.ink(Ink::Text),
                 )?;
                 self.text(
                     means,
                     Font::Sub,
                     Fit::Cut,
-                    [left, top + 20.0, wide, 18.0],
+                    [left, top + 22.0, wide, 18.0],
                     self.ink(Ink::Muted),
                 )?;
                 // The round mark of a choice.
-                let round = Shape([x + w - 28.0, y + (h - 18.0) / 2.0, 18.0, 18.0], 9.0);
+                let round = Shape([x + w - 32.0, y + (h - 18.0) / 2.0, 18.0, 18.0], 9.0);
                 if state.on {
                     self.fill(round, solid(g.primary))?;
                     self.fill(round.inside(6.0), solid(g.primary_ink))?;
@@ -414,7 +459,7 @@ impl Painter<'_> {
                 let (track, knob) = if state.on {
                     (solid(g.primary), solid(g.primary_ink))
                 } else {
-                    (if state.over { g.panel_strong } else { g.quiet }, solid(g.muted))
+                    (if state.over { g.over } else { g.quiet }, solid(g.muted))
                 };
                 let fade = |p| if part.off { self.dim(p) } else { p };
                 self.fill(shape, fade(track))?;
@@ -426,8 +471,7 @@ impl Painter<'_> {
                 if state.focus { self.ring(shape) } else { Ok(()) }
             }
             Kind::Field(f) => {
-                let radius = if f.large { radius.ask_field } else { radius.field };
-                self.well(Shape(at, radius as f32), state)?;
+                self.well(pill(at), state)?;
                 let font = if f.large { Font::Field } else { Font::Body };
                 match state.stand_in.as_deref() {
                     None => Ok(()),
@@ -436,7 +480,7 @@ impl Painter<'_> {
                 }
             }
             Kind::Area(_) => {
-                self.well(Shape(at, radius.panel as f32), state)?;
+                self.well(Shape(at, radius.lines as f32), state)?;
                 if let Some(lines) = &state.stand_in {
                     self.stand_in(lines, Font::Body, boxed(part.inside()))?;
                 }
@@ -469,9 +513,9 @@ impl Painter<'_> {
             Tone::Off => (g.tile_plain, g.muted),
         };
         let (radius, size) = match side {
-            48.0.. => (16.0, 24.0),
+            48.0.. => (g.radius.tile_hero as f32, 24.0),
             36.0.. => (g.radius.tile as f32, 18.0),
-            _ => (g.radius.tile_small as f32, 15.0),
+            _ => ((g.radius.tile as f32).min(side * 0.36), 15.0),
         };
         self.fill(Shape(at, radius), fill)?;
         self.icon(icon, size, at, solid(ink))
@@ -532,9 +576,9 @@ impl Painter<'_> {
         // The user's own colours stay as they are.
         if self.skin.gray.is_none() {
             if state.down {
-                self.fill(shape, weaker(solid(Rgb(0, 0, 0)), 8))?;
+                self.fill(shape, g.on_primary[1])?;
             } else if state.over {
-                self.fill(shape, weaker(WHITE, 16))?;
+                self.fill(shape, g.on_primary[0])?;
             }
         }
         if state.focus { self.ring(shape) } else { Ok(()) }
@@ -550,8 +594,8 @@ impl Painter<'_> {
             let fade = |p| if part.off { self.dim(p) } else { p };
             let fill = match state {
                 _ if part.off => g.quiet,
-                State { down: true, .. } => g.panel,
-                State { over: true, .. } => g.panel_strong,
+                State { down: true, .. } => g.down,
+                State { over: true, .. } => g.over,
                 _ => g.quiet,
             };
             self.fill(shape, fade(fill))?;

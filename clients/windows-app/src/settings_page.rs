@@ -129,8 +129,13 @@ const SIDE: i32 = 208;
 const SIDE_NARROW: i32 = 64;
 /// The top of the window, to move it by.
 pub const HEADER: i32 = 56;
-/// The least there is of what is always at the bottom of a page.
-const FOOT: i32 = 72;
+/// The strip that is always at the bottom of a page: the least of its height,
+/// what is under it, and how much higher buttons make it.
+const FOOT: i32 = 56;
+const UNDER: i32 = 16;
+const FOOT_BUTTONS: i32 = 48;
+/// The least width of the words beside the buttons.
+const FOOT_WORDS: i32 = 180;
 /// Between two rows and around them.
 const ROW_PAD: i32 = 10;
 const ROW_LEAST: i32 = 56;
@@ -409,7 +414,7 @@ pub fn page(view: &View, m: &dyn Measure, work: (i32, i32)) -> Made {
     // on whether there is more than one part.
     let foot = foot(view);
     let room = |parts: usize, part: usize| {
-        let (made, top) = bottom(m, &foot, (side, left, right, width, height), (part, parts));
+        let (made, top) = bottom(m, &foot, (left, right, height), (part, parts));
         let end = if made.is_empty() { height - 20 } else { top - 12 };
         (made, end - from)
     };
@@ -441,15 +446,14 @@ pub fn page(view: &View, m: &dyn Measure, work: (i32, i32)) -> Made {
 
 /// The pages, at the side.
 fn list(f: &mut Flow, open: Tab, narrow: bool, side: i32, height: i32) {
-    f.put(PLAIN, Kind::Side, "", [0, 0, side, height]);
-    f.put(PLAIN, Kind::Line, "", [side - 1, 0, 1, height]);
+    f.put(PLAIN, Kind::Side, "", [8, 8, side - 12, height - 16]);
     let mark = if narrow { (side - 28) / 2 } else { 24 };
     // All of them are there on the smallest screen too, and none is too small
     // to click.
     let (top, first, below) = if height < 360 { (8, 42, 6) } else { (20, 66, 12) };
     f.put(PLAIN, Kind::Mark, "", [mark, top, 28, 28]);
     if !narrow {
-        let at = [mark + 40, top + 4, side - mark - 48, 20];
+        let at = [mark + 40, top + 3, side - mark - 48, 22];
         f.put(PLAIN, Kind::Text(Font::Heading, Ink::Text), "Settings", at);
     }
     let each = (height - first - below) / TABS.len() as i32;
@@ -474,10 +478,11 @@ fn top(f: &mut Flow, view: &View, width: i32) {
         end = f.button(BACK, Kind::QuietSmall(None), "Back", end - 8, (y + 2, 32));
     }
     let (title, wide) = (view.title(), end - 12 - f.left);
-    let high = f.height(Font::Title, title, wide);
+    let font = if f.compact { Font::Title } else { Font::Display };
+    let high = f.height(font, title, wide);
     f.y = y + 6;
     let at = [f.left, f.y, wide, high];
-    f.put(TITLE, Kind::Text(Font::Title, Ink::Text), title, at);
+    f.put(TITLE, Kind::Text(font, Ink::Text), title, at);
     f.y += high;
     let (ink, said) = match view.note {
         Some((true, note)) => (Ink::Good, note),
@@ -611,7 +616,7 @@ fn foot(view: &View) -> Foot {
 fn bottom(
     m: &dyn Measure,
     foot: &Foot,
-    (side, left, right, width, height): (i32, i32, i32, i32, i32),
+    (left, right, height): (i32, i32, i32),
     (part, parts): (usize, usize),
 ) -> (Vec<Part>, i32) {
     let last = part + 1 == parts;
@@ -635,33 +640,59 @@ fn bottom(
     let mut f = Flow::new(m, false, (left, right), 0);
     let tall = |kind: &Kind| if matches!(kind, Kind::QuietSmall(_)) { 32 } else { 40 };
     let wide: i32 = buttons.iter().map(|(_, k, label)| f.button_width(k, label) + 8).sum();
-    let words = left + if foot.icon.is_some() { 44 } else { 0 };
-    let room = right - wide - 12 - words;
-    let high = match foot.text.is_empty() {
-        true => 0,
-        false => f.height(Font::Sub, &foot.text, room),
+    let words = left + if foot.icon.is_some() { 12 + 32 + 12 } else { 16 };
+    let room = right - 16 - words;
+    // A low window has no room to give away.
+    let (pad, under) = if height < SIZE.1 { (16, UNDER / 2) } else { (24, UNDER) };
+    // The buttons stand beside the words, or under them where the words would
+    // get too narrow to read well.
+    let beside = room - wide - 8 >= FOOT_WORDS;
+    let room = if beside { room - wide - 8 } else { room };
+    let (high, said) = match foot.text.is_empty() {
+        true => (0, 0),
+        false => {
+            let high = f.height(Font::Sub, &foot.text, room);
+            (high, FOOT.max(high + pad))
+        }
     };
-    let all = FOOT.max(high + 24);
-    let top = height - all;
-    f.put(PLAIN, Kind::Line, "", [side, top, width - side, 1]);
+    let all = match (said, buttons.is_empty()) {
+        (0, _) => FOOT,
+        (said, true) => said,
+        (said, false) if beside => said,
+        (said, false) => said + FOOT_BUTTONS,
+    };
+    let top = height - under - all;
+    if said > 0 {
+        f.put(PLAIN, Kind::Strip, "", [left, top, right - left, all]);
+    }
     if let Some(icon) = foot.icon {
         let tone = if foot.ink == Some(Ink::Stopped) {
             Tone::Stopped
         } else {
             Tone::Good
         };
-        f.put(PLAIN, Kind::Tile(icon, tone), "", [left, top + (all - 32) / 2, 32, 32]);
+        f.put(
+            PLAIN,
+            Kind::Tile(icon, tone),
+            "",
+            [left + 12, top + (said - 32) / 2, 32, 32],
+        );
     }
     if high > 0 {
         let ink = foot.ink.unwrap_or(Ink::Muted);
-        let at = [words, top + (all - high) / 2, room, high];
+        let at = [words, top + (said - high) / 2, room, high];
         f.put(WHO, Kind::Text(Font::Sub, ink), &foot.text, at);
     }
     // In the order they are read.
-    let mut end = right - wide + 8;
+    let mut end = right - if said > 0 { 12 } else { 0 } - wide + 8;
+    let (line, line_high) = if said == 0 || beside {
+        (top, all)
+    } else {
+        (top + said - 8, FOOT_BUTTONS)
+    };
     for (id, kind, label) in buttons.into_iter().rev() {
         let (wide, high) = (f.button_width(&kind, label), tall(&kind));
-        f.put(id, kind, label, [end, top + (all - high) / 2, wide, high]);
+        f.put(id, kind, label, [end, line + (line_high - high) / 2, wide, high]);
         end += wide + 8;
     }
     (f.parts, top)
@@ -754,7 +785,7 @@ impl Body<'_> {
 
     fn end(&mut self, panel: Panel) {
         let at = [self.f.left, panel.top, self.f.width(), self.f.y - panel.top];
-        self.f.put(PLAIN, Kind::Panel(20), "", at);
+        self.f.put(PLAIN, Kind::Panel(24), "", at);
         let made = self.f.parts.pop();
         self.f.parts.extend(made);
         // Before what is in it.
@@ -799,7 +830,7 @@ impl Body<'_> {
 
     /// One of a few choices under each other, `high`, with room at the right.
     fn row(&mut self, id: i32, icon: Icon, text: &str, on: bool, (high, room): (i32, i32)) {
-        let at = [self.f.left + 6, self.f.y + 4, self.f.width() - 12 - room, high - 8];
+        let at = [self.f.left + 6, self.f.y + 2, self.f.width() - 12 - room, high - 4];
         self.f.put(id, Kind::Row(icon), text, at).on = on;
         self.f.y += high;
     }
@@ -976,7 +1007,7 @@ fn model(b: &mut Body, view: &View) {
     let top = y + (high - tall) / 2;
     let wide = end - 12 - left;
     let title = Kind::Text(Font::Heading, Ink::Text);
-    b.f.put(PLAIN, title, name, [left, top, wide, 20]);
+    b.f.put(PLAIN, title, name, [left, top - 1, wide, 22]);
     if !line.is_empty() {
         let at = [left, top + 22, wide, 18];
         b.f.put(PLAIN, Kind::Text(Font::Sub, Ink::Muted), &line, at);
@@ -1039,7 +1070,7 @@ fn key_rows(b: &mut Body, view: &View) {
         let tile = [left, y + (KEY_ROW - 32) / 2, 32, 32];
         b.f.put(PLAIN, Kind::Tile(Icon::Key, tone), "", tile);
         let words = |y: i32, high: i32| [left + 44, y, right - left - 44 - 150, high];
-        b.f.put(PLAIN, Kind::Text(Font::Heading, Ink::Text), label, words(y + 6, 20));
+        b.f.put(PLAIN, Kind::Text(Font::Heading, Ink::Text), label, words(y + 4, 22));
         b.f.put(PLAIN, Kind::Text(Font::Caption, ink), state, words(y + 26, 16));
         let line = (y + (KEY_ROW - 32) / 2, 32);
         let end = if saved { right - 40 } else { right };
@@ -1136,7 +1167,7 @@ fn safety(b: &mut Body, s: &Settings) {
     );
     less.off = wait(s.confirm_wait_s, -1) == s.confirm_wait_s;
     let text = format!("{} s", s.confirm_wait_s);
-    let at = [right - 88, middle - 10, 56, 20];
+    let at = [right - 88, middle - 11, 56, 22];
     b.f.put(WAIT, Kind::Middle(Font::Heading, Ink::Text), &text, at);
     let more = b.f.put(
         WAIT_MORE,
@@ -1781,6 +1812,53 @@ mod tests {
                     assert!(page.size.0 <= w && page.size.1 <= h, "{name}: {:?}", page.size);
                 }
             });
+        }
+    }
+
+    #[test]
+    fn the_list_and_the_strip_float_inside_the_card() {
+        let within = |[x, y, w, h]: [i32; 4], [ox, oy, ow, oh]: [i32; 4], gap: i32| {
+            x >= ox + gap && y >= oy + gap && x + w <= ox + ow - gap && y + h <= oy + oh - gap
+        };
+        for vendor in ["", "openai", "ollama"] {
+            all(&Case::new(vendor), |_, pages, name, _| {
+                for page in pages {
+                    let of = |is: fn(&Kind) -> bool| page.parts.iter().filter(move |p| is(&p.kind));
+                    let side = of(|k| *k == Kind::Side).next().expect(name).at;
+                    let entries = of(|k| matches!(k, Kind::Entry(_)));
+                    assert_eq!(entries.clone().count(), TABS.len(), "{name}");
+                    for p in entries {
+                        assert!(within(p.at, side, 0), "{name}: {p:?} is not in {side:?}");
+                    }
+                    let card = [0, 0, page.size.0, page.size.1];
+                    let strips: Vec<_> = of(|k| *k == Kind::Strip).map(|p| p.at).collect();
+                    let who = page.parts.iter().find(|p| p.id == WHO);
+                    assert!(strips.iter().all(|at| within(*at, card, 8)), "{name}: {strips:?}");
+                    // Whoever receives data is named on solid ground.
+                    let named = who.is_none_or(|p| strips.iter().any(|at| within(p.at, *at, 0)));
+                    assert!(named, "{name}: {who:?} is not on {strips:?}");
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn who_receives_data_is_said_in_three_lines_at_most() {
+        for vendor in PROVIDERS.iter().map(|p| p.vendor) {
+            let mut case = Case::new(vendor);
+            case.saved = vec![Some(true); keys().len()];
+            if case.form.model.trim().is_empty() {
+                case.form.model = "a-model".into();
+            }
+            for work in [SCREENS[0], (640, 1040)] {
+                let page = page(&case.view(Tab::Model), &Letters, work).page;
+                let who = page.parts.iter().find(|p| p.id == WHO).expect(vendor);
+                let Kind::Text(font, _) = who.kind else {
+                    panic!("{who:?}")
+                };
+                let lines = who.at[3] / Letters.size(font, "One", 400).1;
+                assert!(lines <= 3, "{vendor} on {work:?}: {lines} lines of {:?}", who.text);
+            }
         }
     }
 
