@@ -465,6 +465,7 @@ pub struct SystemColors {
 /// What the parts of a window on glass are painted with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Skin {
+    pub theme: Theme,
     pub glass: Glass,
     /// In high contrast: what cannot be used has this colour. Otherwise it is
     /// painted weaker.
@@ -476,7 +477,11 @@ impl Skin {
     pub fn new(theme: Theme, system: Option<SystemColors>) -> Skin {
         let glass = Glass::get(theme).clone();
         let Some(s) = system else {
-            return Skin { glass, gray: None };
+            return Skin {
+                theme,
+                glass,
+                gray: None,
+            };
         };
         let whole = |rgb| Paint { rgb, alpha: 1000 };
         let none = Paint {
@@ -485,6 +490,7 @@ impl Skin {
         };
         let line = whole(s.window_text);
         Skin {
+            theme,
             gray: Some(s.gray_text),
             glass: Glass {
                 text: s.window_text,

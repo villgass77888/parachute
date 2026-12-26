@@ -7,10 +7,11 @@ mod picture;
 
 use freefall_windows_app::glass::{Device, Icon};
 use freefall_windows_app::layout::{Dot, Field, Font, Ink, Kind, Page, Part, Tone};
+use freefall_windows_app::motion::{Calm, Flags, Store};
 use freefall_windows_app::theme::{Glass, Paint, Rgb, Skin, SystemColors, Theme, contrast};
 use freefall_windows_app::win::glass::{Brush, Card, Devices, Glowing, REACH, Shape, grain, plain_card};
 use freefall_windows_app::win::letters::{Fit, Letters};
-use freefall_windows_app::win::parts::{Painter, State};
+use freefall_windows_app::win::parts::{Painter, State, truths};
 use picture::Picture;
 use windows::Win32::Graphics::Direct2D::{ID2D1Brush, ID2D1DeviceContext};
 
@@ -299,7 +300,11 @@ fn one_of_each() -> Vec<Part> {
     kinds.into_iter().map(part).collect()
 }
 
-fn part(d: &Devices, letters: &Letters, skin: &Skin, part: &Part, state: State) -> Picture {
+fn part(d: &Devices, letters: &Letters, skin: &Skin, one: &Part, state: State) -> Picture {
+    kept(d, letters, skin, one, state, None)
+}
+
+fn kept(d: &Devices, letters: &Letters, skin: &Skin, part: &Part, state: State, store: Option<&Store>) -> Picture {
     let page = Page {
         size: (200, 100),
         parts: vec![part.clone()],
@@ -312,9 +317,52 @@ fn part(d: &Devices, letters: &Letters, skin: &Skin, part: &Part, state: State) 
             skin,
             card,
             clock: Some(0.8),
+            store,
         };
         painter.paint(&page.parts, &[state])
     })
+}
+
+#[test]
+fn what_has_settled_looks_as_if_nothing_ever_moved() {
+    let letters = Letters::new().unwrap();
+    let states = [(false, false), (true, false), (true, true)];
+    for d in devices() {
+        for (theme, system) in [(Theme::Dark, None), (Theme::Light, None)] {
+            let skin = Skin::new(theme, system);
+            for (mut one, on) in one_of_each().into_iter().flat_map(|p| [(p.clone(), false), (p, true)]) {
+                one.on = on;
+                for (over, down) in states {
+                    let state = State {
+                        on,
+                        over,
+                        down,
+                        ..State::default()
+                    };
+                    let mut store = Store::default();
+                    let flags = Flags {
+                        moving_light: true,
+                        ..Flags::default()
+                    };
+                    // It was another way, and moved for a while.
+                    for state in [State::default(), state.clone()] {
+                        let truths = truths(std::slice::from_ref(&one), &[state], down.then_some((40.0, 40.0)));
+                        store.aim(&truths, Some((40.0, 40.0)), flags, Calm::Full);
+                        store.step(0.0);
+                        store.step(0.03);
+                    }
+                    // Then nothing may move any more.
+                    let end = truths(std::slice::from_ref(&one), std::slice::from_ref(&state), None);
+                    store.aim(&end, Some((40.0, 40.0)), flags, Calm::Still);
+                    let a = kept(&d, &letters, &skin, &one, state.clone(), None);
+                    let b = kept(&d, &letters, &skin, &one, state, Some(&store));
+                    let other = (0..100).flat_map(|y| (0..200).map(move |x| (x, y)));
+                    let other = other.filter(|(x, y)| a.at(*x, *y) != b.at(*x, *y)).count();
+                    assert_eq!(other, 0, "{theme:?} {one:?} over {over} down {down}");
+                }
+            }
+        }
+    }
 }
 
 /// Left, top, right and bottom of what is painted.

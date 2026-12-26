@@ -20,7 +20,7 @@ use crate::theme::{Tokens, Type};
 /// Letters from this size on have the shapes made for large text.
 const LARGE: i32 = 20;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Fit {
     /// As many lines as it needs.
     Wrap,
@@ -40,7 +40,17 @@ pub struct Letters {
     large: HSTRING,
     icons: HSTRING,
     formats: RefCell<HashMap<Type, IDWriteTextFormat>>,
+    /// Of icons, by their size.
+    signs: RefCell<HashMap<u32, IDWriteTextFormat>>,
+    /// What was drawn last: a window that moves draws the same words again.
+    set: RefCell<HashMap<Words, IDWriteTextLayout>>,
 }
+
+/// A text, how it is set, and in how much room.
+type Words = (String, Type, Fit, [u32; 2]);
+
+/// So many texts are kept.
+const KEPT: usize = 256;
 
 fn has(fonts: &IDWriteFontCollection, family: &HSTRING) -> bool {
     let (mut index, mut found) = (0, BOOL(0));
@@ -70,6 +80,8 @@ impl Letters {
             factory,
             fonts,
             formats: RefCell::default(),
+            signs: RefCell::default(),
+            set: RefCell::default(),
         })
     }
 
@@ -161,7 +173,18 @@ impl Letters {
         [x, y, w, h]: [f32; 4],
         brush: &ID2D1Brush,
     ) -> windows::core::Result<()> {
-        put(dc, &self.layout(text, kind, fit, [w, h])?, (x, y), brush);
+        let key = (text.to_owned(), kind, fit, [w, h].map(f32::to_bits));
+        let mut set = self.set.borrow_mut();
+        if let Some(there) = set.get(&key) {
+            put(dc, there, (x, y), brush);
+            return Ok(());
+        }
+        let new = self.layout(text, kind, fit, [w, h])?;
+        put(dc, &new, (x, y), brush);
+        if set.len() >= KEPT {
+            set.clear();
+        }
+        set.insert(key, new);
         Ok(())
     }
 
@@ -171,17 +194,38 @@ impl Letters {
         dc: &ID2D1DeviceContext,
         icon: Icon,
         size: f32,
+        at: [f32; 4],
+        brush: &ID2D1Brush,
+    ) -> windows::core::Result<()> {
+        self.sign(dc, icon.code(), size, at, brush)
+    }
+
+    /// The same, by [`Icon::code`].
+    pub fn sign(
+        &self,
+        dc: &ID2D1DeviceContext,
+        code: u16,
+        size: f32,
         [x, y, w, h]: [f32; 4],
         brush: &ID2D1Brush,
     ) -> windows::core::Result<()> {
-        let format = self.make(&self.icons, size, 400)?;
+        let mut signs = self.signs.borrow_mut();
+        let format = match signs.get(&size.to_bits()) {
+            Some(there) => there.clone(),
+            None => {
+                let new = self.make(&self.icons, size, 400)?;
+                // SAFETY: no pointers.
+                unsafe {
+                    new.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                    new.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                }
+                signs.insert(size.to_bits(), new.clone());
+                new
+            }
+        };
         // SAFETY: the text is copied.
-        unsafe {
-            format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-            let layout = self.factory.CreateTextLayout(&[icon.code()], &format, w, h)?;
-            put(dc, &layout, (x, y), brush);
-        }
+        let layout = unsafe { self.factory.CreateTextLayout(&[code], &format, w, h) }?;
+        put(dc, &layout, (x, y), brush);
         Ok(())
     }
 

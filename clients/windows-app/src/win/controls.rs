@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use freefall_windows::hooks::WM_KEYDOWN;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{HDC, HFONT, InvalidateRect};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{CAccPropServices, IAccPropServices, PROPID_ACC_NAME};
@@ -14,20 +14,21 @@ use windows::Win32::UI::Controls::{
     EM_SCROLLCARET, EM_SETLIMITTEXT, EM_SETSEL, WM_MOUSELEAVE,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetFocus, SetFocus, TME_LEAVE, TME_QUERY, TRACKMOUSEEVENT, TrackMouseEvent, VK_RETURN, VK_SPACE,
+    EnableWindow, GetFocus, SetFocus, TME_LEAVE, TME_NONCLIENT, TME_QUERY, TRACKMOUSEEVENT, TrackMouseEvent, VK_RETURN,
+    VK_SPACE,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_GETSTATE, BM_SETCHECK, BM_SETDONTCLICK, BM_SETSTATE, BN_CLICKED, BN_DOUBLECLICKED, BS_AUTOCHECKBOX,
     BS_AUTORADIOBUTTON, BS_OWNERDRAW, CHILDID_SELF, CreateWindowExW, DLGC_WANTALLKEYS, DestroyWindow, ES_AUTOHSCROLL,
-    ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD, ES_READONLY, GetClientRect, GetCursorPos, GetDlgCtrlID, GetParent,
+    ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD, ES_READONLY, GetClientRect, GetDlgCtrlID, GetParent,
     GetWindowTextLengthW, GetWindowTextW, HMENU, HWND_TOP, IDCANCEL, IDOK, IsDialogMessageW, LWA_ALPHA, MSG,
     OBJID_CLIENT, SB_PAGEDOWN, SB_PAGEUP, SWP_NOACTIVATE, SendMessageW, SetLayeredWindowAttributes, SetWindowPos,
     SetWindowTextW, UISF_HIDEFOCUS, WHEEL_DELTA, WINDOW_STYLE, WM_CAPTURECHANGED, WM_CHAR, WM_CLEAR, WM_COPY, WM_CUT,
     WM_DESTROY, WM_ENABLE, WM_ERASEBKGND, WM_GETDLGCODE, WM_GETFONT, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
     WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_PASTE,
     WM_QUERYUISTATE, WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_UNDO, WM_UPDATEUISTATE, WS_CHILD, WS_EX_LAYERED,
-    WS_EX_TRANSPARENT, WS_GROUP, WS_TABSTOP, WS_VISIBLE, WindowFromPoint,
+    WS_EX_TRANSPARENT, WS_GROUP, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{HSTRING, w};
 
@@ -371,13 +372,9 @@ impl Controls {
     }
 
     /// What each part of `page`, as shown last, is like now.
-    pub fn states(&self, page: &Page) -> Vec<State> {
-        let (mut at, focus) = (POINT::default(), self.focused_hwnd());
-        // SAFETY: a valid out pointer, and any place may be asked for its window.
-        let under = unsafe {
-            let known = GetCursorPos(&mut at).is_ok();
-            known.then(|| WindowFromPoint(at))
-        };
+    /// `under`: the window that the pointer is over.
+    pub fn states(&self, page: &Page, under: Option<HWND>) -> Vec<State> {
+        let focus = self.focused_hwnd();
         let all = self.all.borrow();
         let mut controls = all.iter();
         let state = |part: &Part| {
@@ -411,8 +408,8 @@ impl Controls {
 
     /// [`Controls::states`] with the words in the fields: Windows paints those
     /// itself, and in no picture of ours. Never those of a field for a key.
-    pub fn stand_ins(&self, page: &Page) -> Vec<State> {
-        let mut states = self.states(page);
+    pub fn stand_ins(&self, page: &Page, under: Option<HWND>) -> Vec<State> {
+        let mut states = self.states(page, under);
         for (part, state) in page.parts.iter().zip(&mut states) {
             state.stand_in = match &part.kind {
                 Kind::Field(f) if f.secret => None,
@@ -561,7 +558,7 @@ fn repaint(parent: HWND) {
 fn repaint_parent(hwnd: HWND) {
     // SAFETY: any handle may be asked.
     if let Ok(parent) = unsafe { GetParent(hwnd) } {
-        repaint(parent);
+        super::sheet::wake(parent);
     }
 }
 
@@ -605,26 +602,36 @@ fn ask_font(hwnd: HWND) -> *mut core::ffi::c_void {
     unsafe { SendMessageW(hwnd, WM_GETFONT, None, None) }.0 as *mut _
 }
 
+/// Windows says once when the pointer leaves this window, or its frame. True
+/// when that is new: the pointer has just come.
+pub fn tell_leaving(hwnd: HWND, frame: bool) -> bool {
+    let mut ask = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_QUERY,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    let wanted = if frame { TME_LEAVE | TME_NONCLIENT } else { TME_LEAVE };
+    // SAFETY: a sized structure that outlives the calls.
+    unsafe {
+        let _ = TrackMouseEvent(&mut ask);
+        if ask.dwFlags.contains(wanted) {
+            return false;
+        }
+        (ask.dwFlags, ask.hwndTrack) = (wanted, hwnd);
+        let _ = TrackMouseEvent(&mut ask);
+    }
+    true
+}
+
 /// Before the procedure of a button, a choice or a switch: whatever changes
 /// what it looks like has to be painted by its window.
 extern "system" fn button_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _id: usize, _data: usize) -> LRESULT {
     match msg {
         WM_MOUSEMOVE => {
-            let mut ask = TRACKMOUSEEVENT {
-                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_QUERY,
-                hwndTrack: hwnd,
-                dwHoverTime: 0,
-            };
-            // SAFETY: a sized structure that outlives the calls.
-            unsafe {
-                let _ = TrackMouseEvent(&mut ask);
-                if !ask.dwFlags.contains(TME_LEAVE) {
-                    // The pointer has just come.
-                    (ask.dwFlags, ask.hwndTrack) = (TME_LEAVE, hwnd);
-                    let _ = TrackMouseEvent(&mut ask);
-                    repaint_parent(hwnd);
-                }
+            if tell_leaving(hwnd, false) {
+                // The pointer has just come.
+                repaint_parent(hwnd);
             }
         }
         // There is nothing under it to wipe.
@@ -663,6 +670,9 @@ extern "system" fn field_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _id: u
         spoken(hwnd, None);
     }
     match msg {
+        WM_MOUSEMOVE => {
+            tell_leaving(hwnd, false);
+        }
         WM_IME_STARTCOMPOSITION => COMPOSING.set(true),
         WM_IME_ENDCOMPOSITION | WM_KILLFOCUS | WM_DESTROY => COMPOSING.set(false),
         _ => {}
@@ -701,7 +711,7 @@ extern "system" fn field_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _id: u
             repaint(hwnd);
             repaint_parent(hwnd);
         }
-        WM_SETFOCUS | WM_KILLFOCUS | EM_LINESCROLL | EM_SCROLL | EM_SCROLLCARET => repaint_parent(hwnd),
+        WM_MOUSELEAVE | WM_SETFOCUS | WM_KILLFOCUS | EM_LINESCROLL | EM_SCROLL | EM_SCROLLCARET => repaint_parent(hwnd),
         _ => {}
     }
     answer

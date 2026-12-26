@@ -8,26 +8,30 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap1, ID2D1DeviceContext};
 use windows::Win32::Graphics::Gdi::{RDW_NOCHILDREN, RDW_VALIDATE, RedrawWindow, ScreenToClient};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VIRTUAL_KEY, VK_DOWN, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
+    GetKeyState, VIRTUAL_KEY, VK_DOWN, VK_LBUTTON, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetDlgCtrlID, GetWindowRect, HTCAPTION, HTCLIENT, IsWindowVisible, KillTimer, MSG, SWP_NOACTIVATE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SetTimer, SetWindowPos, WINDOW_STYLE, WINDOWPOS, WM_CHAR, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
-    WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_NCHITTEST, WM_PAINT, WM_TIMER,
-    WM_WINDOWPOSCHANGED, WS_CLIPCHILDREN, WS_POPUP, WS_SYSMENU,
+    GetCursorPos, GetDlgCtrlID, GetWindowRect, HTCAPTION, HTCLIENT, IsChild, IsWindowVisible, KillTimer, MSG,
+    SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer, SetWindowPos, WINDOW_STYLE, WINDOWPOS, WM_CHAR,
+    WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_MOUSEMOVE, WM_NCHITTEST, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_TIMER, WM_WINDOWPOSCHANGED,
+    WS_CLIPCHILDREN, WS_POPUP, WS_SYSMENU, WindowFromPoint,
 };
 
 use super::controls::{self, Controls, GlassStyle};
 use super::glass::{self, Card, Devices, Glowing, Halo, Shape, Surface, grain, plain_card};
 use super::letters::Letters;
+use super::mark;
 use super::paint::high_contrast;
-use super::parts::{Painter, Sizes, State};
+use super::parts::{Painter, Sizes, State, truths};
 use super::pill;
 use super::wave::Pictures;
 use super::window::Window;
 use crate::glass::{Device, Look};
 use crate::layout::{self, Page, Part};
+use crate::motion::{Calm, Flags, Store};
 use crate::theme::{Skin, SystemColors, Theme, scale};
 use crate::wave::{self, Kind, Wave};
 
@@ -42,6 +46,63 @@ const BEAT_MS: u32 = 33;
 const WAVE: usize = 0xBEA8;
 /// The least there is. Each frame then waits for the screen.
 const WAVE_MS: u32 = 10;
+/// Of the timer that everything else moves on, for the same reason as slow.
+const MOVE: usize = 0xBEA9;
+/// Whether less movement is wanted is asked again after so long.
+const ASKED: Duration = Duration::from_secs(2);
+
+thread_local! {
+    /// The window that moves. Only one does at a time: the one that the user
+    /// touched last.
+    static MOVER: Cell<isize> = const { Cell::new(0) };
+    /// All sheets there are.
+    static SHEETS: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+    static TASK: Cell<bool> = const { Cell::new(false) };
+}
+
+fn handle(hwnd: isize) -> HWND {
+    HWND(hwnd as *mut _)
+}
+
+fn invalidate(hwnd: HWND) {
+    // SAFETY: any handle may be asked; it paints later.
+    unsafe {
+        let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, false);
+    }
+}
+
+/// The user touched something in this window: it is the one that moves.
+pub fn wake(hwnd: HWND) {
+    // SAFETY: any handle may be asked.
+    if unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        MOVER.set(hwnd.0 as isize);
+    }
+    invalidate(hwnd);
+}
+
+/// The question or the listening mark came or went: all windows look again
+/// whether they may move.
+pub fn look_again() {
+    SHEETS.with_borrow(|all| all.iter().for_each(|hwnd| invalidate(handle(*hwnd))));
+}
+
+/// A task runs, or not: then no light follows the pointer, which the agent may
+/// move.
+pub fn task(runs: bool) {
+    if TASK.replace(runs) != runs {
+        look_again();
+    }
+}
+
+/// What holds in every window, now.
+fn flags() -> Flags {
+    Flags {
+        task: TASK.get(),
+        question: pill::asked().is_some(),
+        microphone: mark::visible(),
+        moving_light: glass::wave_wanted(),
+    }
+}
 
 /// What it is painted with; made again when Windows' settings change.
 struct Clothes {
@@ -132,6 +193,17 @@ pub struct Sheet {
     /// What it showed, a moment ago.
     kept: RefCell<Option<(Instant, Shown)>>,
     appeared: Cell<Option<Instant>>,
+    /// What is on its way. A new one has everything where it goes.
+    store: RefCell<Store>,
+    /// The last frame.
+    last: Cell<Option<Instant>>,
+    /// The timer [`MOVE`] runs.
+    moves: Cell<bool>,
+    /// How much may move, and since when that is known.
+    calm: Cell<Option<(Instant, Calm)>>,
+    /// The page asks for a yes: it shows what is, at once.
+    guarded: Cell<bool>,
+    pointer: Cell<(i32, i32)>,
     form: Form,
     /// Last, so that it goes last.
     pub window: Window,
@@ -183,9 +255,16 @@ impl Sheet {
             wave: RefCell::new(None),
             kept: RefCell::new(None),
             appeared: Cell::new(None),
+            store: RefCell::default(),
+            last: Cell::new(None),
+            moves: Cell::new(false),
+            calm: Cell::new(None),
+            guarded: Cell::new(false),
+            pointer: Cell::default(),
             form,
             window,
         };
+        SHEETS.with_borrow_mut(|all| all.push(sheet.window.hwnd.0 as isize));
         sheet.restyle(dpi)?;
         Ok(sheet)
     }
@@ -202,6 +281,7 @@ impl Sheet {
     /// Windows' settings, the look or the scale are not what they were.
     pub fn restyle(&self, dpi: u32) -> Result<(), String> {
         self.end_wave();
+        self.rest();
         self.dpi.set(dpi);
         let new = clothes(&self.devices.borrow())?;
         self.controls.style(GlassStyle::new(dpi, &new.skin.glass));
@@ -226,6 +306,127 @@ impl Sheet {
             let made = Halo::new(&self.devices.borrow(), self.window.hwnd);
             *halo = made.map_err(|e| eprintln!("{e}")).ok();
         }
+    }
+
+    /// A page that asks for a yes, or whether the user is sure, stays still.
+    /// Say it before the page is set.
+    pub fn guard(&self, on: bool) {
+        self.guarded.set(on);
+    }
+
+    /// Everything is where it goes, and the clock stops.
+    fn rest(&self) {
+        self.store.replace(Store::default());
+        self.calm.set(None);
+        self.stop_moving();
+    }
+
+    fn stop_moving(&self) {
+        if MOVER.get() == self.window.hwnd.0 as isize {
+            MOVER.set(0);
+        }
+        if self.moves.replace(false) {
+            // SAFETY: our own window and timer.
+            let _ = unsafe { KillTimer(Some(self.window.hwnd), MOVE) };
+        }
+    }
+
+    /// How much may move in this window, whatever is on its page.
+    fn calm(&self) -> Calm {
+        if let Some((since, calm)) = self.calm.get()
+            && since.elapsed() < ASKED
+        {
+            return calm;
+        }
+        let calm = crate::glass::calm(&glass::facts(self.devices.borrow().kind));
+        self.calm.set(Some((Instant::now(), calm)));
+        calm
+    }
+
+    /// Windows shows more or less movement than before.
+    pub fn ask_calm(&self) {
+        self.calm.set(None);
+        self.repaint();
+    }
+
+    /// The same for now: only the window that was touched last moves.
+    fn calm_now(&self) -> Calm {
+        let (mover, own) = (MOVER.get(), self.window.hwnd.0 as isize);
+        // SAFETY: our own window.
+        let there = unsafe { IsWindowVisible(self.window.hwnd) }.as_bool();
+        if self.guarded.get() || !there || mover != 0 && mover != own {
+            Calm::Still
+        } else {
+            self.calm()
+        }
+    }
+
+    /// The window under the pointer, if it is this one or in it, and where the
+    /// pointer is, at 96 DPI.
+    fn under(&self) -> Option<(HWND, (f32, f32))> {
+        let mut at = POINT::default();
+        // SAFETY: a valid out pointer; any place may be asked for its window.
+        unsafe {
+            GetCursorPos(&mut at).ok()?;
+            let there = WindowFromPoint(at);
+            if there != self.window.hwnd && !IsChild(self.window.hwnd, there).as_bool() {
+                return None;
+            }
+            let _ = ScreenToClient(self.window.hwnd, &mut at);
+            let unit = |v: i32| v as f32 * 96.0 / self.dpi.get().max(1) as f32;
+            Some((there, (unit(at.x), unit(at.y))))
+        }
+    }
+
+    /// The pointer moved over it. Only a light needs to know: what is under it
+    /// says so itself.
+    fn pointed(&self) {
+        let mut at = POINT::default();
+        // SAFETY: a valid out pointer.
+        let _ = unsafe { GetCursorPos(&mut at) };
+        if self.pointer.replace((at.x, at.y)) == (at.x, at.y) || self.states.borrow().is_some() {
+            return;
+        }
+        let flags = flags();
+        let light = flags.moving_light && !flags.task && !flags.question && !flags.microphone;
+        if light && !self.guarded.get() && self.calm() == Calm::Full {
+            wake(self.window.hwnd);
+        }
+    }
+
+    /// One frame further. As long as something moves the next one comes.
+    fn go_on(&self, page: &Page, states: &[State], at: Option<(f32, f32)>) {
+        // SAFETY: no pointers.
+        let held = unsafe { GetKeyState(i32::from(VK_LBUTTON.0)) } < 0;
+        let truths = truths(&page.parts, states, at.filter(|_| held));
+        let now = Instant::now();
+        let since = self
+            .last
+            .replace(Some(now))
+            .map_or(0.0, |last| (now - last).as_secs_f32());
+        let moves = {
+            let mut store = self.store.borrow_mut();
+            store.aim(&truths, at, flags(), self.calm_now());
+            store.step(since)
+        };
+        if !moves {
+            return self.stop_moving();
+        }
+        MOVER.set(self.window.hwnd.0 as isize);
+        if !self.moves.replace(true) {
+            // SAFETY: our own window and timer.
+            unsafe { SetTimer(Some(self.window.hwnd), MOVE, WAVE_MS, None) };
+        }
+    }
+
+    /// Something moves in it; for the tests.
+    pub fn moving(&self) -> bool {
+        self.moves.get()
+    }
+
+    /// There is light at the pointer; for the tests.
+    pub fn lit(&self) -> bool {
+        self.store.borrow().light().is_some()
     }
 
     /// It shows just this already.
@@ -267,7 +468,7 @@ impl Sheet {
     fn shown(&self) -> Shown {
         let page = self.page.borrow().clone();
         Shown {
-            states: self.controls.stand_ins(&page),
+            states: self.controls.stand_ins(&page, self.under().map(|u| u.0)),
             page,
             live: self.live.get(),
             clock: self.clock.get().map(|since| since.elapsed().as_secs_f32()),
@@ -311,6 +512,8 @@ impl Sheet {
             stale: true,
             back: Vec::new(),
         }));
+        // What moves goes on from where the wave leaves it.
+        self.rest();
         // SAFETY: our own window and timer.
         unsafe { SetTimer(Some(self.window.hwnd), WAVE, WAVE_MS, None) };
         self.set(page, live);
@@ -333,6 +536,7 @@ impl Sheet {
         if self.wave.take().is_some() {
             // SAFETY: our own window and timer.
             let _ = unsafe { KillTimer(Some(self.window.hwnd), WAVE) };
+            self.store.replace(Store::default());
             self.fade();
             // They start where the picture had them.
             self.clock.set(self.clock.get().map(|_| Instant::now()));
@@ -441,10 +645,7 @@ impl Sheet {
 
     /// Paint it soon.
     pub fn repaint(&self) {
-        // SAFETY: our own window.
-        unsafe {
-            let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.window.hwnd), None, false);
-        }
+        invalidate(self.window.hwnd);
     }
 
     /// Lights move only in a window that is there.
@@ -471,6 +672,7 @@ impl Sheet {
         self.keep_time(there);
         if !there {
             self.end_wave();
+            self.rest();
         }
         let Ok(mut halo) = self.halo.try_borrow_mut() else {
             return;
@@ -539,6 +741,7 @@ impl Sheet {
                 skin: &clothes.skin,
                 card: Shape([0.0, 0.0, size.0, size.1], radius),
                 clock: shown.clock,
+                store: None,
             };
             painter.paint(&shown.page.parts, &shown.states)
         };
@@ -555,7 +758,7 @@ impl Sheet {
         if std::mem::take(&mut running.stale) {
             let new = Shown {
                 page: page.clone(),
-                states: self.controls.stand_ins(&page),
+                states: self.controls.stand_ins(&page, self.under().map(|u| u.0)),
                 live: self.live.get(),
                 clock: self.clock.get().map(|_| 0.0),
             };
@@ -596,7 +799,13 @@ impl Sheet {
         self.end_wave();
         let (page, clothes) = (self.page.borrow(), self.clothes.borrow());
         let painted = self.states.borrow().clone();
-        let states = painted.unwrap_or_else(|| self.controls.states(&page));
+        let moving = painted.is_none();
+        let under = self.under();
+        let states = painted.unwrap_or_else(|| self.controls.states(&page, under.map(|u| u.0)));
+        if moving {
+            self.go_on(&page, &states, under.map(|u| u.1));
+        }
+        let store = self.store.borrow();
         surface.frame(|dc| {
             let (w, h) = (page.size.0 as f32, page.size.1 as f32);
             match &clothes.system {
@@ -609,6 +818,7 @@ impl Sheet {
                 skin: &clothes.skin,
                 card: Shape([0.0, 0.0, w, h], self.form.radius as f32),
                 clock: self.clock.get().map(|since| since.elapsed().as_secs_f32()),
+                store: moving.then_some(&*store),
             };
             painter.paint(&page.parts, &states)
         })
@@ -647,6 +857,27 @@ impl Sheet {
             }
             WM_ERASEBKGND => return Some(LRESULT(1)),
             WM_TIMER if matches!(wparam.0, BEAT | WAVE) => self.repaint(),
+            WM_TIMER if wparam.0 == MOVE => {
+                if MOVER.get() != self.window.hwnd.0 as isize {
+                    // Another window was touched: this one is done at once.
+                    self.stop_moving();
+                }
+                self.repaint();
+            }
+            // Of a control in it, too. Windows still has to set the pointer.
+            WM_SETCURSOR => {
+                self.pointed();
+                return None;
+            }
+            WM_MOUSEMOVE | WM_NCMOUSEMOVE => {
+                controls::tell_leaving(self.window.hwnd, msg == WM_NCMOUSEMOVE);
+                self.pointed();
+                return None;
+            }
+            WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
+                self.repaint();
+                return None;
+            }
             WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => return Some(self.controls.colors(wparam)),
             // `paint` paints the buttons.
             WM_DRAWITEM => {}
@@ -678,5 +909,13 @@ impl Sheet {
 
     pub fn hwnd(&self) -> HWND {
         self.window.hwnd
+    }
+}
+
+impl Drop for Sheet {
+    fn drop(&mut self) {
+        self.stop_moving();
+        let own = self.window.hwnd.0 as isize;
+        let _ = SHEETS.try_with(|all| all.borrow_mut().retain(|hwnd| *hwnd != own));
     }
 }

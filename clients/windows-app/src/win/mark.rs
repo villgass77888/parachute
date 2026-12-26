@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use super::parts::State;
-use super::sheet::{Form, Sheet};
+use super::sheet::{self, Form, Sheet};
 use super::window::{self, Spec};
 use crate::glass::Icon;
 use crate::layout::{BAR_STEP, Flow, Font, Ink, Kind, Measure, PLAIN, Page};
@@ -134,7 +134,10 @@ pub fn close() {
 
 /// Show it. False when it is not on the screen: then the microphone stays closed.
 pub fn show(capturing: bool, hint: &'static str) -> bool {
-    current().is_some_and(|open| open.show(capturing, hint))
+    let shown = current().is_some_and(|open| open.show(capturing, hint));
+    // Nothing else moves while the microphone is open.
+    sheet::look_again();
+    shown
 }
 
 pub fn hide() {
@@ -142,6 +145,7 @@ pub fn hide() {
         open.sheet.window.hide();
         open.listens.set(false);
     }
+    sheet::look_again();
 }
 
 /// The microphone is open now.

@@ -166,6 +166,7 @@ impl Open {
             high as i32
         });
         let page = consent_page::page(&view, pages.page(), self.first_time, &self.sheet.sizes(), work);
+        self.sheet.guard(pages.page() == Page::Shares);
         match wave {
             Some((kind, from)) => self.sheet.set_waving(page, false, kind, from),
             None => self.sheet.set(page, false),

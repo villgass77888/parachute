@@ -26,9 +26,9 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DispatchMessageW, GetWindowRect, MSG, PM_REMOVE, PeekMessageW, SendMessageW, SetForegroundWindow,
-    TranslateMessage, WM_CHAR, WM_COMMAND, WM_KEYDOWN, WM_KEYUP, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST,
+    DefWindowProcW, DispatchMessageW, GetCursorPos, GetWindowRect, MSG, PM_REMOVE, PeekMessageW, SendMessageW,
+    SetForegroundWindow, TranslateMessage, WM_CHAR, WM_COMMAND, WM_KEYDOWN, WM_KEYUP, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WindowFromPoint,
 };
 use windows::core::w;
 
@@ -79,6 +79,16 @@ fn pump() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+}
+
+/// The window that the pointer is over.
+fn under() -> Option<HWND> {
+    let mut at = POINT::default();
+    // SAFETY: a valid out pointer; any place may be asked for its window.
+    unsafe {
+        GetCursorPos(&mut at).ok()?;
+        Some(WindowFromPoint(at))
     }
 }
 
@@ -262,7 +272,7 @@ fn every_part_is_a_real_control_that_the_keyboard_and_the_pointer_use() {
     let state = |id: i32| {
         let page = page(&sheet, false);
         let n = page.parts.iter().position(|p| p.id == id).unwrap();
-        c.states(&page)[n].clone()
+        c.states(&page, under())[n].clone()
     };
     let (from, _) = state(LINES).seen.expect("more lines than fit");
     let mut r = RECT::default();

@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, PCWSTR, Param, w};
 
 use super::parts::State;
-use super::sheet::{Form, Sheet};
+use super::sheet::{self, Form, Sheet};
 use super::window::{self, Spec};
 use crate::glass::Icon;
 use crate::layout::{Flow, Font, Ink, Kind, Measure, PLAIN, Page, Tone};
@@ -98,13 +98,17 @@ pub fn close() {
 
 /// Ask. False when it is not on screen, which is a no.
 pub fn ask(question: Question, capturing: bool) -> bool {
-    current().is_some_and(|open| open.ask(question, capturing))
+    let shown = current().is_some_and(|open| open.ask(question, capturing));
+    // Nothing else moves while it is there.
+    sheet::look_again();
+    shown
 }
 
 pub fn hide() {
     if let Some(open) = current() {
         open.hide();
     }
+    sheet::look_again();
 }
 
 /// The question on screen.

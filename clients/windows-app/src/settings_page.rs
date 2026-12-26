@@ -286,6 +286,8 @@ pub struct View<'a> {
     /// Which part of the page is shown, unless `find` is in another one.
     pub part: usize,
     pub find: Option<i32>,
+    /// Windows shows no animations.
+    pub still: bool,
 }
 
 impl View<'_> {
@@ -340,6 +342,12 @@ impl View<'_> {
             Over::Learning => Some((LEARN_NO, LEARN_YES, "Yes, learn")),
             _ => None,
         }
+    }
+
+    /// The page asks for a yes, or whether the user is sure: nothing on it
+    /// moves.
+    pub fn guarded(&self) -> bool {
+        self.asks().is_some() || self.sure || matches!(self.row, Some(Row::Delete(_) | Row::LeaveOut(_)))
     }
 
     fn title(&self) -> &'static str {
@@ -925,7 +933,7 @@ fn fill(b: &mut Body, view: &View) {
             Tab::Sharing => sharing(b, view),
             Tab::Safety => safety(b, view.settings),
             Tab::Shortcuts => shortcuts(b),
-            Tab::General => general(b, view.settings),
+            Tab::General => general(b, view.settings, view.still),
             Tab::Voice => talking(b, view),
             Tab::Memory => remembering(b, view),
         },
@@ -1219,7 +1227,7 @@ fn shortcuts(b: &mut Body) {
     b.f.text(PLAIN, Font::Caption, Ink::Muted, "Write them like Ctrl+Alt+Space.");
 }
 
-fn general(b: &mut Body, s: &Settings) {
+fn general(b: &mut Body, s: &Settings, still: bool) {
     b.label("Look");
     b.segments(LOOK, LOOKS.iter().map(|(look, name)| (*name, *look == s.look)));
     b.f.gap(12);
@@ -1227,8 +1235,12 @@ fn general(b: &mut Body, s: &Settings) {
     let panel = b.panel();
     b.switch(
         LIGHT,
-        "Wave of light",
-        "Light crosses the window when a task starts or ends. It stays off when Windows shows no animations.",
+        "Moving light",
+        if still {
+            "Windows is set to show no animations, so Parachute stays still."
+        } else {
+            "Light follows the pointer, and crosses the window when a task starts or ends."
+        },
         s.wave,
     );
     b.end(panel);
@@ -1692,6 +1704,7 @@ mod tests {
                 note: None,
                 part: 0,
                 find: None,
+                still: false,
             }
         }
     }
@@ -1725,6 +1738,33 @@ mod tests {
         let mut all = m.entries().to_vec();
         all.sort_by_key(|e| memory::group(e.class));
         all
+    }
+
+    #[test]
+    fn nothing_moves_where_a_yes_is_asked_for() {
+        let case = Case::new("anthropic");
+        for over in &overs() {
+            let view = View {
+                over: Some(over),
+                ..case.view(Tab::Model)
+            };
+            let asks = matches!(
+                over,
+                Over::Drive | Over::Microphone(_) | Over::Memory(_) | Over::Learning
+            );
+            assert_eq!(view.guarded(), asks, "{over:?}");
+        }
+        let guarded = |sure, row| {
+            let view = View {
+                sure,
+                row,
+                ..case.view(Tab::Memory)
+            };
+            view.guarded()
+        };
+        assert!(!guarded(false, None) && !guarded(false, Some(Row::New)));
+        assert!(guarded(true, None), "are you sure");
+        assert!(guarded(false, Some(Row::Delete(1))) && guarded(false, Some(Row::LeaveOut(0))));
     }
 
     fn overs() -> [Over; 10] {

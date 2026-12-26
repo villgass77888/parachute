@@ -1633,3 +1633,36 @@ keeps at least 180 units, and on a line of their own only where not. Always belo
 said, the "I agree" pages no longer fit in one part on the smallest screen, and that is a rule.
 
 Nothing moves yet that did not move before; that is the next part.
+
+---
+
+Phase 2, branch `windows/fm-02-reacts`: everything answers when it is touched. The second part
+of `docs/windows-flow-motion-plan.md`.
+
+- What can be pressed brightens and glows under the pointer, gives way under a press, springs
+  back, and light runs through it from the place of the press. The ground under a choice slides
+  to the new one, the knob of a switch stretches on its way, and the colours around a chosen
+  row go round once. A soft light follows the pointer and lights the edges near it.
+- `src/motion.rs` has all of it as numbers, with no window: springs solved exactly, so that a
+  slow frame changes nothing. `win/parts.rs` paints from it; `win/sheet.rs` has the clock.
+- **It stops by itself.** The clock runs only while something moves, in one window at a time,
+  the one touched last. On the real desktop nothing is painted in the two seconds after it.
+- **Nothing that can be clicked moves.** Only the picture is larger or smaller, by 2 units at
+  most. The test compares the place of every control before, during and after.
+- **What stays still:** the question before a risky step; every other window while it is there or
+  while the microphone is open; every page that asks for a yes or "are you sure". While a task
+  runs, no light follows the pointer: the agent may be moving it.
+- The switch in General is now "Moving light". Without it, springs stay and lights go. Where
+  Windows shows no animations, it says so under the switch and everything is at once in place.
+- **Measured** (this PC, debug build, 96 to 144 DPI, until the graphics card is done): 2.2 to
+  3.6 ms for a frame before, 1.5 to 1.8 after texts are kept from frame to frame. In the
+  test 67 to 90 frames a second while the pointer moves, and a timer of 30 ms, as the one that
+  looks whether the talk keys are let go, came as often as at rest.
+
+**Deviations from the plan.** Brushes, shapes and the state of a button are not kept from frame to
+frame: with the texts kept a frame is far inside its budget. The battery saver is asked for at
+most every 2 seconds while something moves, instead of by a notice from Windows: fewer parts, and
+it cannot disturb a key that is being typed. The change of "no animations" does come as a notice,
+and no longer rebuilds the settings window.
+
+Not tried: battery saver, remote desktop and high contrast for real (the rule for each is a test).

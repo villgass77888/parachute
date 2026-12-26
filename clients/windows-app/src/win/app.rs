@@ -44,6 +44,7 @@ use super::mark;
 use super::pages;
 use super::pill;
 use super::settings_window::{self, Host};
+use super::sheet;
 use super::tray::{self, Icon};
 use super::window::{self, Spec, Window};
 use crate::autostart::{self, Fix};
@@ -480,6 +481,7 @@ impl App {
             look_for_screen(&mut shell);
             shell.on(event)
         };
+        sheet::task(self.running());
         for effect in effects {
             match effect {
                 Effect::ShowIcon => self.show_icon(),

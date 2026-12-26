@@ -475,7 +475,7 @@ impl Brush<'_> {
         self.round(middle, radii, &[(0.0, p), (1.0, faded(p))])
     }
 
-    fn round(
+    pub fn round(
         &self,
         middle: (f32, f32),
         radii: (f32, f32),
