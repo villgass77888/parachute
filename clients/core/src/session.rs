@@ -80,16 +80,16 @@ impl ClientConfig {
 
 /// `start` with an owner token, when the brain did not prove it holds it.
 pub const NOT_OURS: &str = "brain not verified: the program at the brain's address did not prove it is the brain \
-     this launch started, so nothing was sent. Another program may hold the port; close Parachute and start it again";
+     this launch started, so nothing was sent. Another program may hold the port; close Casper and start it again";
 
 /// The brain's close reason when it serves only the app that started it
 /// (in the brain's server/__init__.py).
 const OWNER_ONLY_REASON: &str = "serves only the app that started it";
 
 /// Said instead of a bare close when another Freefall's brain holds the port.
-pub const ANOTHER_FREEFALL: &str = "another Parachute is running, and its brain serves only the Parachute that started it, \
-     so this run sent nothing. Close that Parachute first (on Windows, the \"Parachute brain\" window on the taskbar), \
-     then start Parachute again";
+pub const ANOTHER_FREEFALL: &str = "another Casper is running, and its brain serves only the Casper that started it, \
+     so this run sent nothing. Close that Casper first (on Windows, the \"Casper brain\" window on the taskbar), \
+     then start Casper again";
 
 /// Brain errors that refuse the request itself, so no task ever starts: the
 /// model has no key, a scripted demo model was asked to act outside dry-run,

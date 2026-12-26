@@ -1,8 +1,12 @@
-# Parachute for Windows: working notes for Claude Code
+# Casper for Windows: working notes for Claude Code
 
-This checkout is Parachute, the Windows port of Freefall, renamed on 24
-December 2026. New visible text says Parachute; code names, `FREEFALL_*`,
-`.freefall` and wire strings keep the old name. Colours and icons come from
+This checkout is Casper, the Windows port of Freefall. It was called Parachute
+until 26 December 2026. New visible text says Casper and the program is
+`casper-app.exe`. Code names, `FREEFALL_*`, `.freefall` and wire strings keep
+the Freefall name; window classes, saved keys, the registry value and the
+folders `%APPDATA%\Parachute` and `%LOCALAPPDATA%\Parachute` keep the
+Parachute name, so nothing a user saved is lost (`FOLDER` in the app's
+`lib.rs`; the gate guards them by that name). Colours and icons come from
 `assets/parachute/`. Read these, in this order,
 before doing anything:
 

@@ -285,7 +285,7 @@ impl Drop for Fixture {
 }
 
 fn fixture() -> Fixture {
-    let exe = Path::new(env!("CARGO_BIN_EXE_parachute-app")).with_file_name("freefall-fixture.exe");
+    let exe = Path::new(env!("CARGO_BIN_EXE_casper-app")).with_file_name("freefall-fixture.exe");
     assert!(exe.is_file(), "build it first: cargo build -p freefall-windows");
     let mut child = Command::new(exe)
         .args(["--topmost", "--at", &format!("{},{}", BLOCK[0], BLOCK[1])])
@@ -482,6 +482,7 @@ fn the_ask_box_and_the_question_are_in_no_frame() {
         chip: "Working",
         asked: None,
         no_model: false,
+        drive: false,
     };
     ask_box::register().unwrap();
     ask_box::create(ask_box::Host {
@@ -511,7 +512,7 @@ fn the_ask_box_and_the_question_are_in_no_frame() {
         assert!(pill::ask(question, true));
         // It has no control a screen reader could read it from.
         let name = title(own_window(PILL_CLASS));
-        assert_eq!(name, "Parachute asks before it does this: press return (send)");
+        assert_eq!(name, "Casper asks before it does this: press return (send)");
     };
     for (name, hwnd, show) in [
         (
@@ -533,7 +534,7 @@ fn the_ask_box_and_the_question_are_in_no_frame() {
     assert!(!mark::visible());
     mark::close();
     pill::hide();
-    assert_eq!(title(own_window(PILL_CLASS)), "Parachute asks");
+    assert_eq!(title(own_window(PILL_CLASS)), "Casper asks");
     ask_box::close();
     pill::close();
 }
@@ -686,7 +687,7 @@ fn title(hwnd: HWND) -> String {
     String::from_utf16_lossy(&text[..length])
 }
 
-/// The window of this process: the user's own Parachute may be running too.
+/// The window of this process: the user's own Casper may be running too.
 fn own_window(class: PCWSTR) -> HWND {
     let mut after = None;
     loop {

@@ -7,7 +7,7 @@ mod picture;
 
 use freefall_windows_app::aurora::{self, Mode, Shown};
 use freefall_windows_app::glass::Device;
-use freefall_windows_app::theme::{Paint, Rgb, Theme};
+use freefall_windows_app::theme::{Glass, Paint, Rgb, Theme, contrast};
 use freefall_windows_app::win::aurora::border;
 use freefall_windows_app::win::glass::{Brush, Devices, Shape};
 use picture::Picture;
@@ -131,17 +131,16 @@ fn inside(x: usize, y: usize, scale: f32) -> f32 {
 }
 
 #[test]
-fn it_is_on_the_edge_of_the_card_and_hardly_where_words_are() {
+fn it_is_strong_on_the_edge_and_words_stay_readable_over_the_water() {
     for d in devices() {
         for theme in BOTH {
             for dpi in [96, 144] {
                 let scale = dpi as f32 / 96.0;
                 let before = card(&d, theme, dpi);
-                let mut most = 0;
+                let (mut most, mut moves) = (0, 0);
                 for turn in [0.0, 0.3, 0.7] {
                     let after = over(&d, &before, &full(turn, turn * 7.0, 0.0), theme, dpi);
-                    // One for the rounding.
-                    let ceiling = (aurora::cap(theme) * 255.0).ceil() as u8 + 1;
+                    let g = Glass::get(theme);
                     for y in 0..before.height {
                         for x in 0..before.width {
                             let (old, new) = (before.at(x, y), after.at(x, y));
@@ -152,14 +151,16 @@ fn it_is_on_the_edge_of_the_card_and_hardly_where_words_are() {
                             let (deep, by) = (inside(x, y, scale), off(old, new));
                             most = most.max(by);
                             if deep >= aurora::WORDS {
-                                assert!(by <= ceiling, "{theme:?}: {by} at {x} {y}, {deep} inside");
-                            }
-                            if deep >= aurora::REACH {
-                                assert_eq!(by, 0, "{theme:?} at {x} {y}");
+                                // The words as they are, on what is behind them now.
+                                let behind = Rgb(new[2], new[1], new[0]);
+                                let (text, muted) = (contrast(g.text, behind), contrast(g.muted, behind));
+                                assert!(text >= 7.0 && muted >= 4.5, "{theme:?} at {x} {y}: {text} {muted}");
+                                moves += usize::from(by > 6 && deep >= aurora::REACH);
                             }
                         }
                     }
                 }
+                assert!(moves > 1000, "{theme:?} at {dpi}: there is water inside, {moves}");
                 assert!(most > 70, "{theme:?} at {dpi}: it is seen, {most}");
             }
         }

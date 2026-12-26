@@ -1,18 +1,15 @@
 //! Paints the parts of a [`Page`](crate::layout::Page), at the places of the
 //! real controls (docs/windows-ui-design.md, section 5).
 
-use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
-    D2D1_FIGURE_END_OPEN,
-};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL,
-    D2D1_CAP_STYLE_ROUND, D2D1_ELLIPSE, D2D1_LAYER_PARAMETERS1, D2D1_LINE_JOIN_ROUND, D2D1_QUADRATIC_BEZIER_SEGMENT,
-    D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE, ID2D1Brush, ID2D1DeviceContext,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_CAP_STYLE_ROUND, D2D1_ELLIPSE,
+    D2D1_LAYER_PARAMETERS1, D2D1_LINE_JOIN_ROUND, D2D1_STROKE_STYLE_PROPERTIES, ID2D1DeviceContext,
 };
 
 use super::glass::{Brush, Shape};
 use super::letters::{Fit, Letters};
+use crate::ghost;
 use crate::glass::Icon;
 use crate::layout::{self, Dot, Font, Have, Ink, Kind, Measure, Part, Place, Tone};
 use crate::models::Mark;
@@ -911,7 +908,7 @@ impl Painter<'_> {
         self.fill(round, times(solid(self.glass().primary), life.chosen()))
     }
 
-    /// What Parachute knows about a model, in a word.
+    /// What Casper knows about a model, in a word.
     fn tag(&self, words: &str, mark: Mark, at: [f32; 4]) -> Done {
         let (g, shape) = (self.glass(), Shape(at, at[3] / 2.0));
         let (fill, ink) = match mark {
@@ -1065,7 +1062,7 @@ impl Painter<'_> {
         self.text(text, font, Fit::Middle, [left + ICON + GAP, y, words + 1.0, h], ink)
     }
 
-    /// `assets/parachute/parachute.svg`, a drawing 64 wide.
+    /// The ghost, as in `assets/parachute/make_icons.py`, on emerald.
     fn mark(&self, [x, y, side, _]: [f32; 4]) -> Done {
         let (g, tokens) = (self.glass(), Tokens::get());
         let (ground, ink) = match self.skin.gray {
@@ -1074,49 +1071,21 @@ impl Painter<'_> {
         };
         let unit = side / 64.0;
         self.fill(Shape([x, y, side, side], 15.0 * unit), solid(ground))?;
-        let white: ID2D1Brush = Brush(self.dc).solid(solid(ink))?;
-        let at = |px: f32, py: f32| {
-            let mut e = D2D1_ELLIPSE::default();
-            (e.point.X, e.point.Y) = (x + px * unit, y + py * unit);
-            e.point
+        let part = 0.66 * unit;
+        let at = |p: (f32, f32)| (x + side / 2.0 + p.0 * part, y + side / 2.0 + (p.1 + 1.5) * part);
+        let fill = |points: Vec<(f32, f32)>, paint: Paint| -> Done {
+            let points: Vec<_> = points.into_iter().map(at).collect();
+            let shape = super::ghost::path(self.dc, &points, true)?;
+            let brush = Brush(self.dc).solid(paint)?;
+            // SAFETY: objects of one factory, used on this thread.
+            unsafe { self.dc.FillGeometry(&shape, &brush, None) };
+            Ok(())
         };
-        let mut weight = D2D1_ELLIPSE {
-            radiusX: 4.5 * unit,
-            radiusY: 4.5 * unit,
-            ..Default::default()
-        };
-        weight.point = at(32.0, 52.0);
-        // SAFETY: objects of one factory, used on this thread; structures that
-        // outlive the calls.
-        unsafe {
-            let factory = self.dc.GetFactory()?;
-            let canopy = factory.CreatePathGeometry()?;
-            let sink = canopy.Open()?;
-            sink.BeginFigure(at(10.0, 31.0), D2D1_FIGURE_BEGIN_FILLED);
-            sink.AddArc(&D2D1_ARC_SEGMENT {
-                point: at(54.0, 31.0),
-                size: D2D_SIZE_F {
-                    width: 22.0 * unit,
-                    height: 20.0 * unit,
-                },
-                rotationAngle: 0.0,
-                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                arcSize: D2D1_ARC_SIZE_SMALL,
-            });
-            for right in [54.0, 43.0, 32.0, 21.0] {
-                sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
-                    point1: at(right - 5.5, 26.5),
-                    point2: at(right - 11.0, 31.0),
-                });
-            }
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink.Close()?;
-            self.dc.FillGeometry(&canopy, &white, None);
-            for from in [10.0, 21.0, 43.0, 54.0] {
-                self.dc
-                    .DrawLine(at(from, 31.0), at(32.0, 52.0), &white, 2.0 * unit, None);
-            }
-            self.dc.FillEllipse(&weight, &white);
+        fill(ghost::arm((-22.0, 4.0), 13.0, 5.0, 0.5, -1.0), solid(ink))?;
+        fill(ghost::arm((22.0, 0.0), 13.0, 5.0, 2.3, 1.0), solid(ink))?;
+        fill(ghost::outline(0.0), solid(ink))?;
+        for eye in [-9.5, 9.5] {
+            fill(ghost::oval((eye, -10.0), (5.2, 8.0)), solid(ground))?;
         }
         Ok(())
     }

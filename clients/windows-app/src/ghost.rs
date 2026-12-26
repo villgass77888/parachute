@@ -1,0 +1,507 @@
+//! The ghost the ask box turns into when it is put away: its shape, what it
+//! does, and how it and the box turn into each other. Pure; `win/ghost.rs`
+//! paints it.
+//!
+//! It only shows what goes on. It answers nothing: a click on it opens the
+//! box, and a question is still asked, and answered, in its own window.
+
+use std::f32::consts::{PI, TAU};
+
+use freefall_client_core::memory::learn::{End, Step};
+
+use crate::session::Report;
+use crate::theme::Rgb;
+
+pub type At = (f32, f32);
+
+/// What it is doing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Act {
+    #[default]
+    Rest,
+    /// The microphone is open.
+    Listen,
+    Think,
+    /// The agent used the screen: little arrows fly.
+    Shoot,
+    /// The agent used the keyboard.
+    Type,
+    Done,
+    Fail,
+    /// A question is open, in its own window.
+    Ask,
+}
+
+impl Act {
+    /// It does this for so many seconds, then what goes on again. None: for as
+    /// long as that goes on.
+    fn lasts(self) -> Option<f32> {
+        match self {
+            Act::Shoot | Act::Type => Some(1.7),
+            Act::Done => Some(2.2),
+            Act::Fail => Some(4.5),
+            Act::Rest | Act::Listen | Act::Think | Act::Ask => None,
+        }
+    }
+
+    /// What a report from the session thread looks like.
+    pub fn of(report: &Report) -> Option<Act> {
+        Some(match report {
+            Report::Did(Step {
+                kind,
+                end: End::Done(_),
+                ..
+            }) if kind.starts_with("typing") || *kind == "pressing keys" => Act::Type,
+            Report::Did(Step { end: End::Done(_), .. }) | Report::Step(Ok(())) => Act::Shoot,
+            Report::Done => Act::Done,
+            Report::Failed(_) => Act::Fail,
+            _ => return None,
+        })
+    }
+
+    /// The light around it.
+    fn light(self) -> Rgb {
+        match self {
+            Act::Rest => Rgb(0xC9, 0xB8, 0xFF),
+            Act::Listen => Rgb(0xFF, 0x9A, 0x6B),
+            Act::Think => Rgb(0x8F, 0xA8, 0xFF),
+            Act::Shoot => Rgb(0x5C, 0xF0, 0xC0),
+            Act::Type => Rgb(0x6F, 0xC8, 0xFF),
+            Act::Done => Rgb(0x34, 0xE3, 0x99),
+            Act::Fail => Rgb(0x8A, 0x90, 0xA8),
+            Act::Ask => Rgb(0xFF, 0xC8, 0x57),
+        }
+    }
+}
+
+/// How it stands. Everything here glides from one act to the next.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pose {
+    /// From where it floats.
+    pub dx: f32,
+    pub dy: f32,
+    /// To the right, in radians.
+    pub lean: f32,
+    pub wide: f32,
+    pub high: f32,
+    /// The arms, up from hanging down, in radians.
+    pub left: f32,
+    pub right: f32,
+    /// Where it looks.
+    pub look: At,
+    /// Its eyes are so far closed, of 1.
+    pub lids: f32,
+    pub smile: f32,
+    /// The light around it, of 1.
+    pub glow: f32,
+    pub light: [f32; 3],
+}
+
+const STILL: Pose = Pose {
+    dx: 0.0,
+    dy: 0.0,
+    lean: 0.0,
+    wide: 1.0,
+    high: 1.0,
+    left: 0.35,
+    right: 0.35,
+    look: (0.0, 0.0),
+    lids: 0.0,
+    smile: 0.55,
+    glow: 0.55,
+    light: [201.0, 184.0, 255.0],
+};
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Ghost {
+    /// What goes on.
+    mood: Act,
+    /// What it does for a moment, and for how long already.
+    act: Option<(Act, f32)>,
+    /// Since it began, and since the last change.
+    pub t: f32,
+    since: f32,
+    level: f32,
+    pub hover: bool,
+    pose: Option<Pose>,
+    /// How far it has turned round itself, in radians.
+    pub spin: f32,
+}
+
+fn mix(a: f32, b: f32, part: f32) -> f32 {
+    a + (b - a) * part
+}
+
+impl Ghost {
+    /// What goes on now.
+    pub fn mood(&mut self, mood: Act) {
+        if self.mood != mood {
+            self.mood = mood;
+            self.since = 0.0;
+        }
+        // The user has the floor, or is asked: nothing plays over that.
+        if matches!(mood, Act::Ask | Act::Listen) {
+            self.act = None;
+        }
+    }
+
+    /// Something happened.
+    pub fn act(&mut self, act: Act) {
+        // A step is told twice: what it was, and that it was done.
+        if act == Act::Shoot && self.act.is_some_and(|(now, since)| now == Act::Type && since < 0.3) {
+            return;
+        }
+        self.act = Some((act, 0.0));
+    }
+
+    pub fn hear(&mut self, level: f32) {
+        let level = if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 };
+        self.level = self.level.max(level.sqrt());
+    }
+
+    pub fn level(&self) -> f32 {
+        self.level
+    }
+
+    pub fn does(&self) -> Act {
+        self.act.map_or(self.mood, |a| a.0)
+    }
+
+    /// For so many seconds.
+    pub fn time(&self) -> f32 {
+        self.act.map_or(self.since, |a| a.1)
+    }
+
+    /// It needs every picture; at rest half of them do.
+    pub fn brisk(&self) -> bool {
+        self.does() != Act::Rest || self.waves().is_some()
+    }
+
+    pub fn step(&mut self, dt: f32) {
+        let dt = if dt > 0.0 { dt.min(0.05) } else { 0.0 };
+        self.t += dt;
+        self.since += dt;
+        self.level = (self.level - dt * 2.2).max(0.0);
+        if let Some((act, since)) = &mut self.act {
+            *since += dt;
+            if act.lasts().is_some_and(|lasts| *since >= lasts) {
+                self.act = None;
+                self.since = 0.0;
+            }
+        }
+        self.spin = match (self.does(), self.time()) {
+            (Act::Done, t) if t < 1.1 => TAU * 2.0 * ease(t / 1.1),
+            _ => 0.0,
+        };
+        let to = self.aims();
+        let from = self.pose.unwrap_or(to);
+        let (slow, fast) = (1.0 - (-9.0 * dt).exp(), 1.0 - (-20.0 * dt).exp());
+        self.pose = Some(Pose {
+            dx: mix(from.dx, to.dx, fast),
+            dy: mix(from.dy, to.dy, fast),
+            lean: mix(from.lean, to.lean, slow),
+            wide: mix(from.wide, to.wide, fast),
+            high: mix(from.high, to.high, fast),
+            left: mix(from.left, to.left, fast),
+            right: mix(from.right, to.right, fast),
+            look: (mix(from.look.0, to.look.0, slow), mix(from.look.1, to.look.1, slow)),
+            lids: mix(from.lids, to.lids, fast),
+            smile: mix(from.smile, to.smile, slow),
+            glow: mix(from.glow, to.glow, slow),
+            light: std::array::from_fn(|n| mix(from.light[n], to.light[n], slow)),
+        });
+    }
+
+    pub fn pose(&self) -> Pose {
+        self.pose.unwrap_or(STILL)
+    }
+
+    /// At rest it waves now and then: for so long already.
+    fn waves(&self) -> Option<f32> {
+        let turn = self.since.rem_euclid(11.0) - 1.2;
+        (self.does() == Act::Rest && (0.0..1.8).contains(&turn)).then_some(turn)
+    }
+
+    /// How it stands in the end.
+    fn aims(&self) -> Pose {
+        let (act, t, since) = (self.does(), self.t, self.time());
+        let Rgb(r, g, b) = act.light();
+        let mut p = Pose {
+            dy: 2.6 * (t * 1.9).sin(),
+            lean: 0.035 * (t * 1.1).sin(),
+            left: 0.35 + 0.10 * (t * 1.9).sin(),
+            right: 0.35 + 0.10 * (t * 1.9 + 0.6).sin(),
+            look: (1.6 * (t * 0.45).sin(), 0.8 * (t * 0.31).sin()),
+            light: [r, g, b].map(f32::from),
+            ..STILL
+        };
+        // A blink takes 0.14 s, and two of them are not equally far apart.
+        let blink = |every: f32| t.rem_euclid(every) < 0.14;
+        if blink(3.7) || blink(5.9) {
+            p.lids = 1.0;
+        }
+        match act {
+            Act::Rest => {
+                if let Some(wave) = self.waves() {
+                    p.right = 2.45 + 0.35 * (wave * 13.0).sin();
+                    (p.lean, p.smile) = (0.06, 1.0);
+                }
+                if self.hover {
+                    (p.wide, p.high, p.glow, p.smile) = (1.07, 1.07, 0.95, 1.0);
+                }
+            }
+            Act::Listen => {
+                p.lean = -0.16;
+                p.dx = -4.0;
+                (p.wide, p.high) = (1.04 + 0.12 * self.level, 1.04 + 0.08 * self.level);
+                p.glow = 0.7 + 0.3 * self.level;
+                p.look = (-2.0, 0.0);
+                // A hand at its ear.
+                p.left = 2.5;
+                p.smile = 0.3;
+            }
+            Act::Think => {
+                p.look = (4.0 * (t * 1.7).cos(), -2.0 + 2.6 * (t * 1.7).sin());
+                p.lean = 0.10 * (t * 1.2).sin();
+                p.right = 2.1 + 0.08 * (t * 5.0).sin();
+                (p.smile, p.glow) = (0.1, 0.75);
+            }
+            Act::Shoot => {
+                // It draws back and lets go, once for each arrow.
+                let shot = (since / SHOT).fract();
+                let back = if shot < 0.35 { shot / 0.35 } else { (1.0 - shot) / 0.65 };
+                p.dx = 6.0 * back;
+                p.lean = -0.10 + 0.14 * back;
+                p.left = 1.9;
+                p.right = 1.1 + 0.9 * back;
+                p.look = (-4.0, -2.5);
+                (p.glow, p.smile) = (0.9, 0.7);
+            }
+            Act::Type => {
+                let tap = |by: f32| 0.55 + 0.55 * (since * 21.0 + by).sin();
+                (p.left, p.right) = (tap(0.0), tap(PI));
+                p.dy = 1.0 * (since * 21.0).sin();
+                p.look = (0.8 * (since * 6.0).sin(), 4.5);
+                (p.glow, p.smile) = (0.85, 0.5);
+            }
+            Act::Done => {
+                let hop = (since * 2.8).sin().max(0.0) * (1.0 - since / 2.2).max(0.0);
+                p.dy = -13.0 * hop;
+                (p.left, p.right) = (2.5, 2.5);
+                (p.glow, p.smile, p.lids) = (1.0, 1.0, 0.0);
+            }
+            Act::Fail => {
+                (p.dy, p.wide, p.high) = (7.0 + 0.8 * (t * 1.2).sin(), 1.07, 0.88);
+                (p.left, p.right) = (0.05, 0.05);
+                p.look = (0.0, 3.5);
+                p.lids = p.lids.max(0.45);
+                (p.glow, p.smile, p.lean) = (0.25, -0.9, 0.05);
+            }
+            Act::Ask => {
+                let hop = (t * 5.2).sin().abs();
+                p.dy = 4.0 - 14.0 * hop;
+                (p.wide, p.high) = (1.06 - 0.10 * hop, 0.94 + 0.12 * hop);
+                p.right = 2.5 + 0.45 * (t * 15.0).sin();
+                p.left = 1.0;
+                (p.glow, p.smile, p.lids) = (1.0, 0.2, 0.0);
+            }
+        }
+        p
+    }
+}
+
+/// Slow, fast, slow.
+pub fn ease(u: f32) -> f32 {
+    let u = u.clamp(0.0, 1.0);
+    u * u * (3.0 - 2.0 * u)
+}
+
+/// One arrow in so many seconds.
+pub const SHOT: f32 = 0.42;
+
+/// The outline of ghost and box has this many points: up the left side, over
+/// the top, down the right side, then back along the bottom.
+pub const POINTS: usize = 180;
+const OVER: usize = 120;
+
+/// So many points at equal distances along a line.
+fn spread(line: &[At], n: usize) -> impl Iterator<Item = At> + '_ {
+    let far = |w: &[At]| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+    let whole: f32 = line.windows(2).map(far).sum();
+    let (mut at, mut gone) = (0, 0.0);
+    (0..n).map(move |k| {
+        let to = whole * k as f32 / n as f32;
+        while at + 2 < line.len() && gone + far(&line[at..at + 2]) < to {
+            gone += far(&line[at..at + 2]);
+            at += 1;
+        }
+        let part = ((to - gone) / far(&line[at..at + 2]).max(1e-6)).clamp(0.0, 1.0);
+        (
+            mix(line[at].0, line[at + 1].0, part),
+            mix(line[at].1, line[at + 1].1, part),
+        )
+    })
+}
+
+fn arc(middle: At, radius: f32, from: f32, to: f32) -> impl Iterator<Item = At> {
+    (0..=24).map(move |k| {
+        let a = mix(from, to, k as f32 / 24.0);
+        (middle.0 + radius * a.cos(), middle.1 + radius * a.sin())
+    })
+}
+
+/// Half as wide and as high as the ghost is.
+pub const HALF: At = (30.0, 40.0);
+
+/// The ghost around (0, 0), about 58 wide and 76 high. Its skirt is on its way
+/// at `t`.
+pub fn outline(t: f32) -> Vec<At> {
+    const HEAD: f32 = 26.0;
+    let (top, foot) = (-12.0, 30.0);
+    // The sides swing out a little to the foot.
+    let side = |k: usize| {
+        let u = k as f32 / 12.0;
+        (HEAD + 3.5 * u * u, mix(top, foot, u))
+    };
+    let mut over: Vec<At> = (0..=12).rev().map(|k| (-side(k).0, side(k).1)).collect();
+    over.extend(arc((0.0, top), HEAD, PI, TAU));
+    over.extend((0..=12).map(side));
+    let wide = side(12).0;
+    let under: Vec<At> = (0..=60)
+        .map(|k| {
+            let u = k as f32 / 60.0;
+            // Just under zero at the end, which has no such power.
+            let hem = (PI * u).sin().max(0.0).powf(0.35);
+            let waves = 0.5 - 0.5 * (TAU * 3.5 * u + 2.2 * t).cos();
+            (wide * (1.0 - 2.0 * u), foot + hem * (-2.0 + 9.0 * waves))
+        })
+        .collect();
+    spread(&over, OVER).chain(spread(&under, POINTS - OVER)).collect()
+}
+
+/// A box with round corners, in the same order.
+pub fn card([x, y, w, h]: [f32; 4], radius: f32) -> Vec<At> {
+    let r = radius.min(w / 2.0).min(h / 2.0);
+    let (left, right, top, foot) = (x + r, x + w - r, y + r, y + h - r);
+    let low = PI / 4.0;
+    let mut over: Vec<At> = arc((left, foot), r, PI - low, PI).collect();
+    over.extend(arc((left, top), r, PI, 1.5 * PI));
+    over.extend(arc((right, top), r, 1.5 * PI, TAU));
+    over.extend(arc((right, foot), r, 0.0, low));
+    let mut under: Vec<At> = arc((right, foot), r, low, 2.0 * low).collect();
+    under.extend(arc((left, foot), r, PI / 2.0, PI - low));
+    spread(&over, OVER).chain(spread(&under, POINTS - OVER)).collect()
+}
+
+/// A capsule: an arm, from `from` on, so long and wide, turned `up` from
+/// hanging down; `side`: -1 left, 1 right.
+pub fn arm(from: At, long: f32, wide: f32, up: f32, side: f32) -> Vec<At> {
+    let (sin, cos) = up.sin_cos();
+    let along = (side * sin, cos);
+    let to = (from.0 + along.0 * long, from.1 + along.1 * long);
+    let a = along.1.atan2(along.0);
+    arc(to, wide, a - PI / 2.0, a + PI / 2.0)
+        .chain(arc(from, wide * 1.15, a + PI / 2.0, a + 1.5 * PI))
+        .collect()
+}
+
+pub fn oval(middle: At, radii: At) -> Vec<At> {
+    (0..36)
+        .map(|k| {
+            let a = TAU * k as f32 / 36.0;
+            (middle.0 + radii.0 * a.cos(), middle.1 + radii.1 * a.sin())
+        })
+        .collect()
+}
+
+/// A little star with four points.
+pub fn star(middle: At, size: f32) -> Vec<At> {
+    (0..8)
+        .map(|k| {
+            let (a, r) = (PI / 4.0 * k as f32, if k % 2 == 0 { size } else { size * 0.24 });
+            (middle.0 + r * a.sin(), middle.1 - r * a.cos())
+        })
+        .collect()
+}
+
+/// The box turns into the ghost in so many seconds, and back.
+pub const TURNS: f32 = 0.62;
+/// What is farthest away starts so much later.
+const LAG: f32 = 0.13;
+
+/// How far a point is on its way so long after it began: a spring that goes a
+/// little too far and comes back.
+fn sprung(t: f32) -> f32 {
+    if t <= 0.0 {
+        return 0.0;
+    }
+    let (falls, swings) = (10.5, 10.0);
+    1.0 - (-falls * t).exp() * ((swings * t).cos() + falls / swings * (swings * t).sin())
+}
+
+/// The outline on its way from one shape to the other, so long after it began.
+/// What is nearest to where it goes leads, so that it pours into the new shape.
+pub fn between(from: &[At], to: &[At], t: f32) -> Vec<At> {
+    let n = to.len().max(1) as f32;
+    let middle = to
+        .iter()
+        .fold((0.0, 0.0), |sum: At, p| (sum.0 + p.0 / n, sum.1 + p.1 / n));
+    let far = |p: &At| (p.0 - middle.0).hypot(p.1 - middle.1);
+    let most = from.iter().map(far).fold(1.0, f32::max);
+    from.iter()
+        .zip(to)
+        .map(|(a, b)| {
+            let part = sprung(t - LAG * far(a) / most);
+            (mix(a.0, b.0, part), mix(a.1, b.1, part))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_shapes_have_the_same_points_in_the_same_order() {
+        let (ghost, card) = (outline(0.3), card([0.0, 0.0, 420.0, 300.0], 28.0));
+        assert_eq!((ghost.len(), card.len()), (POINTS, POINTS));
+        for shape in [&ghost, &card] {
+            let low = shape[0].1;
+            assert!(shape[OVER / 2].1 < low, "over the top first");
+            assert!(shape[0].0 < shape[OVER].0, "from the left to the right");
+        }
+        assert!(ghost.iter().all(|p| p.0.abs() <= HALF.0 && p.1.abs() <= HALF.1));
+    }
+
+    #[test]
+    fn it_begins_as_one_shape_and_ends_as_the_other() {
+        let (ghost, card) = (outline(0.0), card([-400.0, -300.0, 420.0, 300.0], 28.0));
+        assert_eq!(between(&card, &ghost, 0.0), card);
+        let end = between(&card, &ghost, TURNS);
+        let off = end.iter().zip(&ghost).map(|(a, b)| (a.0 - b.0).hypot(a.1 - b.1));
+        assert!(off.fold(0.0, f32::max) < 4.0);
+    }
+
+    #[test]
+    fn a_moment_passes_and_a_question_is_not_played_over() {
+        let mut g = Ghost::default();
+        g.mood(Act::Think);
+        g.act(Act::Shoot);
+        assert_eq!(g.does(), Act::Shoot);
+        for _ in 0..60 {
+            g.step(0.05);
+        }
+        assert_eq!(g.does(), Act::Think);
+        g.act(Act::Type);
+        g.mood(Act::Ask);
+        assert_eq!(g.does(), Act::Ask);
+    }
+
+    /// One bad number and nothing of the body is painted.
+    #[test]
+    fn every_point_of_the_outline_is_a_number() {
+        for t in [0.0, 0.7, 31.4] {
+            assert!(outline(t).iter().all(|p| p.0.is_finite() && p.1.is_finite()), "{t}");
+        }
+    }
+}

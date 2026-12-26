@@ -1,4 +1,4 @@
-"""Draw Parachute's icons and logo images from one set of shapes.
+"""Draw Casper's icons and logo images from one set of shapes.
 
     .venv/Scripts/python.exe assets/parachute/make_icons.py
 
@@ -19,55 +19,60 @@ HERE = Path(__file__).resolve().parent
 COLORS = json.loads((HERE / "tokens.json").read_text(encoding="utf-8"))["color"]
 SCALE = 8  # draw large, then shrink: smooth edges
 SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
-# Canopy edge points on the 64-unit grid, left to right; the load hangs below.
-EDGE = [10, 21, 32, 43, 54]
-RIM, TOP, LOAD = 31, 11, (32, 52)
 
 
-def canopy(scale: float) -> list[tuple[float, float]]:
-    """The dome, then the four scallops back along the rim."""
-    cx, rx, ry = 32, 22, RIM - TOP
-    pts = [(cx - rx * math.cos(math.pi * i / 60), RIM - ry * math.sin(math.pi * i / 60)) for i in range(61)]
-    for right, left in zip(EDGE[:0:-1], EDGE[-2::-1]):
-        for i in range(1, 13):
-            t = i / 12
-            pts.append((right + (left - right) * t, RIM - 4.5 * 4 * t * (1 - t) / 2))
-    return [(x * scale, y * scale) for x, y in pts]
+def ghost(d: ImageDraw.ImageDraw, s: float, fill: str, eyes: str | None, grow: float = 0.0, k: float = 0.80) -> None:
+    """Casper on the 64-unit grid: a dome, a wavy skirt, one arm up. Same
+    shape as `outline` in clients/windows-app/src/ghost.rs."""
+
+    def at(x: float, y: float) -> tuple[float, float]:
+        return ((32 + x * k) * s, (32 + (y + 1.5) * k) * s)
+
+    head = 26 + grow
+    pts = [(-head * math.cos(math.pi * i / 60), -12 - head * math.sin(math.pi * i / 60)) for i in range(61)]
+    wide = 29.5 + grow
+    for i in range(61):
+        u = i / 60
+        hem = max(math.sin(math.pi * u), 0.0) ** 0.35
+        pts.append((wide * (1 - 2 * u), 30 + grow + hem * (-2 + 9 * (0.5 - 0.5 * math.cos(7 * math.pi * u)))))
+    for (x0, y0), (x1, y1) in (((-22, 4), (-31, 14)), ((22, 0), (34, -11))):
+        r = 5.5 + grow
+        d.line((*at(x0, y0), *at(x1, y1)), fill=fill, width=round(2 * r * k * s))
+        (cx, cy), q = at(x1, y1), r * k * s
+        d.ellipse((cx - q, cy - q, cx + q, cy + q), fill=fill)
+    d.polygon([at(x, y) for x, y in pts], fill=fill)
+    if eyes:
+        for x in (-9.5, 9.5):
+            (cx, cy), rx, ry = at(x, -10), 5.4 * k * s, 8.2 * k * s
+            d.ellipse((cx - rx, cy - ry, cx + rx, cy + ry), fill=eyes)
 
 
 def app_icon(size: int) -> Image.Image:
-    s = size * SCALE / 64
-    im = Image.new("RGBA", (size * SCALE, size * SCALE), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-    d.rounded_rectangle((0, 0, 64 * s - 1, 64 * s - 1), radius=15 * s, fill=COLORS["emerald"])
-    # Small sizes: two lines instead of four, and heavier, so they stay clear.
-    small = size <= 24
-    for x in (EDGE[0], EDGE[-1]) if small else (EDGE[0], EDGE[1], EDGE[3], EDGE[4]):
-        d.line((x * s, RIM * s, LOAD[0] * s, LOAD[1] * s), fill="#FFFFFF", width=round((4 if small else 2) * s))
-    d.polygon(canopy(s), fill="#FFFFFF")
-    r = (6 if small else 4.5) * s
-    d.ellipse((LOAD[0] * s - r, LOAD[1] * s - r, LOAD[0] * s + r, LOAD[1] * s + r), fill="#FFFFFF")
-    return im.resize((size, size), Image.LANCZOS)
+    """White on a tile that goes from emerald to violet."""
+    n = size * SCALE
+    s = n / 64
+    tile = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    a, b = (0x12, 0xA8, 0x7A), (0x6A, 0x4B, 0xE0)
+    ramp = Image.linear_gradient("L").resize((n, n))
+    ramp = Image.blend(ramp, ramp.rotate(90), 0.5)
+    ground = Image.composite(Image.new("RGBA", (n, n), (*b, 255)), Image.new("RGBA", (n, n), (*a, 255)), ramp)
+    mask = Image.new("L", (n, n), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, n - 1, n - 1), radius=15 * s, fill=255)
+    tile.paste(ground, (0, 0), mask)
+    ghost(ImageDraw.Draw(tile), s, "#FFFFFF", "#1E1838", k=0.72)
+    return tile.resize((size, size), Image.LANCZOS)
 
 
 def tray_icon(size: int, active: bool) -> Image.Image:
-    """Idle: outline. Active: filled canopy with an ember load.
+    """The ghost alone. Idle: white. Active: emerald.
 
-    A white plate sits behind it, so it reads on light and dark taskbars."""
-    s = size * SCALE / 64
-    im = Image.new("RGBA", (size * SCALE, size * SCALE), (0, 0, 0, 0))
+    A dark line around it, so it reads on light and dark taskbars."""
+    n = size * SCALE
+    s = n / 64
+    im = Image.new("RGBA", (n, n), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
-    d.rounded_rectangle((0, 0, 64 * s - 1, 64 * s - 1), radius=14 * s, fill="#FFFFFF")
-    green, w = COLORS["emerald"], round(6 * s)
-    for x in (9, 55):
-        d.line((x * s, 32 * s, 32 * s, 54 * s), fill=green, width=w)
-    box = (7 * s, 8 * s, 57 * s, 56 * s)
-    if active:
-        d.pieslice(box, 180, 360, fill=green)
-        d.ellipse((23 * s, 43 * s, 41 * s, 61 * s), fill=COLORS["ember"])
-    else:
-        d.arc(box, 180, 360, fill=green, width=w)
-        d.line((7 * s, 32 * s, 57 * s, 32 * s), fill=green, width=w)
+    ghost(d, s, "#1E1838", None, grow=4.5)
+    ghost(d, s, "#34D399" if active else "#FFFFFF", "#1E1838")
     return im.resize((size, size), Image.LANCZOS)
 
 
@@ -88,7 +93,7 @@ def logo(name: str, ink: str) -> None:
         raise SystemExit("no usable font for the wordmark")
     im = Image.new("RGBA", (1100, 256), (0, 0, 0, 0))
     im.alpha_composite(app_icon(216), (8, 20))
-    ImageDraw.Draw(im).text((262, 128), "Parachute", font=font, fill=ink, anchor="lm")
+    ImageDraw.Draw(im).text((262, 128), "Casper", font=font, fill=ink, anchor="lm")
     im.crop((0, 0, im.getbbox()[2] + 8, 256)).save(HERE / name, optimize=True)
 
 

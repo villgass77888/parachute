@@ -52,7 +52,7 @@ def test_the_start_menu_runs_the_app_and_keeps_the_terminal():
     (comp,) = menu[0].findall(f"{W}Component")
     links = comp.findall(f"{W}Shortcut")
     assert {s.get("Name"): s.get("Target") for s in links} == {
-        "Parachute": "[INSTALLFOLDER]bin\\parachute-app.exe",
+        "Parachute": "[INSTALLFOLDER]bin\\casper-app.exe",
         "Parachute (terminal)": "[INSTALLFOLDER]freefall.cmd",
     }
     (icon,) = pkg.findall(f"{W}Icon")
@@ -166,9 +166,9 @@ def test_the_build_pins_the_ui_extension_and_passes_the_license():
 def test_the_app_and_the_client_are_the_only_programs_that_ship():
     # cmd.exe runs the launchers. Both programs come from one cargo command.
     copied = re.findall(r"Copy-Item -LiteralPath \(Join-Path [^)]*\"([^\"]+\.exe)\"\)", SCRIPT)
-    assert copied == [f"clients\\target\\release\\{name}.exe" for name in ("freefall-windows", "parachute-app")]
+    assert copied == [f"clients\\target\\release\\{name}.exe" for name in ("freefall-windows", "casper-app")]
     (build,) = re.findall(r"^ +cargo build (.*)$", SCRIPT.split("#>", 1)[1], re.M)
-    assert build.startswith("--locked --release ") and build.endswith("--bin freefall-windows --bin parachute-app")
+    assert build.startswith("--locked --release ") and build.endswith("--bin freefall-windows --bin casper-app")
     assert 'foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\\freefall-brain.cmd"))' in SCRIPT
     assert '($Text -replace "`r?`n", "`r`n")' in SCRIPT, "launchers are written with CRLF"
 
@@ -180,7 +180,7 @@ def test_the_shipped_app_is_no_development_build():
     at = source.index('"FREEFALL_DEV_PYTHON"')
     assert "#[cfg(debug_assertions)]" in source[at - 200 : at]
     check = SCRIPT.index('-SimpleMatch -Pattern "FREEFALL_DEV_PYTHON" -Quiet')
-    assert SCRIPT.index('$App = Join-Path $Stage "bin\\parachute-app.exe"') < check < SCRIPT.index("2/4 python.org")
+    assert SCRIPT.index('$App = Join-Path $Stage "bin\\casper-app.exe"') < check < SCRIPT.index("2/4 python.org")
     assert "throw" in SCRIPT[check:].split("}", 1)[0]
 
 
@@ -345,7 +345,7 @@ def test_ci_and_release_install_check_and_remove_the_msi():
     for needle in (
         'DisplayName -ceq "Parachute"',
         "Microsoft\\Windows\\Start Menu\\Programs",
-        '"Parachute.lnk" = "bin\\parachute-app.exe"',
+        '"Parachute.lnk" = "bin\\casper-app.exe"',
         '"Parachute (terminal).lnk" = "freefall.cmd"',
         # Removed while it runs, as an upgrade finds it: it closes by itself.
         '-ArgumentList "--tray" -PassThru',

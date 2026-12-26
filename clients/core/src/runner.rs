@@ -69,14 +69,15 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
+    // Drive needs the app's consent flow, which this client has not: it stays
+    // refused here. The app offers it. What ran on a real Windows desktop
+    // before that, with results, is in docs/windows-progress.md, "PR 25": held keys left out of the modifier guard and released on Esc
     // twice, takeover, a cut-short SendInput and exit (plan::Held,
     // Input::release_all, Client's Drop); takeover firing while a batch runs
     // (Client::poll_user before every command); drive points and keys
     // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
+    // Two checks need a hand and are still open: a SendInput that a UAC prompt
+    // cuts short, and ten real approvals.
     if a.mode == Mode::Drive {
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
     }
@@ -683,12 +684,12 @@ mod tests {
             (
                 "freefall-windows/0.2",
                 "missing_key",
-                "No key for OpenRouter. Run setx OPENROUTER_API_KEY <your key> in a terminal, then start Parachute again.",
+                "No key for OpenRouter. Run setx OPENROUTER_API_KEY <your key> in a terminal, then start Casper again.",
             ),
             (
                 "freefall-linux/0.2",
                 "missing_key",
-                "No key for OpenRouter. Run export OPENROUTER_API_KEY=<your key>, then start Parachute from that terminal.",
+                "No key for OpenRouter. Run export OPENROUTER_API_KEY=<your key>, then start Casper from that terminal.",
             ),
             (
                 "freefall-linux/0.2",

@@ -10,7 +10,7 @@ use crate::theme::{Glass, Paint, Rgb, Theme};
 pub enum Look {
     /// High contrast: the user's own colours, and nothing for show.
     Plain,
-    /// Frost that Parachute paints itself.
+    /// Frost that Casper paints itself.
     Painted {
         /// With the light and the shadow around the card.
         halo: bool,
@@ -39,7 +39,7 @@ pub struct Facts {
     pub transparency: bool,
     pub animations: bool,
     pub build: u32,
-    /// This Parachute can blur what is behind a card.
+    /// This Casper can blur what is behind a card.
     pub live_built: bool,
 }
 
@@ -87,6 +87,16 @@ pub fn look(f: &Facts) -> Option<Look> {
     }
 }
 
+/// How much of the card's own colour is over the blurred picture, of 1000. A
+/// page that asks for a yes has more: what it says has to be read at once.
+pub fn clear(theme: Theme, guarded: bool) -> u16 {
+    match theme {
+        _ if guarded => 930,
+        Theme::Dark => 660,
+        Theme::Light => 620,
+    }
+}
+
 /// The side of the tile of noise that is repeated over a card.
 pub const GRAIN: usize = 128;
 const STRONGEST: u32 = 230;
@@ -128,7 +138,7 @@ pub fn fall(d: f32) -> f32 {
 /// violet, magenta, gold.
 pub fn pools(theme: Theme) -> [Pool; 5] {
     const PLACES: [[(f32, f32); 2]; 5] = [
-        // Near Parachute's mark.
+        // Near Casper's mark.
         [(0.06, 0.04), (0.34, 0.42)],
         [(0.72, 0.10), (0.50, 0.55)],
         [(1.00, 0.62), (0.46, 0.60)],
@@ -284,6 +294,8 @@ impl Glow {
 
 /// How far out of focus the light is.
 pub const HALO_SIGMA: f32 = 32.0;
+/// The light round a card stays this close: it is gone after about 12 units.
+pub const RIM_SIGMA: f32 = 4.5;
 
 /// The card's own shape, moved down and out of focus.
 #[derive(Debug, Clone, Copy, PartialEq)]

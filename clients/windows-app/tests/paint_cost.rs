@@ -74,6 +74,7 @@ fn cost(d: &Devices, letters: &Letters, page: &Page, dpi: u32, frames: usize, st
         shape: Shape([0.0, 0.0, w, h], 28.0),
         theme: Theme::Dark,
         alone: false,
+        tint: 1000,
     };
     let states: Vec<State> = page
         .parts
@@ -192,7 +193,7 @@ fn pages(letters: &Letters) -> Vec<(&'static str, Page)> {
     };
     let work = ask_box::View {
         mode: Mode::DryRun,
-        meaning: "Parachute only says what it would do. Nothing is clicked or typed.",
+        meaning: "Casper only says what it would do. Nothing is clicked or typed.",
         who: "Screen 1 and what you type go to Anthropic.".into(),
         state: "Working on your request".into(),
         busy: true,
@@ -204,6 +205,7 @@ fn pages(letters: &Letters) -> Vec<(&'static str, Page)> {
         chip: "Working",
         asked: Some("Add last month's electric bill to my budget sheet.".into()),
         no_model: false,
+        drive: false,
     };
     vec![
         ("settings, keys", of(Tab::Keys)),

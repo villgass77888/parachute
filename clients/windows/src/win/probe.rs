@@ -159,7 +159,7 @@ pub fn owner_of(h: HWND) -> (u32, isize) {
 }
 
 /// The user sees a window of `target` at every one of these places (global
-/// physical pixels), and no window over it, Parachute's own included. Windows
+/// physical pixels), and no window over it, Casper's own included. Windows
 /// that clicks pass through do not count.
 pub fn shows(target: TargetBinding, places: &[(f64, f64)]) -> bool {
     let owner_at = |(x, y): (f64, f64)| {

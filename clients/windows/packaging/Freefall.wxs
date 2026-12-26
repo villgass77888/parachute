@@ -53,7 +53,7 @@
         <Shortcut Id="ParachuteStart"
                   Name="Parachute"
                   Description="Ask Parachute for help with what is on your screen"
-                  Target="[INSTALLFOLDER]bin\parachute-app.exe"
+                  Target="[INSTALLFOLDER]bin\casper-app.exe"
                   Icon="parachute.ico"
                   WorkingDirectory="INSTALLFOLDER" />
         <Shortcut Id="ParachuteTerminal"

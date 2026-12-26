@@ -182,6 +182,7 @@ fn created() -> Opened {
         chip: "Ready",
         asked: None,
         no_model: false,
+        drive: false,
     }));
     let told = Rc::new(RefCell::new(Vec::new()));
     ask_box::register().unwrap();

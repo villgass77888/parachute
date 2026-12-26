@@ -134,7 +134,7 @@ particular apps, Windows versions and display configurations.
 ## Packaging
 
 `packaging/build-msi.ps1` builds `Parachute-<version>-x64.msi` (WiX 5, pinned):
-the app `parachute-app.exe` and the terminal client in `bin\` (added to PATH),
+the app `casper-app.exe` and the terminal client in `bin\` (added to PATH),
 the python.org Windows embeddable Python in `brain\python\` (version and
 SHA-256 pinned in the script), the brain and its dependencies next to it,
 `freefall-brain.cmd` to start it on loopback, and `freefall.cmd`, which asks

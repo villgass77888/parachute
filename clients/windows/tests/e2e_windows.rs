@@ -695,7 +695,7 @@ fn drive_input_waits_for_live_hooks() {
     assert!(!lshift_down(), "nothing was pressed");
 }
 
-/// This process stands in for Parachute: it is never the target, and no input
+/// This process stands in for Casper: it is never the target, and no input
 /// reaches its window.
 #[test]
 fn parachute_never_acts_on_its_own_windows() {
@@ -732,7 +732,7 @@ fn parachute_never_acts_on_its_own_windows() {
     .unwrap();
     let me = std::env::current_exe().unwrap();
     let e = win::find_target(me.file_stem().unwrap().to_str().unwrap()).unwrap_err();
-    assert!(e.contains("cannot share Parachute itself"), "{e}");
+    assert!(e.contains("cannot share Casper itself"), "{e}");
 
     let (mut b, _hooks) = runtime.session(Some(target), false).unwrap();
     let click = [

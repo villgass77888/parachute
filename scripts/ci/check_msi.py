@@ -1,7 +1,7 @@
 """Check the built Windows MSI and its client before anyone installs them. Stdlib only.
 
     python3 scripts/ci/check_msi.py tables <Parachute-x.y.z-x64.msi>
-    python3 scripts/ci/check_msi.py imports <freefall-windows.exe or parachute-app.exe>
+    python3 scripts/ci/check_msi.py imports <freefall-windows.exe or casper-app.exe>
 
 The v0.2.0 MSI installed no launcher (no freefall.cmd, no bin\\freefall-brain.cmd),
 no Start menu entry, and showed no setup pages: a progress bar that closed
@@ -42,12 +42,12 @@ REQUIRED_FILES = (
     "freefall-brain.cmd",
     "bin\\freefall-brain.cmd",
     "bin\\freefall-windows.exe",
-    "bin\\parachute-app.exe",
+    "bin\\casper-app.exe",
     "brain\\python\\python.exe",
     "LICENSE.txt",
 )
 # Start menu entry -> the file it runs.
-SHORTCUTS = {"Parachute": "bin\\parachute-app.exe", "Parachute (terminal)": "freefall.cmd"}
+SHORTCUTS = {"Parachute": "bin\\casper-app.exe", "Parachute (terminal)": "freefall.cmd"}
 # WixUI_Minimal: the license page first, then progress, then the last page.
 REQUIRED_DIALOGS = ("WelcomeEulaDlg", "ProgressDlg", "ExitDialog")
 # The tables the check reads. Only these are read: others, such as WixUI's

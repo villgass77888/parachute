@@ -1,4 +1,4 @@
-//! The aurora: colour that flows round the edge of a window while Parachute
+//! The aurora: colour that flows round the edge of a window while Casper
 //! listens or works, and turns emerald when it is done. This is its time and
 //! its measures, pure. On a card `shaders/aurora.hlsl` paints it, on a pill
 //! one brush does; the design is section 5.7 of
@@ -17,6 +17,8 @@ pub enum Mode {
     /// The microphone is open: the light follows the voice.
     Listening,
     Working,
+    /// Nothing does: a little light drifts round, so that the glass is alive.
+    Resting,
 }
 
 /// How it ended.
@@ -60,6 +62,7 @@ impl Mode {
         match self {
             Mode::Listening => 0.10,
             Mode::Working => 0.14,
+            Mode::Resting => 0.05,
         }
     }
 
@@ -68,11 +71,13 @@ impl Mode {
         match self {
             Mode::Listening => 0.55 + 0.45 * level,
             Mode::Working => WORKING,
+            Mode::Resting => RESTING,
         }
     }
 }
 
 const WORKING: f32 = 1.0;
+const RESTING: f32 = 0.62;
 /// The one round when a company comes into use, in seconds.
 const ONCE: f32 = 1.2;
 /// It turns emerald in so many seconds.
@@ -104,6 +109,13 @@ pub fn peak(theme: Theme) -> f32 {
 /// The most there may be where words are.
 pub fn cap(theme: Theme) -> f32 {
     [0.08, 0.06][usize::from(theme == Theme::Light)]
+}
+
+/// The most there may be of the slow light inside, all over the card. In the
+/// dark look it is added, so white words stay white; in the light look it
+/// tints. Words stay readable over it (`tests/aurora_picture.rs`).
+pub fn water(theme: Theme) -> f32 {
+    [0.28, 0.14][usize::from(theme == Theme::Light)]
 }
 
 /// How strong it is `d` units inside the edge, of 1. The shader's sum.
@@ -183,6 +195,8 @@ impl Shown {
             self.strength * peak(theme),
             cap(theme),
             self.green,
+            water(theme),
+            f32::from(u8::from(theme == Theme::Dark)),
         ];
         let mut block = [0.0; 36];
         block[..numbers.len()].copy_from_slice(&numbers);
@@ -220,6 +234,8 @@ pub struct Aurora {
     deep: f32,
     /// What is left of the one round, in seconds.
     once: Option<f32>,
+    /// It drifts on when nothing goes on.
+    rests: bool,
 }
 
 impl Default for Aurora {
@@ -239,6 +255,7 @@ impl Default for Aurora {
             hue: 0.0,
             deep: 0.0,
             once: None,
+            rests: false,
         }
     }
 }
@@ -250,7 +267,7 @@ impl Aurora {
 
     /// Nothing goes on and nothing is left to be seen.
     pub fn idle(&self) -> bool {
-        self.mode.is_none() && self.once.is_none() && self.lit.value() <= 0.0 && self.lit.rests()
+        self.mode.is_none() && !self.rests && self.once.is_none() && self.lit.value() <= 0.0 && self.lit.rests()
     }
 
     /// From dark it begins anew; else it goes on, and only its pace changes.
@@ -259,6 +276,7 @@ impl Aurora {
             *self = Aurora {
                 mode: self.mode,
                 level: self.level,
+                rests: self.rests,
                 ..Aurora::default()
             };
             (self.speed, self.strength) = (speed, strength);
@@ -269,6 +287,15 @@ impl Aurora {
         self.lit.turn(true);
     }
 
+    /// Whether it drifts on when nothing goes on.
+    pub fn rest(&mut self, on: bool) {
+        self.rests = on;
+        if !on && self.mode == Some(Mode::Resting) {
+            self.mode = None;
+            self.leave(End::Stopped);
+        }
+    }
+
     pub fn begin(&mut self, mode: Mode) {
         if self.mode != Some(mode) {
             self.mode = Some(mode);
@@ -277,6 +304,9 @@ impl Aurora {
     }
 
     pub fn end(&mut self, how: End) {
+        if self.mode == Some(Mode::Resting) {
+            return;
+        }
         if how == End::Stopped && self.mode.is_some() {
             // From here on it only falls.
             self.strength *= self.breath();
@@ -300,7 +330,8 @@ impl Aurora {
 
     /// Once round, then as if it were done: a company comes into use.
     pub fn once(&mut self) {
-        if self.mode.is_none() {
+        if self.mode.is_none_or(|mode| mode == Mode::Resting) {
+            self.mode = None;
             self.light(1.0 / ONCE, WORKING);
             // Also where the round before is still on its way out.
             (self.speed, self.strength) = (1.0 / ONCE, WORKING);
@@ -323,6 +354,7 @@ impl Aurora {
         *self = Aurora {
             mode: self.mode,
             level: self.level,
+            rests: self.rests,
             ..Aurora::default()
         };
     }
@@ -341,6 +373,9 @@ impl Aurora {
         // As the envelope does it: never back, and no leaps.
         let dt = if dt > 0.0 { dt.min(crate::motion::LONGEST) } else { 0.0 };
         self.t += dt;
+        if self.rests && self.mode.is_none() && self.once.is_none() && self.lit.value() <= 0.0 {
+            self.begin(Mode::Resting);
+        }
         if let Some(left) = &mut self.once {
             *left -= dt;
             if *left <= 0.0 {
@@ -381,11 +416,14 @@ impl Aurora {
     /// It needs every picture of the screen. While it works on and nothing
     /// happens, half of them do.
     pub fn brisk(&self) -> bool {
-        !self.idle() && (self.mode != Some(Mode::Working) || self.effort > 0.0)
+        !self.idle() && (self.mode != Some(Mode::Working) || self.effort > 0.0) && self.mode != Some(Mode::Resting)
     }
 
     /// How strong it is from 1 to a half.
     fn effort(&self) -> f32 {
+        if self.mode == Some(Mode::Resting) {
+            return 1.0;
+        }
         0.5 + 0.5 * soft(self.effort, 1.0)
     }
 

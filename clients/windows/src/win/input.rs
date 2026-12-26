@@ -7,7 +7,7 @@
 //! and released (`keys::drive`, `Input::release_all`). The hooks prove they
 //! are alive before the first of them ([`monitor::prove`]).
 //!
-//! Neither mode ever reaches a window of this process: Parachute does not
+//! Neither mode ever reaches a window of this process: Casper does not
 //! click, scroll or type into itself.
 
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};

@@ -1,4 +1,4 @@
-//! Parachute's tray app for Windows.
+//! Casper's tray app for Windows.
 //!
 //! What it decides is OS-neutral and tested on any OS: the menu and its
 //! commands ([`shell`]), shortcuts ([`hotkey`]), which messages never reach a
@@ -7,7 +7,7 @@
 //!
 //! Every top-level window is made by `win::window::create`, which keeps it out
 //! of every capture, and every message goes through [`filter::drop_message`]:
-//! Parachute never shows itself to the model and never takes its input.
+//! Casper never shows itself to the model and never takes its input.
 
 pub mod args;
 pub mod ask_box;
@@ -18,6 +18,7 @@ pub mod consent;
 pub mod consent_page;
 pub mod filter;
 pub mod first_run;
+pub mod ghost;
 pub mod glass;
 pub mod hotkey;
 pub mod ico;
@@ -47,7 +48,12 @@ pub mod wave;
 #[cfg(windows)]
 pub mod win;
 
-pub const NAME: &str = "Parachute";
+pub const NAME: &str = "Casper";
+
+/// The folder that holds the settings, what the user agreed to, the memory and
+/// the logs. It keeps the name the app had before, so nothing is lost; the gate
+/// guards it by this name too.
+pub const FOLDER: &str = "Parachute";
 
 /// The oldest Windows the app runs on (Windows 10 version 2004): before it, a
 /// window cannot be left out of a capture.
@@ -61,8 +67,8 @@ pub fn version_line() -> String {
 pub fn unsupported(build: u32) -> Option<String> {
     (build < MIN_BUILD).then(|| {
         format!(
-            "Parachute needs Windows 10 version 2004 (build {MIN_BUILD}) or later. This is build {build}. \
-             Older versions cannot keep Parachute's own windows out of what it captures."
+            "Casper needs Windows 10 version 2004 (build {MIN_BUILD}) or later. This is build {build}. \
+             Older versions cannot keep Casper's own windows out of what it captures."
         )
     })
 }
@@ -92,7 +98,7 @@ fn run(start: Result<args::Start, String>) -> i32 {
         }
         Ok(args::Start::SelfTest) => self_test::main(&mut |line| println!("{line}")),
         Ok(_) => {
-            eprintln!("Parachute's tray app runs on Windows only");
+            eprintln!("Casper's tray app runs on Windows only");
             1
         }
         Err(e) => {

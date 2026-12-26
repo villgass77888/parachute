@@ -2,6 +2,7 @@
 //! capture, and Windows is asked whether it really is.
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
 };
@@ -98,6 +99,21 @@ pub fn create(spec: &Spec) -> Result<Window, String> {
             && affinity == WDA_EXCLUDEFROMCAPTURE.0
     };
     Ok(Window { hwnd, excluded })
+}
+
+/// Windows does not paint it on the screen, but for all else it is there. For
+/// a moment only.
+pub fn cloak(hwnd: HWND, on: bool) {
+    let on = BOOL::from(on);
+    // SAFETY: a window of this thread, and a value that outlives the call.
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
+            std::ptr::from_ref(&on).cast(),
+            size_of::<BOOL>() as u32,
+        )
+    };
 }
 
 /// Every window of this thread gets its colours anew, soon.

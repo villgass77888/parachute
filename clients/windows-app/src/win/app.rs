@@ -39,7 +39,6 @@ use super::ask_box;
 use super::autostart::RunKey;
 use super::cred_manager::CredManager;
 use super::engine::{self, Engine};
-use super::glass;
 use super::mark;
 use super::pages;
 use super::pill;
@@ -47,10 +46,12 @@ use super::settings_window::{self, Host, Tab};
 use super::sheet;
 use super::tray::{self, Icon};
 use super::window::{self, Spec, Window};
+use super::{ghost, glass};
 use crate::autostart::{self, Fix};
 use crate::brain_log;
 use crate::consent::{self, Consent};
 use crate::filter;
+use crate::ghost::Act;
 use crate::hotkey::Hotkey;
 use crate::memory::{self, Keeper};
 use crate::models;
@@ -91,7 +92,7 @@ const APP_ICON: &[u8] = include_bytes!("../../../../assets/parachute/parachute.i
 const TRAY_IDLE: &[u8] = include_bytes!("../../../../assets/parachute/tray-idle.ico");
 const TRAY_ACTIVE: &[u8] = include_bytes!("../../../../assets/parachute/tray-active.ico");
 
-/// Only one Parachute runs for a user; the handle says so while it lives.
+/// Only one Casper runs for a user; the handle says so while it lives.
 struct Single(HANDLE);
 
 impl Drop for Single {
@@ -103,7 +104,7 @@ impl Drop for Single {
     }
 }
 
-/// None when another Parachute is running.
+/// None when another Casper is running.
 fn single() -> Result<Option<Single>, String> {
     // SAFETY: a static name.
     unsafe {
@@ -114,7 +115,7 @@ fn single() -> Result<Option<Single>, String> {
     }
 }
 
-/// Ask the Parachute that runs to come to the front.
+/// Ask the Casper that runs to come to the front.
 fn call_the_first() {
     // It may still be starting.
     for _ in 0..20 {
@@ -235,13 +236,14 @@ pub fn run(open: bool) -> Result<(), String> {
     ask_box::register()?;
     pill::register()?;
     mark::register()?;
+    ghost::register()?;
     pages::register()?;
     settings_window::register()?;
     // Hidden, but top-level: a message-only window never hears that Explorer
     // started again or that Windows is closing.
     let tray = window::create(&Spec {
         class: TRAY_CLASS,
-        title: w!("Parachute"),
+        title: w!("Casper"),
         style: WS_POPUP,
         ex_style: WS_EX_TOOLWINDOW,
         rect: [0; 4],
@@ -276,7 +278,7 @@ pub fn run(open: bool) -> Result<(), String> {
     }
     let consent_file = consent::path(Path::new(&app_data));
     let local = std::env::var_os("LOCALAPPDATA").ok_or("Windows names no folder for logs (LOCALAPPDATA)")?;
-    let folder = Path::new(&local).join(crate::NAME);
+    let folder = Path::new(&local).join(crate::FOLDER);
     let engine = Arc::new(Engine::start(tray.hwnd, SESSION_MESSAGE, &folder, consent_file.clone()));
     let _guard = engine::guard(engine.clone());
     // SAFETY: our own window. Without it a lock goes unnoticed; Windows then
@@ -325,7 +327,24 @@ pub fn run(open: bool) -> Result<(), String> {
         let app = app.clone();
         move |event| app.on(event)
     }))?;
+    // The box works without it.
+    if let Err(e) = ghost::create(ghost::Host {
+        open: Box::new({
+            let app = app.clone();
+            move || app.on(Event::Activated)
+        }),
+        menu: Box::new({
+            let app = app.clone();
+            move |at| app.menu(at)
+        }),
+    }) {
+        eprintln!("{e}");
+    }
     app.on(Event::Started { open });
+    // Not before the user has set it up: nothing opens before the first yes.
+    if app.shell.borrow().settings().provider.is_some() && !ask_box::visible() {
+        ghost::appear(None);
+    }
 
     let mut msg = MSG::default();
     // SAFETY: the message loop of this thread.
@@ -345,6 +364,7 @@ pub fn run(open: bool) -> Result<(), String> {
     app.engine.quit();
     pages::close();
     settings_window::close();
+    ghost::close();
     ask_box::close();
     pill::close();
     mark::close();
@@ -395,7 +415,7 @@ fn browse(page: &'static str) -> Result<(), String> {
     }
 }
 
-/// Let Windows start Parachute at sign-in, or no longer.
+/// Let Windows start Casper at sign-in, or no longer.
 fn at_sign_in(old: &Settings, new: &Settings) -> Result<(), String> {
     if old.launch_at_login == new.launch_at_login {
         return Ok(());
@@ -408,11 +428,11 @@ fn at_sign_in(old: &Settings, new: &Settings) -> Result<(), String> {
 }
 
 fn this_program() -> Result<String, String> {
-    let program = std::env::current_exe().map_err(|e| format!("Windows does not say where Parachute is: {e}"))?;
+    let program = std::env::current_exe().map_err(|e| format!("Windows does not say where Casper is: {e}"))?;
     autostart::line(&program)
 }
 
-/// The user may have moved Parachute, or removed the line themselves.
+/// The user may have moved Casper, or removed the line themselves.
 fn mend_sign_in(settings: &mut Settings, store: &mut Store) {
     let run = RunKey::default();
     let Ok(line) = this_program() else { return };
@@ -456,7 +476,7 @@ fn hotkey(owner: HWND, id: i32, key: Hotkey) -> bool {
     .is_ok()
 }
 
-/// Give a window Parachute's icons. They must live as long as it shows them.
+/// Give a window Casper's icons. They must live as long as it shows them.
 pub fn window_icons(hwnd: HWND) -> Option<[Icon; 2]> {
     // SAFETY: a window of this thread; the caller keeps the icons.
     unsafe {
@@ -498,6 +518,12 @@ impl App {
             Event::TalkDown if !self.shell.borrow().talking() => self.voice.by_key.set(true),
             Event::TalkClicked if !self.shell.borrow().talking() => self.voice.by_key.set(false),
             _ => {}
+        }
+        // Before it is dealt with: how it stands is told at the end.
+        if let Event::Session(_, report) = &event
+            && let Some(act) = Act::of(report)
+        {
+            ghost::act(act);
         }
         // The borrow ends here: an effect can bring the next event.
         let effects = {
@@ -575,6 +601,13 @@ impl App {
         }
         ask_box::refresh();
         settings_window::look_again();
+        let view = self.shell.borrow().view();
+        ghost::mood(match () {
+            () if pill::asked().is_some() => Act::Ask,
+            () if view.hears.is_some() => Act::Listen,
+            () if view.busy => Act::Think,
+            () => Act::Rest,
+        });
     }
 
     fn running(&self) -> bool {
@@ -663,6 +696,7 @@ impl App {
         };
         mark::level(level);
         ask_box::level(level);
+        ghost::level(level);
         // SAFETY: no pointers.
         let down = |vk: u16| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
         if !mark::visible() || down(VK_ESCAPE.0) {
@@ -806,7 +840,7 @@ impl App {
             settings: Box::new(|| app().map(|a| a.shell.borrow().settings().clone()).unwrap_or_default()),
             save: Box::new(|new| match app() {
                 Some(app) => app.change(new),
-                None => Err("Parachute is closing.".into()),
+                None => Err("Casper is closing.".into()),
             }),
             keys: Box::new(CredManager::default()),
             keys_changed: Box::new(|| {
@@ -840,18 +874,18 @@ impl App {
                 // A task that runs has a part of it, and so has its brain.
                 tell(Event::StopPressed);
                 let Some(app) = app() else {
-                    return Err("Parachute is closing.".into());
+                    return Err("Casper is closing.".into());
                 };
                 app.engine.end_session();
                 app.memory.borrow_mut().erase_all()
             }),
             act: Box::new(|act| match app() {
                 Some(app) => app.memory.borrow_mut().act(act, SystemTime::now()),
-                None => Err("Parachute is closing.".into()),
+                None => Err("Casper is closing.".into()),
             }),
             open_file: Box::new(|| match app() {
                 Some(app) => read_in_notepad(&app.memory.borrow().path()),
-                None => Err("Parachute is closing.".into()),
+                None => Err("Casper is closing.".into()),
             }),
         });
         match opened {

@@ -23,14 +23,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::aurora::border;
 use super::controls::{self, Controls, GlassStyle};
-use super::glass::{self, Card, Devices, Glowing, Halo, Shape, Surface, grain, plain_card};
+use super::frost::Frost;
+use super::glass::{self, APPEARS, Card, Devices, Glowing, Halo, Shape, Surface, grain, plain_card};
 use super::letters::Letters;
 use super::mark;
 use super::paint::high_contrast;
 use super::parts::{Painter, Sizes, State, truths};
 use super::pill;
 use super::wave::Pictures;
-use super::window::Window;
+use super::window::{self, Window};
 use crate::aurora::{self, Aurora, End, Mode, Way};
 use crate::glass::Look;
 use crate::layout::{self, Page, Part};
@@ -183,6 +184,8 @@ pub struct Sheet {
     letters: Letters,
     surface: RefCell<Option<Surface>>,
     halo: RefCell<Option<Halo>>,
+    /// The blurred picture under it, where Windows makes one.
+    frost: RefCell<Option<Frost>>,
     noise: RefCell<Option<ID2D1Bitmap1>>,
     devices: RefCell<Devices>,
     clothes: RefCell<Clothes>,
@@ -269,6 +272,7 @@ impl Sheet {
             letters: Letters::new().map_err(said)?,
             surface: RefCell::new(None),
             halo: RefCell::new(None),
+            frost: RefCell::new(None),
             noise: RefCell::new(None),
             clothes: RefCell::new(clothes(&devices)?),
             devices: RefCell::new(devices),
@@ -338,6 +342,16 @@ impl Sheet {
             // Without it the card has an outer line.
             let made = Halo::new(&self.devices.borrow(), self.window.hwnd);
             *halo = made.map_err(|e| eprintln!("{e}")).ok();
+        }
+        // Not in a low window: the words in it are few and small, and the
+        // question before a risky step is one.
+        let wanted = matches!(self.clothes.borrow().look, Look::Live { .. }) && !self.form.half;
+        let mut frost = self.frost.borrow_mut();
+        if !wanted {
+            *frost = None;
+        } else if frost.is_none() {
+            let made = Frost::new(self.window.hwnd);
+            *frost = made.map_err(|e| eprintln!("{e}")).ok();
         }
     }
 
@@ -530,6 +544,7 @@ impl Sheet {
         let end = self.end.take();
         self.live.set(live);
         let mut aurora = self.aurora.borrow_mut();
+        aurora.rest(!self.form.half && !self.guarded.get());
         match live {
             Some(mode) => aurora.begin(mode),
             None => aurora.end(end),
@@ -740,6 +755,9 @@ impl Sheet {
             if let Some(halo) = self.halo.borrow().as_ref() {
                 halo.appear();
             }
+            if let Some(frost) = self.frost.borrow().as_ref() {
+                frost.appear(APPEARS);
+            }
         }
     }
 
@@ -800,6 +818,19 @@ impl Sheet {
             self.turned.take();
             self.aurora.borrow_mut().put_out();
             self.flows.set(false);
+        }
+        if let Ok(frost) = self.frost.try_borrow()
+            && let Some(frost) = frost.as_ref()
+        {
+            let mut r = RECT::default();
+            // SAFETY: our own window and a valid out pointer.
+            if there && unsafe { GetWindowRect(self.window.hwnd, &mut r) }.is_ok() {
+                let at = [r.left, r.top, r.right - r.left, r.bottom - r.top];
+                let radius = self.form.radius as f32 * self.dpi.get() as f32 / 96.0;
+                frost.follow(self.window.hwnd, at, radius);
+            } else {
+                frost.hide();
+            }
         }
         let Ok(mut halo) = self.halo.try_borrow_mut() else {
             return;
@@ -909,6 +940,10 @@ impl Sheet {
             theme: self.clothes.borrow().theme,
             calm: self.form.half,
             alone: self.halo.borrow().is_none(),
+            tint: match self.frost.borrow().is_some() {
+                true => crate::glass::clear(self.clothes.borrow().theme, self.guarded.get()),
+                false => 1000,
+            },
         };
         card.paint(dc, noise)
     }
@@ -931,8 +966,11 @@ impl Sheet {
         let size = (page.size.0 as f32, page.size.1 as f32);
         let radius = self.form.radius as f32;
         let paint = |dc: &ID2D1DeviceContext, shown: &Shown| {
-            // The corners too: the shader cuts them.
-            self.card(dc, size, 0.0)?;
+            // The corners too: the shader cuts them. Not where the card can be
+            // seen through: twice as much of it would be another colour.
+            if self.frost.borrow().is_none() {
+                self.card(dc, size, 0.0)?;
+            }
             self.card(dc, size, radius)?;
             let painter = Painter {
                 dc,
@@ -1152,6 +1190,16 @@ impl Sheet {
 
     pub fn hwnd(&self) -> HWND {
         self.window.hwnd
+    }
+
+    /// It is there and can be used, but is not seen yet: the ghost still turns
+    /// into it.
+    pub fn cover(&self, on: bool) {
+        let halo = self.halo.borrow().as_ref().map(Halo::hwnd);
+        let frost = self.frost.borrow().as_ref().map(Frost::hwnd);
+        for hwnd in [Some(self.window.hwnd), halo, frost].into_iter().flatten() {
+            window::cloak(hwnd, on);
+        }
     }
 }
 

@@ -83,7 +83,7 @@ pub fn open(request: Request, capturing: bool, store: Store, closed: Closed) -> 
     }
     let window = window::create(&Spec {
         class: PAGES_CLASS,
-        title: w!("Parachute"),
+        title: w!("Casper"),
         style: STYLE,
         ex_style: WS_EX_NOREDIRECTIONBITMAP,
         rect: [0; 4],
@@ -175,7 +175,7 @@ impl Open {
         if let Some(title) = view.blocks.first() {
             // SAFETY: our own window and a string that outlives the call.
             unsafe {
-                let _ = SetWindowTextW(self.sheet.hwnd(), &HSTRING::from(format!("Parachute: {}", title.text)));
+                let _ = SetWindowTextW(self.sheet.hwnd(), &HSTRING::from(format!("Casper: {}", title.text)));
             }
         }
         self.drawn.set(self.drawn.get().wrapping_add(1));

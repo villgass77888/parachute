@@ -312,7 +312,7 @@ pub const EXTRA_INFO: usize = freefall_client_core::safety::EVENT_TAG as usize;
 /// ([`held_vks`]) and are left out.
 pub fn modifier_guard(is_down: &dyn Fn(u16) -> bool, agent_holds: &[u16]) -> Result<(), String> {
     if MODIFIER_VKS.iter().any(|vk| !agent_holds.contains(vk) && is_down(*vk)) {
-        return Err("bad_command: release Shift, Ctrl, Alt and Win before Parachute types".into());
+        return Err("bad_command: release Shift, Ctrl, Alt and Win before Casper types".into());
     }
     Ok(())
 }
@@ -345,10 +345,10 @@ pub fn require_on_target(
     require(events, cursor, on_target, point, keys_on_target, keys)
 }
 
-/// Why input for one of Parachute's own windows is refused.
-pub const OWN_WINDOW: &str = "off_target_window: a Parachute window";
+/// Why input for one of Casper's own windows is refused.
+pub const OWN_WINDOW: &str = "off_target_window: a Casper window";
 
-/// Drive never clicks, scrolls or types into Parachute itself, bound or full
+/// Drive never clicks, scrolls or types into Casper itself, bound or full
 /// screen: `own_at` says whether the window at a point is this process's,
 /// `own_in_front` whether the one that gets keys is. Checked as
 /// [`require_on_target`] is.

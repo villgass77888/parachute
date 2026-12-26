@@ -19,7 +19,9 @@ cbuffer Aurora : register(b0)   // 144 bytes; the Rust mirror is `aurora::Block`
     float  Strength; //  24  at the edge, 0..1
     float  Cap;      //  28  the most there may be where words are
     float  Green;    //  32  how far every colour is on its way to emerald, 0..1
-    float3 Unused;   //  36
+    float  Water;    //  36  how much there may be inside, 0..1
+    float  Adds;     //  40  1: it lights up what is dark and dims no word; 0: it tints
+    float  Unused;   //  44
     float4 C0;       //  48  once round: emerald (rgb; a unused),
     float4 C1;       //  64  blue,
     float4 C2;       //  80  violet,
@@ -76,12 +78,30 @@ float3 lap(float k)
     return lerp(c, C0.rgb, saturate((k - 0.88) / 0.12));
 }
 
+// Slow light inside the glass, as under water: soft banks of colour with thin
+// bright lines where the waves meet.
+float4 water(float2 p)
+{
+    float2 q = p / 105.0;
+    q += 0.60 * sin(q.yx * 1.30 + float2(0.42, -0.35) * T + float2(0.0, 1.7));
+    q += 0.38 * sin(q.yx * 2.30 + float2(-0.55, 0.47) * T + float2(2.1, 0.4));
+    float bank = 0.5 + 0.5 * sin(1.10 * q.x + 1.60 * q.y + 0.30 * T);
+    float web = 1.0 - abs(sin(1.55 * q.x - 1.15 * q.y - 0.26 * T));
+    float other = 1.0 - abs(sin(0.95 * q.x + 1.75 * q.y + 0.33 * T + 1.1));
+    float lines = pow(saturate(web), 7.0) + 0.7 * pow(saturate(other), 9.0);
+    float3 c = lap(frac(0.11 * q.x + 0.09 * q.y - Turn + 8.0));
+    c = lerp(lerp(c, C0.rgb, Green), Crest.rgb, 0.25 * saturate(lines));
+    float a = Water * saturate(Strength) * saturate(0.55 * bank * bank + 0.60 * lines);
+    return float4(c * a, a * (1.0 - Adds));
+}
+
 float4 ps(float4 at : SV_Position) : SV_Target
 {
     const float TURN = 6.2831853;
     float2 p = at.xy / Scale;
     float d = max(-sd_card(p), 0.0);
-    if (d > 28.0) return 0.0;
+    float4 inside = water(p) * smoothstep(0.0, 10.0, d);
+    if (d > 28.0) return inside;
     float s = along(p);
     float3 c = lap(frac(s - Turn + 0.08 * sin(TURN * 3.0 * s + T) + 1.0));
     c = lerp(c, C0.rgb, Green);
@@ -91,5 +111,6 @@ float4 ps(float4 at : SV_Position) : SV_Target
     float falls = 0.95 * exp(-d / 6.0) + 0.30 * exp(-d / 22.0);
     float ceiling = Cap * exp(max(12.0 - d, 0.0) / 4.0);
     float a = min(min(Strength * cloud * falls, ceiling), 1.0) * (1.0 - smoothstep(20.0, 28.0, d));
-    return float4(c * a, a);
+    // The edge over what is inside.
+    return float4(c * a + inside.rgb * (1.0 - a), a + inside.a * (1.0 - a));
 }

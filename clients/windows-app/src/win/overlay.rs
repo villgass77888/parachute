@@ -465,7 +465,7 @@ impl Sheet {
     fn new(dxgi: &IDXGIDevice, device: &ID2D1Device, bounds: Rect) -> Result<Sheet, String> {
         let window = window::create(&Spec {
             class: OVERLAY_CLASS,
-            title: w!("Parachute drawings"),
+            title: w!("Casper drawings"),
             style: WS_POPUP,
             ex_style: WS_EX_LAYERED
                 | WS_EX_TRANSPARENT
@@ -564,7 +564,7 @@ impl Sheet {
         }
     }
 
-    /// Above everything, but never over Parachute's own question: what is drawn
+    /// Above everything, but never over Casper's own question: what is drawn
     /// must not change how that reads.
     fn show(&mut self) {
         // SAFETY: windows of this program; a stale handle fails harmlessly.

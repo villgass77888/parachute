@@ -1,4 +1,4 @@
-//! What is learned from what Parachute did itself: the keys that worked in an
+//! What is learned from what Casper did itself: the keys that worked in an
 //! app, the kind of step that often fails there, and what the user said right
 //! after they stopped a request.
 //!

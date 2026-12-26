@@ -19,7 +19,7 @@ pub const FRESH: Duration = Duration::from_millis(500);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
     pub id: String,
-    /// What Parachute wants to do. It can hold text about to be typed.
+    /// What Casper wants to do. It can hold text about to be typed.
     pub summary: String,
     pub wait: Duration,
 }

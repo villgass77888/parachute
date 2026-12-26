@@ -18,7 +18,7 @@ use windows::Win32::Graphics::Direct2D::{
     CLSID_D2D1GaussianBlur, CLSID_D2D1Opacity, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_BITMAP_BRUSH_PROPERTIES1,
     D2D1_BITMAP_OPTIONS, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET,
     D2D1_BITMAP_PROPERTIES1, D2D1_BRUSH_PROPERTIES, D2D1_BUFFER_PRECISION_8BPC_UNORM,
-    D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED, D2D1_COLOR_SPACE_SRGB, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+    D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED, D2D1_COLOR_SPACE_SRGB, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
     D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_WRAP, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE,
     D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_INTERPOLATION_MODE_LINEAR,
     D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_OPACITY_PROP_OPACITY,
@@ -56,7 +56,7 @@ use super::paint;
 use super::wave::Pass;
 use super::window::{self, Spec, Window};
 use crate::aurora;
-use crate::glass::{self, AROUND, Device, Facts, GRAIN, Glow, Light, Look, Pool, Shadow};
+use crate::glass::{self, AROUND, Device, Facts, GRAIN, Look, Pool, Shadow};
 use crate::settings;
 use crate::theme::{Glass, Paint, Rgb, SystemColors, Theme};
 
@@ -101,6 +101,7 @@ impl Devices {
     /// Windows takes the program apart, and the exit would be an error.
     pub fn leave() {
         SHARED.take();
+        super::frost::leave();
     }
 
     /// These do not work any more. Another window may have found out before.
@@ -227,7 +228,7 @@ pub fn facts(device: Device) -> Facts {
         transparency: dword(PERSONAL, w!("EnableTransparency")) != Some(0),
         animations: moves(),
         build: super::build().unwrap_or(0),
-        live_built: false,
+        live_built: super::frost::works(),
     }
 }
 
@@ -265,7 +266,7 @@ pub struct Surface {
 }
 
 /// A window is there after so many seconds.
-const APPEARS: f64 = 0.12;
+pub const APPEARS: f64 = 0.12;
 /// The light around a window comes and goes with what is live in so many.
 const CHANGES: f64 = 0.30;
 /// So much less of it there is at the end of each breath out.
@@ -598,11 +599,6 @@ impl Brush<'_> {
         unsafe { self.0.CreateLinearGradientBrush(&line, None, &self.stops(stops)?) }?.cast()
     }
 
-    /// `p` in the middle, nothing at the radii.
-    fn radial(&self, middle: (f32, f32), radii: (f32, f32), p: Paint) -> windows::core::Result<ID2D1Brush> {
-        self.round(middle, radii, &[(0.0, p), (1.0, faded(p))])
-    }
-
     pub fn round(
         &self,
         middle: (f32, f32),
@@ -681,6 +677,9 @@ pub struct Card {
     pub calm: bool,
     /// There is no light around it: it needs an outer line.
     pub alone: bool,
+    /// So much of its own colour there is, of 1000: with less, what is behind
+    /// it shows through ([`super::frost`]).
+    pub tint: u16,
 }
 
 impl Card {
@@ -689,7 +688,13 @@ impl Card {
         let (b, g) = (Brush(dc), Glass::get(self.theme));
         let Shape([x, y, w, h], _) = self.shape;
         let card = self.shape;
-        b.fill(card, &b.solid(solid(g.tint))?);
+        b.fill(
+            card,
+            &b.solid(Paint {
+                rgb: g.tint,
+                alpha: self.tint,
+            })?,
+        );
         let mut pools = glass::pools(self.theme).to_vec();
         if self.calm {
             pools.truncate(1);
@@ -723,6 +728,23 @@ impl Card {
         b.line(card, 1.0, &b.linear((x, y), (x, y + 28.0), &top)?);
         let rim = [(0.0, g.rim[0]), (0.20, g.rim[1]), (0.44, faded(g.rim[1]))];
         b.line(card, 1.5, &b.linear((x, y), (x + w, y + h), &rim)?);
+        if self.tint < 1000 {
+            // The thick, bright edge of a pane: it catches light all round,
+            // and most of it at the top left.
+            let white = |alpha| Paint {
+                rgb: Rgb(255, 255, 255),
+                alpha,
+            };
+            for (inside, width, strong) in [(0.0, 1.2, 300), (1.2, 2.5, 110), (3.7, 5.0, 45)] {
+                let stops = [
+                    (0.0, white(strong * 2)),
+                    (0.35, white(strong / 2)),
+                    (0.7, white(strong / 3)),
+                    (1.0, white(strong)),
+                ];
+                b.line(card.inside(inside), width, &b.linear((x, y), (x + w, y + h), &stops)?);
+            }
+        }
         if self.alone {
             let line = match self.theme {
                 Theme::Dark => Paint {
@@ -826,7 +848,7 @@ impl Glowing {
             })?;
         }
         let shown = f32::from(g.halo_percent) / if self.half { 200.0 } else { 100.0 };
-        blurred(dc, glass::HALO_SIGMA, shown, |b| self.lights(b))?;
+        blurred(dc, glass::RIM_SIGMA, shown, |b| self.rim(b, card))?;
         let nothing = Brush(dc).solid(Paint {
             rgb: Rgb(0, 0, 0),
             alpha: 0,
@@ -840,69 +862,13 @@ impl Glowing {
         Ok(())
     }
 
-    fn lights(&self, b: &Brush) -> Done {
-        let around = AROUND as f32;
-        let (w, h) = (self.card.0 + 2.0 * around, self.card.1 + 2.0 * around);
-        let from = (REACH - AROUND) as f32;
-        let paint = |of: Glow, percent: u16| Paint {
-            rgb: of.rgb(),
-            alpha: percent * 10,
-        };
-        let clip = Shape([from, from, w, h], 0.0).d2d().rect;
-        // SAFETY: a structure that outlives the call; popped below.
-        unsafe { b.0.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED) };
-        let lights = if self.more { glass::halo_live() } else { glass::halo() };
-        let drawn = lights.into_iter().try_for_each(|light| {
-            match light {
-                Light::Ellipse {
-                    of,
-                    percent,
-                    centre,
-                    radii,
-                    gone,
-                } => {
-                    let middle = (from + centre.0 * w, from + centre.1 * h);
-                    let radii = (radii.0 * w * gone, radii.1 * h * gone);
-                    let mut round = D2D1_ELLIPSE {
-                        radiusX: radii.0,
-                        radiusY: radii.1,
-                        ..Default::default()
-                    };
-                    (round.point.X, round.point.Y) = middle;
-                    // SAFETY: a structure that outlives the call.
-                    unsafe { b.0.FillEllipse(&round, &b.radial(middle, radii, paint(of, percent))?) };
-                }
-                Light::Beam {
-                    top,
-                    width,
-                    height,
-                    degrees,
-                    around,
-                    stops,
-                } => {
-                    let bar = [from, from + top * h, width * w, height];
-                    let stops = stops.map(|(at, of, percent)| (at, paint(of, percent)));
-                    let brush = b.linear((bar[0], bar[1]), (bar[0] + bar[2], bar[1]), &stops)?;
-                    let (px, py) = (bar[0] + around * bar[2], bar[1] + height / 2.0);
-                    let (sin, cos) = degrees.to_radians().sin_cos();
-                    let mut turn = Default::default();
-                    // SAFETY: valid pointers; the turn is taken back.
-                    unsafe {
-                        b.0.GetTransform(&mut turn);
-                        let before = turn;
-                        (turn.M11, turn.M12, turn.M21, turn.M22) = (cos, sin, -sin, cos);
-                        (turn.M31, turn.M32) = (px - px * cos + py * sin, py - px * sin - py * cos);
-                        b.0.SetTransform(&turn);
-                        b.fill(Shape(bar, height / 2.0), &brush);
-                        b.0.SetTransform(&before);
-                    }
-                }
-            }
-            Ok(())
-        });
-        // SAFETY: pushed above.
-        unsafe { b.0.PopAxisAlignedClip() };
-        drawn
+    /// Light that hugs the card, in the colours that flow along its edge.
+    fn rim(&self, b: &Brush, card: Shape) -> Done {
+        let Shape([x, y, w, h], _) = card;
+        let strength = if self.more { 0.95 } else { 0.70 };
+        let stops = aurora::stops(&Glass::get(self.theme).aurora, 0.0, strength);
+        b.fill(card.around(2.0), &b.linear((x, y), (x + w, y + h), &stops)?);
+        Ok(())
     }
 }
 
@@ -958,7 +924,7 @@ impl Halo {
             .clone()?;
         let window = window::create(&Spec {
             class: HALO_CLASS,
-            title: w!("Parachute light"),
+            title: w!("Casper light"),
             style: WS_POPUP,
             ex_style: WS_EX_LAYERED
                 | WS_EX_TRANSPARENT

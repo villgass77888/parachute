@@ -183,7 +183,7 @@ fn text_on(fill: Rgb) -> Rgb {
     }
 }
 
-/// The mark of Parachute, 14 points wide: every drawn word starts with it.
+/// The mark of Casper, 14 points wide: every drawn word starts with it.
 fn mark(at: At, s: f64, fill: Paint, ink: Paint, out: &mut Vec<Ink>) {
     out.push(disc(at, 7.0 * s, fill));
     let (x, y, r) = (at.0, at.1 - 0.4 * s, 4.3 * s);
@@ -652,6 +652,6 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(words, ["Parachute", "Your password expired"]);
+        assert_eq!(words, ["Casper", "Your password expired"]);
     }
 }

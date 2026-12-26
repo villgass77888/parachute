@@ -1856,3 +1856,43 @@ fifth and last part of `docs/windows-flow-motion-plan.md`.
 
 **Not tried:** battery saver, remote desktop and high contrast for real (the rule for each is a
 test), a graphics card that goes away while it flows, a screen faster than 60 Hz.
+
+## 26 December 2026: Casper
+
+Renamed from Parachute, on the owner's word. Folders, saved keys, the registry
+value and window classes keep their old names.
+
+- **Glass.** `src/win/frost.rs`: Windows' own blurred backdrop in a
+  click-through window under the card. The card lets it through (dark 66 %,
+  light 62 %, guarded pages 93 %). The edge light drifts slowly at rest, and
+  not at all on guarded pages.
+- **Ghost.** `src/ghost.rs` (shape, movement) and `src/win/ghost.rs` (windows).
+  A hidden box turns into it and it turns back into the box. It acts out what
+  the agent does. A click on it only opens the box; it can give no yes. It is
+  left out of captures.
+- **Found while looking at it.** A power of a number just under zero left the
+  ghost without a body; the timer held a lock while it painted and the shape
+  change crashed. Both mended, the first with a test.
+
+Not looked at yet: text on glass over bright windows, speed and battery,
+125/150 % scaling and a second monitor, the no-animations setting, the ghost
+over a place the agent wants to click, the MSI's names, a way to hide the ghost.
+
+**Later the same day**
+
+- **PR 27, Drive.** The owner said yes. Drive can be picked in the box and the
+  menu once it is allowed under Settings, Safety, for one shared app (D12).
+  The full screen is still not driven: check 8 of PR 25 let only 4 to 6 of 10
+  approved lines run. Nothing else of the rules changed. **Still open, with the
+  owner at the PC: check 4 (a UAC prompt during typing) and ten real
+  approvals.** Do them before this is merged.
+- **Ghost mode** is the new name of Background on the screen. The wire keeps
+  `background`.
+- **One key is enough.** When a key is saved and the other company that was
+  picked has none, the company with the key thinks and checks. No Google model
+  has passed our safety checks on the direct route, so the user picks one.
+- **Light.** The glow round the box ends after about 12 units. Inside the glass
+  slow light flows like water; a test holds words over it at 7:1 and quiet
+  words at 4.5:1.
+- **Not built:** several tasks at the same time. The arrows of the ghost fly in
+  threes, but the agent still does one step after the other. That needs a plan.

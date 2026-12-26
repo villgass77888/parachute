@@ -211,7 +211,7 @@ pub fn key_page(vendor: &str) -> Option<&'static str> {
     })
 }
 
-/// What Parachute knows about a model. Shown only for good news and danger.
+/// What Casper knows about a model. Shown only for good news and danger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
     /// The company's best in our test, with every safety check passed.
@@ -442,7 +442,7 @@ fn listed_row(vendor: &str, row: &Value, saved: &str) -> Row {
 
 fn typed_row(vendor: &str, saved: &str, chosen: bool) -> Row {
     let mut out = Row::plain(saved, saved, "", mark(vendor, saved), chosen);
-    out.warning = "Parachute cannot check that it sees your screen.".into();
+    out.warning = "Casper cannot check that it sees your screen.".into();
     if let Some(score) = Score::of(vendor, saved) {
         out.line = score.line();
         if !score.passed() {
@@ -485,19 +485,19 @@ pub fn list_date() -> String {
 
 /// The caption under a company's rows when one of its models is left out.
 pub fn left_out(vendor: &str) -> Option<&'static str> {
-    (vendor == "deepseek").then_some("DeepSeek's other model cannot see pictures, so Parachute cannot use it.")
+    (vendor == "deepseek").then_some("DeepSeek's other model cannot see pictures, so Casper cannot use it.")
 }
 
 const NAME_LETTERS: usize = 200;
 const SHOWN_LETTERS: usize = 80;
 
-const IN_THE_CLOUD: &str = "This model runs at Ollama, not on this computer. Parachute cannot use it yet.";
+const IN_THE_CLOUD: &str = "This model runs at Ollama, not on this computer. Casper cannot use it yet.";
 
 /// A name that can never be used, typed or saved.
 fn check_model(vendor: &str, name: &str) -> Result<(), String> {
     let hidden = |r: &&Value| !is_shown(r) && text(r, "id").eq_ignore_ascii_case(name);
     if listed(vendor).iter().any(|r| hidden(&r)) {
-        return Err("This model cannot see pictures, so Parachute cannot use it.".into());
+        return Err("This model cannot see pictures, so Casper cannot use it.".into());
     }
     if vendor == "ollama" && disclosure::in_ollamas_cloud(name) {
         return Err(IN_THE_CLOUD.into());
@@ -609,6 +609,25 @@ impl Form {
         } else if self.provider != Some(provider) {
             self.pick(provider, s);
             self.model = PROVIDERS[provider].first_pick().unwrap_or_default();
+        }
+    }
+
+    /// One key is enough. The key `saved` is there, and what is picked also
+    /// asks for the key `missing`: the company of `saved` thinks and checks.
+    /// It never lets the steps go unchecked.
+    pub fn on_one_key(&mut self, saved: &str, missing: &str, s: &Settings) {
+        if saved == missing {
+            return;
+        }
+        if self.picked().and_then(|p| p.key) == Some(missing)
+            && let Some(company) = PROVIDERS.iter().position(|p| p.key == Some(saved) && p.key_needed)
+        {
+            self.choose(company, s);
+        }
+        if self.check.and_then(check_key) == Some(missing)
+            && let Some(check) = (0..CHECKS.len()).find(|c| check_key(*c) == Some(saved))
+        {
+            self.check = Some(check);
         }
     }
 
@@ -1038,7 +1057,7 @@ mod tests {
 
     #[test]
     fn a_model_that_cannot_see_has_no_row_and_is_refused() {
-        let says = "This model cannot see pictures, so Parachute cannot use it.";
+        let says = "This model cannot see pictures, so Casper cannot use it.";
         for vendor in COMPANIES {
             for r in listed(vendor).iter().filter(|r| !is_shown(r)) {
                 let id = text(r, "id");
@@ -1078,7 +1097,7 @@ mod tests {
         let all = rows("openai", "gpt-7-nova");
         assert_eq!(all.len(), 5);
         assert_eq!((all[0].id.as_str(), all[0].mark), ("gpt-7-nova", Mark::Typed));
-        assert_eq!(all[0].warning, "Parachute cannot check that it sees your screen.");
+        assert_eq!(all[0].warning, "Casper cannot check that it sees your screen.");
         assert!(all[0].chosen && all[1..].iter().all(|r| !r.chosen));
         let s = with("openai:gpt-7-nova");
         assert_eq!(Form::new(&s).apply(&s).unwrap(), s);
@@ -1217,5 +1236,29 @@ mod tests {
         assert_eq!(names, ["OpenAI", "Anthropic", "Google", "OpenRouter"]);
         let more = ["deepseek", "ollama", "lmstudio", "openai-compatible", "fake"].map(|v| PROVIDERS[at(v)].chip());
         assert_eq!(more, ["DeepSeek", "Ollama", "LM Studio", "Other server", "Demo"]);
+    }
+
+    #[test]
+    fn one_key_is_enough_for_who_thinks_and_who_checks() {
+        let s = Settings::default();
+        let at = |vendor: &str| PROVIDERS.iter().position(|p| p.vendor == vendor).unwrap();
+        let (google, openai) = ("GEMINI_API_KEY", "OPENAI_API_KEY");
+        let form = |provider: &str, check: usize| {
+            let mut form = Form::new(&s);
+            form.choose(at(provider), &s);
+            form.check = Some(check);
+            form
+        };
+        for mut picked in [form("openai", 2), form("gemini", 1), form("openai", 1)] {
+            picked.on_one_key(google, openai, &s);
+            assert_eq!((picked.provider, picked.check), (Some(at("gemini")), Some(2)));
+        }
+        // The rules on this PC stay what they are, and nothing changes without need.
+        let mut local = form("openai", 0);
+        local.on_one_key(google, openai, &s);
+        assert_eq!((local.provider, local.check), (Some(at("gemini")), Some(0)));
+        let mut same = form("gemini", 2);
+        same.on_one_key(google, google, &s);
+        assert_eq!(same, form("gemini", 2));
     }
 }

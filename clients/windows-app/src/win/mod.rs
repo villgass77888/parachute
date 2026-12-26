@@ -8,6 +8,8 @@ pub mod autostart;
 pub mod controls;
 pub mod cred_manager;
 pub mod engine;
+pub mod frost;
+pub mod ghost;
 pub mod glass;
 pub mod letters;
 pub mod mark;
@@ -62,7 +64,7 @@ pub fn run(start: Result<Start, String>) -> i32 {
                 MessageBoxW(
                     None,
                     &HSTRING::from(e),
-                    w!("Parachute"),
+                    w!("Casper"),
                     MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
                 );
             }

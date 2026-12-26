@@ -108,7 +108,7 @@ pub enum Kind {
     Strip,
     /// A thin line between two rows.
     Line,
-    /// Parachute's own mark.
+    /// Casper's own mark.
     Mark,
     Tile(Icon, Tone),
     /// How many steps are reached, of how many.
@@ -138,7 +138,7 @@ pub enum Kind {
     /// Keys, then words: see [`keys`].
     Keys,
 
-    // Used: real controls, painted by Parachute.
+    // Used: real controls, painted by Casper.
     /// The one main button of a window.
     Main(Option<Icon>),
     Quiet(Option<Icon>),

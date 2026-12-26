@@ -21,7 +21,7 @@ pub const SETTLE: Duration = Duration::from_millis(700);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
-    /// What Parachute does, and the modes.
+    /// What Casper does, and the modes.
     What,
     /// What is captured and who receives it.
     Shares,
@@ -161,13 +161,13 @@ impl Pages {
                 add(Style::Title, "Welcome".into());
                 add(
                     Style::Body,
-                    "Ask for something in your own words. Parachute looks at your screen and works out the steps. \
+                    "Ask for something in your own words. Casper looks at your screen and works out the steps. \
                      The mode decides what it may do:"
                         .into(),
                 );
                 for mode in MODES {
                     let later = if mode == Mode::Drive {
-                        " (not available yet)"
+                        " (off until you allow it in Settings)"
                     } else {
                         ""
                     };
@@ -189,7 +189,7 @@ impl Pages {
                 );
                 add(
                     Style::Body,
-                    "While it works on a request, Parachute sends pictures of your screen, the text of the app you \
+                    "While it works on a request, Casper sends pictures of your screen, the text of the app you \
                      use, and what you type to it. Between requests it captures nothing."
                         .into(),
                 );
@@ -197,7 +197,7 @@ impl Pages {
                     add(Style::Heading, "Who receives it: nobody yet".into());
                     add(
                         Style::Body,
-                        "Everything stays on this computer. When you pick a model that runs elsewhere, Parachute \
+                        "Everything stays on this computer. When you pick a model that runs elsewhere, Casper \
                          names the company and asks you first."
                             .into(),
                     );
@@ -222,10 +222,7 @@ impl Pages {
                 add(Style::Title, "How to stop it".into());
                 add(Style::Heading, "Press Esc twice".into());
                 add(Style::Body, "It works from any app and stops the task at once.".into());
-                add(
-                    Style::Heading,
-                    "Or right-click the Parachute icon and choose Stop".into(),
-                );
+                add(Style::Heading, "Or right-click the Casper icon and choose Stop".into());
                 add(
                     Style::Body,
                     "The icon is at the right end of the taskbar, perhaps behind the small arrow.".into(),
@@ -233,7 +230,7 @@ impl Pages {
                 add(Style::Heading, "One exception".into());
                 add(
                     Style::Body,
-                    "While a window that runs as administrator is in front, Windows may keep Esc from Parachute. \
+                    "While a window that runs as administrator is in front, Windows may keep Esc from Casper. \
                      Click another window first, or use the icon."
                         .into(),
                 );
@@ -293,7 +290,7 @@ fn check_lines(found: &Capability) -> Vec<(bool, String)> {
     if found.administrator {
         lines.push((
             false,
-            "Parachute runs as administrator. It does not need that, and it gives a mistake more power. Quit it and \
+            "Casper runs as administrator. It does not need that, and it gives a mistake more power. Quit it and \
              start it normally."
                 .into(),
         ));
@@ -414,7 +411,7 @@ mod tests {
     #[test]
     fn the_pages_say_what_the_user_has_to_know() {
         let mut p = Pages::new(request(&[], &[], true));
-        for mode in ["Dry-run", "Background", "Guide", "Drive (not available yet)"] {
+        for mode in ["Dry-run", "Ghost", "Guide", "Drive (off until you allow it"] {
             assert!(text(&p).contains(mode), "{mode}");
         }
         p.press(Press::Main(LATER));

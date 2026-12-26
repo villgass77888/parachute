@@ -127,7 +127,7 @@ impl Ready {
             url: owner::url(ASKED),
             owner_token: None,
             notes: vec![format!(
-                "Using a brain Parachute did not start, on port {}. It gets none of your saved keys and cannot drive.",
+                "Using a brain Casper did not start, on port {}. It gets none of your saved keys and cannot drive.",
                 ASKED.port()
             )],
         }
@@ -315,8 +315,8 @@ pub struct RealHost {
 fn in_our_words(note: &str) -> String {
     note.trim_start_matches("note:")
         .trim()
-        .replace("Freefall.app (Keychain)", "Parachute (Credential Manager)")
-        .replace("Freefall.app", "Parachute")
+        .replace("Freefall.app (Keychain)", "Casper (Credential Manager)")
+        .replace("Freefall.app", "Casper")
 }
 
 impl Host for RealHost {
@@ -326,7 +326,7 @@ impl Host for RealHost {
         let python = self
             .python
             .as_deref()
-            .ok_or("Parachute's brain is missing. Install Parachute again.")?;
+            .ok_or("Casper's brain is missing. Install Casper again.")?;
         launch.prepare()?;
         let place = owner::place_own(self.asked, &|a| owner::listener(a, PROBE_WAIT))?;
         let Place::Start { addr, moved } = place else {
@@ -689,7 +689,7 @@ mod tests {
     fn the_brains_notes_are_in_this_apps_words() {
         assert_eq!(
             in_our_words("note: model x uses A_KEY, from Freefall.app (Keychain)"),
-            "model x uses A_KEY, from Parachute (Credential Manager)"
+            "model x uses A_KEY, from Casper (Credential Manager)"
         );
     }
 

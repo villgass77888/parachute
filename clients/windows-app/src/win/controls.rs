@@ -1,4 +1,4 @@
-//! The controls inside a Parachute window. They are Windows' own, so Tab,
+//! The controls inside a Casper window. They are Windows' own, so Tab,
 //! Enter, Esc and a screen reader work; only colours and buttons are ours.
 
 use std::cell::{Cell, RefCell};

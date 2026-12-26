@@ -1,4 +1,4 @@
-//! One thing Parachute remembers.
+//! One thing Casper remembers.
 
 use serde::{Deserialize, Serialize};
 
@@ -113,7 +113,7 @@ pub struct Entry {
     pub result: Option<Outcome>,
     pub steps: u32,
     pub seconds: u32,
-    /// Added or changed by something else than Parachute: not used until the
+    /// Added or changed by something else than Casper: not used until the
     /// user approves it.
     #[serde(skip)]
     pub outside: bool,

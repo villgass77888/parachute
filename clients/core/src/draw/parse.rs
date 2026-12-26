@@ -244,7 +244,7 @@ fn text(verb: &str, shape: Shape, raw: &str) -> Result<Option<String>, String> {
     }
     if asks_for_secret(&text) {
         return Err(format!(
-            "{verb} text asks for a password or code: Parachute never asks for one on screen"
+            "{verb} text asks for a password or code: Casper never asks for one on screen"
         ));
     }
     Ok(Some(text))

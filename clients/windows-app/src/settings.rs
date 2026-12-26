@@ -231,7 +231,7 @@ impl Settings {
         if s.hotkey_stop == Some(s.hotkey_open) {
             s.hotkey_stop = None;
         }
-        // The talk keys give way: the others open Parachute and stop it.
+        // The talk keys give way: the others open Casper and stop it.
         if s.hotkey_talk == s.hotkey_open || s.hotkey_stop == Some(s.hotkey_talk) {
             s.hotkey_talk = [DEFAULT_TALK, DEFAULT_OPEN, SPARE_TALK]
                 .into_iter()
@@ -349,7 +349,7 @@ impl Store {
 
 /// Where the settings file is, below the user's `%APPDATA%`.
 pub fn path(app_data: &Path) -> PathBuf {
-    app_data.join(crate::NAME).join("settings.json")
+    app_data.join(crate::FOLDER).join("settings.json")
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@
 
 use crate::deny::marks_re;
 
-pub const OWN_STATE_REASON: &str = "names Parachute's own settings, consent, memory, notes or saved keys";
+pub const OWN_STATE_REASON: &str = "names Casper's own settings, consent, memory, notes or saved keys";
 
 const ANCHORS: &[&str] = &[
     "%appdata%",

@@ -22,13 +22,13 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
     stage = staged(tmp_path, checkout, client, app, "stopped before download")
     assert not (stage / "stale.txt").exists()
     assert (stage / "bin/freefall-windows.exe").read_bytes() == client
-    assert (stage / "bin/parachute-app.exe").read_bytes() == app
+    assert (stage / "bin/casper-app.exe").read_bytes() == app
 
 
 @pytest.mark.skipif(sys.platform != "win32" and not shutil.which("pwsh"), reason="needs PowerShell")
 def test_a_development_build_of_the_app_is_refused(tmp_path):
     app = pe(["USER32.dll"]) + b"...FREEFALL_DEV_PYTHON..."
-    why = "parachute-app.exe is a development build: it reads FREEFALL_DEV_PYTHON"
+    why = "casper-app.exe is a development build: it reads FREEFALL_DEV_PYTHON"
     staged(tmp_path, "plain", pe(["KERNEL32.dll"]), app, why)
 
 
@@ -43,7 +43,7 @@ def staged(tmp_path: Path, checkout: str, client: bytes, app: bytes, ends_with: 
     exe = root / "clients/target/release/freefall-windows.exe"
     exe.parent.mkdir(parents=True)
     exe.write_bytes(client)
-    exe.with_name("parachute-app.exe").write_bytes(app)
+    exe.with_name("casper-app.exe").write_bytes(app)
     stage = script.parent / "out/stage"
     stage.mkdir(parents=True)
     (stage / "stale.txt").touch()

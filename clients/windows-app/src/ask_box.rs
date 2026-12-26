@@ -21,7 +21,7 @@ pub struct View {
     pub state: String,
     /// A task runs: Stop instead of Send, and the mode stays as it is.
     pub busy: bool,
-    /// What Parachute said, then what the user should know; may be empty.
+    /// What Casper said, then what the user should know; may be empty.
     pub answer: String,
     pub problem: Option<String>,
     /// The one button beside it.
@@ -35,6 +35,8 @@ pub struct View {
     pub asked: Option<String>,
     /// Nothing can be asked yet.
     pub no_model: bool,
+    /// Drive can be chosen: the user allowed it (`Shell::allows`).
+    pub drive: bool,
 }
 
 /// What helps with a problem.
@@ -178,8 +180,8 @@ fn arrange(view: &View, now: &Now, m: &dyn Measure, compact: bool, answer_most: 
 
     let y = f.y;
     f.put(PLAIN, Kind::Mark, "", [left, y + 4, 28, 28]);
-    let name = [left + 40, y + 7, one_line(Font::Heading, "Parachute") + 2, 22];
-    f.put(PLAIN, Kind::Text(Font::Heading, Ink::Text), "Parachute", name);
+    let name = [left + 40, y + 7, one_line(Font::Heading, "Casper") + 2, 22];
+    f.put(PLAIN, Kind::Text(Font::Heading, Ink::Text), "Casper", name);
     let (close, gear) = ([right - 36, y, 36, 36], [right - 76, y, 36, 36]);
     f.put(CLOSE, Kind::IconButton(Icon::Close), "Close", close);
     f.put(SETTINGS, Kind::IconButton(Icon::Gear), "Settings", gear);
@@ -258,8 +260,12 @@ fn arrange(view: &View, now: &Now, m: &dyn Measure, compact: bool, answer_most: 
         f.gap(16);
         let modes = MODES.map(|mode| {
             let n = MODE_FIRST + MODES.iter().position(|m| *m == mode).unwrap_or_default() as i32;
-            // Drive cannot be chosen here (`Shell::allows`).
-            (n, mode_name(mode), mode == view.mode, mode == Mode::Drive)
+            (
+                n,
+                mode_name(mode),
+                mode == view.mode,
+                mode == Mode::Drive && !view.drive,
+            )
         });
         f.segments(&modes);
         f.gap(12);
@@ -271,7 +277,7 @@ fn arrange(view: &View, now: &Now, m: &dyn Measure, compact: bool, answer_most: 
     if !answer.is_empty() {
         f.gap(16);
         let y = f.y;
-        let label = "Parachute says";
+        let label = "Casper says";
         let wide = one_line(Font::Label, label) + 2;
         f.put(PLAIN, Kind::Text(Font::Label, Ink::Muted), label, [left, y, wide, 16]);
         if !view.busy {
@@ -389,8 +395,8 @@ fn listening(f: &mut Flow, hears: Hears, now: &Now) {
     let (from, to) = (left + 18, right - 18);
     let words = match hears {
         Hears { open: false, .. } => "You can speak in a moment.",
-        Hears { by_key: true, .. } => "What Parachute heard shows here when you let go.",
-        _ => "What Parachute heard shows here when you press Done.",
+        Hears { by_key: true, .. } => "What Casper heard shows here when you let go.",
+        _ => "What Casper heard shows here when you press Done.",
     };
     let high = f.height(Font::Body, words, to - from);
     f.put(
@@ -441,7 +447,7 @@ fn listening(f: &mut Flow, hears: Hears, now: &Now) {
 }
 
 /// The box asks this, and its field has it as its name.
-const ASK: &str = "What should Parachute do?";
+const ASK: &str = "What should Casper do?";
 
 /// "A", "A and B", "A, B and C".
 fn list(names: &[String]) -> String {
@@ -473,16 +479,16 @@ pub fn working(names: &[String], scope: &Scope) -> String {
     };
     let stop = "Esc twice stops it.";
     let said = match names {
-        [] => format!("Parachute sees {what}. Nothing leaves this PC. {stop}"),
-        names => format!("Parachute sends {what} to {}. {stop}", list(names)),
+        [] => format!("Casper sees {what}. Nothing leaves this PC. {stop}"),
+        names => format!("Casper sends {what} to {}. {stop}", list(names)),
     };
     if said.encode_utf16().count() <= tooltip::MAX_UNITS {
         return said;
     }
     let short = match names {
-        [] => "Parachute sees one app. Nothing leaves this PC.".to_string(),
-        [_] => "Parachute sends what it sees to one company.".to_string(),
-        names => format!("Parachute sends what it sees to {} companies.", names.len()),
+        [] => "Casper sees one app. Nothing leaves this PC.".to_string(),
+        [_] => "Casper sends what it sees to one company.".to_string(),
+        names => format!("Casper sends what it sees to {} companies.", names.len()),
     };
     format!("{short} Open it to read more. {stop}")
 }
@@ -568,6 +574,7 @@ pub(crate) mod tests {
             chip: "Ready",
             asked: None,
             no_model: false,
+            drive: false,
         }
     }
 
@@ -738,6 +745,8 @@ pub(crate) mod tests {
         let modes = [MODE_FIRST, MODE_FIRST + 1, MODE_FIRST + 2];
         let idle = [&[FIELD, SEND, TALK], &modes[..], &[SETTINGS, CLOSE]].concat();
         assert_eq!(ids(&view()), idle, "Drive cannot be chosen");
+        let allowed = View { drive: true, ..view() };
+        assert!(ids(&allowed).contains(&(MODE_FIRST + 3)), "it was allowed");
         let all = views();
         let find = |name: &str| &all.iter().find(|v| v.0 == name).unwrap().1;
         assert_eq!(ids(find("working")), [FIELD, TALK, SETTINGS, STOP, CLOSE]);
@@ -783,11 +792,11 @@ pub(crate) mod tests {
     fn the_tray_says_what_goes_where_and_never_names_only_some() {
         assert_eq!(
             working(&names(&["OpenAI"]), &screen()),
-            "Parachute sends screen 2 (on the right) to OpenAI. Esc twice stops it."
+            "Casper sends screen 2 (on the right) to OpenAI. Esc twice stops it."
         );
         assert_eq!(
             working(&[], &Scope::App("notepad".into())),
-            "Parachute sees the windows of notepad. Nothing leaves this PC. Esc twice stops it."
+            "Casper sees the windows of notepad. Nothing leaves this PC. Esc twice stops it."
         );
         let long = "x".repeat(tooltip::MAX_UNITS);
         for (who, scope, says) in [

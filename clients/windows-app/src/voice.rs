@@ -1,4 +1,4 @@
-//! Talking to Parachute: who turns speech into text, the user's yes to that,
+//! Talking to Casper: who turns speech into text, the user's yes to that,
 //! and the page that asks for it. Pure; [`crate::shell`] has the rules for the
 //! microphone, `win::mark` shows that it is open.
 //!
@@ -117,7 +117,7 @@ impl Voice {
             agreed: None,
             ..voice
         };
-        let why = "The voice settings were changed outside Parachute, so voice is off. Turn it on again in Settings.";
+        let why = "The voice settings were changed outside Casper, so voice is off. Turn it on again in Settings.";
         (off, Some(why.into()))
     }
 }
@@ -126,21 +126,21 @@ impl Voice {
 pub fn question(to: &Speech) -> (&'static str, Vec<String>) {
     let goes = match to {
         Speech::To(name) => format!(
-            "While you hold the talk keys, Parachute records your microphone. When you let go, it sends the recording \
+            "While you hold the talk keys, Casper records your microphone. When you let go, it sends the recording \
              to {name}, which turns it into text."
         ),
-        Speech::Here | Speech::Off => "While you hold the talk keys, Parachute records your microphone. Your voice \
+        Speech::Here | Speech::Off => "While you hold the talk keys, Casper records your microphone. Your voice \
              stays on this PC."
             .into(),
     };
     (
-        "Let Parachute use your microphone?",
+        "Let Casper use your microphone?",
         vec![
             goes,
             "The Talk button in the box does the same: it records until you press Done. At all other times the \
              microphone is closed, and a mark on the screen shows whenever it is open."
                 .into(),
-            "Recordings are not saved on this PC. Speaking never answers Parachute's questions: a risky step still \
+            "Recordings are not saved on this PC. Speaking never answers Casper's questions: a risky step still \
              needs your click."
                 .into(),
         ],

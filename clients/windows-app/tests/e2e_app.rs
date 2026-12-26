@@ -1,5 +1,5 @@
 //! The real program. The tests that open windows, click or send keys need
-//! `FREEFALL_WINDOWS_E2E=1` and one process each: only one Parachute runs at
+//! `FREEFALL_WINDOWS_E2E=1` and one process each: only one Casper runs at
 //! a time. The others only read the program or its output.
 #![cfg(windows)]
 
@@ -58,7 +58,7 @@ use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 mod click;
 use click::click;
 
-const APP: &str = env!("CARGO_BIN_EXE_parachute-app");
+const APP: &str = env!("CARGO_BIN_EXE_casper-app");
 const TRAY_MESSAGE: u32 = WM_APP + 1;
 
 fn real_desktop() -> bool {
@@ -99,7 +99,7 @@ impl App {
     fn start_new(args: &[&str]) -> App {
         // SAFETY: static name.
         let running = unsafe { FindWindowW(TRAY_CLASS, None) };
-        assert!(running.is_err(), "quit the Parachute that is running first");
+        assert!(running.is_err(), "quit the Casper that is running first");
         let app = App(program(args).spawn().unwrap());
         app.window(TRAY_CLASS);
         // The windows are there before the icon and the first message.
@@ -312,7 +312,7 @@ fn it_says_its_version_and_refuses_other_arguments() {
     let (code, said) = run(&["--version"]);
     assert_eq!(
         (code, said.trim()),
-        (Some(0), concat!("Parachute ", env!("CARGO_PKG_VERSION")))
+        (Some(0), concat!("Casper ", env!("CARGO_PKG_VERSION")))
     );
     let (code, said) = run(&["--self-test"]);
     assert_eq!(code, Some(0), "{said}");
@@ -463,7 +463,7 @@ fn the_settings_give_the_shortcut_and_keep_the_mode() {
     let key = Hotkey::parse("Ctrl+Alt+Shift+F11").unwrap();
     // SAFETY: a shortcut of this thread; it is refused, so there is nothing to give back.
     let taken = unsafe { RegisterHotKey(None, 1, HOT_KEY_MODIFIERS(key.modifiers), key.vk.into()) };
-    assert!(taken.is_err(), "Parachute has the shortcut from the file");
+    assert!(taken.is_err(), "Casper has the shortcut from the file");
 
     // From below: Quit, Settings, Mode. In there: Dry-run, Background, Guide.
     let menu = menu(&app, app.window(TRAY_CLASS), POINT { x: 400, y: 400 });
@@ -1328,7 +1328,7 @@ fn the_shortcut_is_registered_or_the_menu_says_it_is_taken() {
     let before = free();
     println!("{DEFAULT_OPEN} is free on this PC: {before}");
     let app = App::start(&["--tray"]);
-    assert!(!free(), "Parachute has it, or the app that had it before");
+    assert!(!free(), "Casper has it, or the app that had it before");
     drop(app);
     assert_eq!(free(), before, "given back at the end");
 }
