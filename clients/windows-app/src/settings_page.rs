@@ -1668,6 +1668,48 @@ pub(crate) mod tests {
     /// 1080p, 1366 x 768, 1080p at 200 %, 1024 x 768 at 150 % and at 200 %.
     pub(crate) const SCREENS: [(i32, i32); 5] = [(1920, 1040), (1366, 720), (960, 492), (682, 464), (640, 346)];
 
+    /// No sentence comes in late, on any page: it may say who receives what.
+    #[test]
+    fn every_sentence_and_field_is_there_from_the_first_frame() {
+        use crate::layout::{Font, steady};
+        let mut seen = 0;
+        for provider in &PROVIDERS {
+            let mut case = Case::new(provider.vendor);
+            for problem in [None, Some("The memory cannot be read.".to_string())] {
+                case.memory.problem = problem;
+                for (tab, ..) in TABS {
+                    for work in SCREENS {
+                        let page = page(&case.view(tab), &Letters, work).page;
+                        for p in &page.parts {
+                            let must = match p.kind {
+                                Kind::Text(font, _) | Kind::Middle(font, _) => {
+                                    !matches!(font, Font::Display | Font::Title)
+                                }
+                                Kind::Receiver | Kind::Field(_) | Kind::Area(_) => true,
+                                _ => false,
+                            };
+                            seen += usize::from(must);
+                            assert!(!must || steady(p, &page.parts), "{tab:?}: {p:?}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(seen > 100);
+    }
+
+    /// The light that greets a company keeps off the words about receivers.
+    #[test]
+    fn only_a_low_window_has_no_room_for_the_light() {
+        let case = Case::new("openai");
+        let near = |work| {
+            let page = page(&case.view(Tab::Model), &Letters, work).page;
+            crate::layout::under_light(&page, crate::aurora::REACH as i32)
+        };
+        assert!(!near(SCREENS[0]));
+        assert!(near(SCREENS[4]));
+    }
+
     pub(crate) struct Case {
         pub settings: Settings,
         pub form: Form,

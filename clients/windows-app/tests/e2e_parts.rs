@@ -199,7 +199,7 @@ fn every_part_is_a_real_control_that_the_keyboard_and_the_pointer_use() {
     let new = Rc::new(Sheet::new(window, 96, form).unwrap());
     SHEET.set(Some(new.clone()));
     let sheet = new;
-    sheet.set(page(&sheet, false), true);
+    sheet.set(page(&sheet, false), Some(freefall_windows_app::aurora::Mode::Working));
     sheet.place((300, 200));
     assert!(sheet.window.show_as(true, true));
     wait();
@@ -311,7 +311,7 @@ fn every_part_is_a_real_control_that_the_keyboard_and_the_pointer_use() {
         unsafe { SendMessageW(c.get(FIELD).unwrap(), WM_CHAR, Some(WPARAM(letter.into())), None) };
     }
     let field = c.get(FIELD);
-    sheet.set(page(&sheet, true), false);
+    sheet.set(page(&sheet, true), None);
     wait();
     assert_eq!(
         (c.typed(FIELD).as_str(), c.get(FIELD), c.focused()),

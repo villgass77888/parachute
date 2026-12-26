@@ -2,11 +2,13 @@
 //! real controls (docs/windows-ui-design.md, section 5).
 
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
+    D2D_RECT_F, D2D_SIZE_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
+    D2D1_FIGURE_END_OPEN,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_ELLIPSE, D2D1_QUADRATIC_BEZIER_SEGMENT,
-    D2D1_SWEEP_DIRECTION_CLOCKWISE, ID2D1Brush, ID2D1DeviceContext,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL,
+    D2D1_CAP_STYLE_ROUND, D2D1_ELLIPSE, D2D1_LAYER_PARAMETERS1, D2D1_LINE_JOIN_ROUND, D2D1_QUADRATIC_BEZIER_SEGMENT,
+    D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE, ID2D1Brush, ID2D1DeviceContext,
 };
 
 use super::glass::{Brush, Shape};
@@ -193,12 +195,54 @@ impl Painter<'_> {
         self.lights(parts, states)?;
         let all = || parts.iter().zip(states);
         for (part, state) in all().filter(|(p, _)| p.kind.is_ground()) {
-            self.part(part, state)?;
+            self.arriving(part, parts, || self.part(part, state))?;
         }
         for (part, state) in all().filter(|(p, _)| !p.kind.is_ground()) {
-            self.part(part, state)?;
+            self.arriving(part, parts, || self.part(part, state))?;
         }
         Ok(())
+    }
+
+    /// One that comes in with its page is only partly there, and a little lower
+    /// than it will be.
+    fn arriving(&self, part: &Part, page: &[Part], draw: impl FnOnce() -> Done) -> Done {
+        let known = self.store.and_then(|store| match store.of(part.id) {
+            Some(life) => life.enter,
+            None => store.enters(part.at).filter(|_| !layout::steady(part, page)),
+        });
+        let Some(enter) = known else { return draw() };
+        let (seen, low) = motion::arrives(&enter, part.kind.is_used());
+        if seen <= 0.0 {
+            return Ok(());
+        }
+        // Its ring, and light around it, lie outside its place.
+        let Shape([x, y, w, h], _) = Shape(boxed(part.at), 0.0).around(16.0);
+        let mut layer = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: D2D_RECT_F {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            },
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            opacity: seen,
+            ..Default::default()
+        };
+        (layer.maskTransform.M11, layer.maskTransform.M22) = (1.0, 1.0);
+        // SAFETY: structures that outlive the calls; the layer and the place
+        // are given back below.
+        unsafe {
+            let mut before = Default::default();
+            self.dc.GetTransform(&mut before);
+            let mut now = before;
+            (now.M31, now.M32) = (before.M31 + low * before.M21, before.M32 + low * before.M22);
+            self.dc.SetTransform(&now);
+            self.dc.PushLayer(&layer, None);
+            let done = draw();
+            self.dc.PopLayer();
+            self.dc.SetTransform(&before);
+            done
+        }
     }
 
     /// The light at the pointer, and around the part under it: below all parts,
@@ -316,7 +360,10 @@ impl Painter<'_> {
     /// An icon that may be on its way from another one.
     fn living_icon(&self, life: &Lively, icon: Icon, size: f32, at: [f32; 4], p: Paint) -> Done {
         let Some((before, old, new)) = life.swap() else {
-            return self.icon(icon, size, at, p);
+            return match icon {
+                Icon::Tick => self.tick(1.0, size, at, p),
+                _ => self.icon(icon, size, at, p),
+            };
         };
         let posed = |code: u16, pose: Pose| {
             self.posed(middle(at), (pose.scale, pose.scale), pose.turn, || {
@@ -327,7 +374,49 @@ impl Painter<'_> {
         if before != 0 {
             posed(before, old)?;
         }
-        posed(icon.code(), new)
+        match icon {
+            // It is drawn, as with a pen.
+            Icon::Tick => self.tick(new.alpha, size, at, p),
+            _ => posed(icon.code(), new),
+        }
+    }
+
+    /// So much of a tick, in the middle of its place.
+    fn tick(&self, part: f32, size: f32, at: [f32; 4], p: Paint) -> Done {
+        if part <= 0.0 {
+            return Ok(());
+        }
+        let (mx, my) = middle(at);
+        let point = |(x, y): (f32, f32)| {
+            let mut e = D2D1_ELLIPSE::default();
+            (e.point.X, e.point.Y) = (mx + (x - 0.5) * size, my + (y - 0.5) * size);
+            e.point
+        };
+        let line = motion::tick_line(part);
+        let brush = Brush(self.dc).solid(p)?;
+        let ends = D2D1_STROKE_STYLE_PROPERTIES {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            miterLimit: 1.0,
+            ..Default::default()
+        };
+        // SAFETY: objects of one factory, used on this thread; structures that
+        // outlive the calls.
+        unsafe {
+            let factory = self.dc.GetFactory()?;
+            let path = factory.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            sink.BeginFigure(point(line[0]), D2D1_FIGURE_BEGIN_HOLLOW);
+            for next in &line[1..] {
+                sink.AddLine(point(*next));
+            }
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+            let round = factory.CreateStrokeStyle(&ends, None)?;
+            self.dc.DrawGeometry(&path, &brush, size / 8.0, &round);
+        }
+        Ok(())
     }
 
     fn glass(&self) -> &Glass {
@@ -563,19 +652,6 @@ impl Painter<'_> {
                 }
                 Ok(())
             }
-            Kind::Working => {
-                let b = Brush(self.dc);
-                let Some(clock) = self.clock else {
-                    b.fill_within(self.card, at, &b.solid(solid(g.ember))?);
-                    return Ok(());
-                };
-                let long = w * 0.42;
-                let left = x - long + (w + long) * (clock / 1.6).fract();
-                let (none, full) = (weaker(solid(g.ember), 0), solid(g.ember));
-                let glow = b.linear((left, y), (left + long, y), &[(0.0, none), (0.5, full), (1.0, none)])?;
-                b.fill_within(self.card, at, &glow);
-                Ok(())
-            }
             Kind::Time(left) => {
                 let all = f32::from(*left).min(1000.0) / 1000.0;
                 let edge = |at: [f32; 4], p: Paint| -> Done {
@@ -771,7 +847,8 @@ impl Painter<'_> {
                 self.text(name, Font::Heading, Fit::Cut, [left, top, wide, 22.0], solid(g.text))?;
                 let under = blend(muted(false), solid(g.tile_ink), life.chosen());
                 self.text(means, Font::Caption, Fit::Cut, [left, top + 21.0, wide, 16.0], under)?;
-                self.round_mark(round, life, muted(false))
+                self.mark_ground(round, life, muted(false))?;
+                self.tick(life.tick(), 11.0, round, times(solid(g.primary_ink), life.chosen()))
             }
             Kind::Switch => {
                 let (shape, knob) = (self.shape(part), life.knob());
@@ -822,12 +899,16 @@ impl Painter<'_> {
 
     /// The round mark of a choice.
     fn round_mark(&self, at: [f32; 4], life: &Lively, ink: Paint) -> Done {
-        let (g, round) = (self.glass(), Shape(at, at[2] / 2.0));
-        self.line(round, 1.5, times(ink, 1.0 - life.chosen()))?;
-        self.fill(round, times(solid(g.primary), life.chosen()))?;
-        let ((mx, my), dot) = (middle(round.0), life.dot());
+        self.mark_ground(at, life, ink)?;
+        let ((mx, my), dot) = (middle(at), life.dot());
         let dot = Shape([mx - dot, my - dot, 2.0 * dot, 2.0 * dot], dot);
-        self.fill(dot, solid(g.primary_ink))
+        self.fill(dot, solid(self.glass().primary_ink))
+    }
+
+    fn mark_ground(&self, at: [f32; 4], life: &Lively, ink: Paint) -> Done {
+        let round = Shape(at, at[2] / 2.0);
+        self.line(round, 1.5, times(ink, 1.0 - life.chosen()))?;
+        self.fill(round, times(solid(self.glass().primary), life.chosen()))
     }
 
     /// What Parachute knows about a model, in a word.

@@ -1,6 +1,7 @@
-//! `shaders/wave.hlsl` compiles. With `FREEFALL_WRITE_SHADER=1` this also
-//! writes the files that are built into the app; a test in `src/wave.rs` says
-//! when they are older than the text.
+//! `shaders/wave.hlsl` and `shaders/aurora.hlsl` compile. With
+//! `FREEFALL_WRITE_SHADER=1` this also writes the files that are built into the
+//! app; tests in `src/wave.rs` and `src/aurora.rs` say when they are older than
+//! the text.
 //!
 //! The bytes are not compared: each build of Windows has its own compiler.
 #![cfg(windows)]
@@ -11,22 +12,23 @@ use windows::Win32::Graphics::Direct3D::Fxc::{
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::core::{PCSTR, s};
 
-const TEXT: &str = include_str!("../shaders/wave.hlsl");
+const WAVE: &str = include_str!("../shaders/wave.hlsl");
+const AURORA: &str = include_str!("../shaders/aurora.hlsl");
 
 fn bytes(blob: &ID3DBlob) -> Vec<u8> {
     // SAFETY: a live blob says where its bytes are and how many.
     unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()) }.to_vec()
 }
 
-fn compiled(entry: PCSTR, target: PCSTR) -> Vec<u8> {
+fn compiled(text: &str, entry: PCSTR, target: PCSTR) -> Vec<u8> {
     let flags = D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_WARNINGS_ARE_ERRORS;
     let (mut code, mut said) = (None, None);
     // SAFETY: text with its length and valid out pointers. It gets no file
     // name, so none is in the bytes.
     let done = unsafe {
         D3DCompile(
-            TEXT.as_ptr().cast(),
-            TEXT.len(),
+            text.as_ptr().cast(),
+            text.len(),
             PCSTR::null(),
             None,
             None,
@@ -44,15 +46,24 @@ fn compiled(entry: PCSTR, target: PCSTR) -> Vec<u8> {
 }
 
 #[test]
-fn the_shader_compiles() {
-    let built = [compiled(s!("vs"), s!("vs_4_0")), compiled(s!("ps"), s!("ps_4_0"))];
-    assert!(built.iter().all(|b| b.starts_with(b"DXBC")));
-    if std::env::var("FREEFALL_WRITE_SHADER").as_deref() == Ok("1") {
-        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("shaders");
-        for (name, bytes) in ["wave_vs.cso", "wave_ps.cso"].into_iter().zip(&built) {
-            std::fs::write(folder.join(name), bytes).unwrap();
+fn the_shaders_compile() {
+    let built = [
+        ("wave_vs.cso", compiled(WAVE, s!("vs"), s!("vs_4_0"))),
+        ("wave_ps.cso", compiled(WAVE, s!("ps"), s!("ps_4_0"))),
+        ("aurora_ps.cso", compiled(AURORA, s!("ps"), s!("ps_4_0"))),
+    ];
+    assert!(built.iter().all(|(_, b)| b.starts_with(b"DXBC")));
+    // `1` for all of them, or the name of one.
+    let wanted = std::env::var("FREEFALL_WRITE_SHADER").unwrap_or_default();
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("shaders");
+    let writes = |name: &str| wanted == "1" || !wanted.is_empty() && name.starts_with(&wanted);
+    for (name, bytes) in built.iter().filter(|(name, _)| writes(name)) {
+        std::fs::write(folder.join(name), bytes).unwrap();
+    }
+    for (name, text) in [("wave.fnv", WAVE), ("aurora.fnv", AURORA)] {
+        if writes(name) {
+            let sum = format!("{:016x}\n", freefall_windows_app::wave::sum(text));
+            std::fs::write(folder.join(name), sum).unwrap();
         }
-        let sum = format!("{:016x}\n", freefall_windows_app::wave::sum(TEXT));
-        std::fs::write(folder.join("wave.fnv"), sum).unwrap();
     }
 }

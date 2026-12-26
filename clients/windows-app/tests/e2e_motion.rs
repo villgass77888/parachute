@@ -13,6 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use freefall_windows_app::aurora::Mode;
 use freefall_windows_app::glass::Icon;
 use freefall_windows_app::layout::{Field, Flow, Font, Ink, Kind, Page};
 use freefall_windows_app::pill::Question;
@@ -176,7 +177,7 @@ fn open() -> Rc<Sheet> {
     };
     let sheet = Rc::new(Sheet::new(window, 96, form).unwrap());
     SHEETS.with_borrow_mut(|all| all.push(sheet.clone()));
-    sheet.set(page(&sheet), false);
+    sheet.set(page(&sheet), None);
     sheet.place((300, 200));
     assert!(sheet.window.show_as(true, true));
     wait(300);
@@ -300,7 +301,7 @@ fn it_is_still_where_it_has_to_be() {
     // The page asks for a yes.
     away();
     sheet.guard(true);
-    sheet.set(page(&sheet), false);
+    sheet.set(page(&sheet), None);
     for (x, y) in [bare, (x, y)] {
         pointer.to(x, y);
         assert!(!sheet.moving() && !sheet.lit());
@@ -405,8 +406,8 @@ fn enter_shows_and_no_light_runs_where_windows_wants_none() {
     assert!(!sheet.moving());
 
     // Windows' "no animations", switched on and off while the window is there.
-    let wave = || sheet.set_waving(page(&sheet), true, wave::Kind::Send, (300, 40));
-    sheet.set(page(&sheet), true);
+    let wave = || sheet.set_waving(page(&sheet), Some(Mode::Working), wave::Kind::Send, (300, 40));
+    sheet.set(page(&sheet), Some(Mode::Working));
     assert!(sheet.running(), "something works");
     sheet.set_lively(false);
     assert!(!sheet.running());
@@ -414,7 +415,9 @@ fn enter_shows_and_no_light_runs_where_windows_wants_none() {
     assert!(!sheet.running());
     sheet.set_lively(true);
     assert!(sheet.running());
-    sheet.set(page(&sheet), false);
+    sheet.set(page(&sheet), None);
+    // The light on the edge goes first.
+    wait(600);
     assert!(!sheet.running());
 }
 

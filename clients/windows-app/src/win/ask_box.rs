@@ -30,6 +30,7 @@ use crate::ask_box::{self, BARS, CHIP, HEADER, MEANING, Now, View};
 pub use crate::ask_box::{
     ANSWER, CANCEL, CLOSE, COPY, FIELD, KEY, MODE_FIRST, MODELS, PICK, RETRY, SEND, SETTINGS, STATE, STOP, TALK, WHO,
 };
+use crate::aurora::Mode;
 use crate::filter;
 use crate::shell::{Command, Event, MODES};
 use crate::theme::scale;
@@ -343,7 +344,10 @@ impl Open {
             levels: self.levels.borrow().shown(),
             seconds,
         };
-        let live = view.busy || open;
+        let live = match open {
+            true => Some(Mode::Listening),
+            false => view.busy.then_some(Mode::Working),
+        };
         let work = self.monitor().sides().map_or(i32::MAX, |(_, work)| {
             let high = i64::from(work[3] - work[1]) * 96 / i64::from(self.sheet.dpi().max(1));
             high as i32
@@ -360,6 +364,13 @@ impl Open {
             self.typed.replace(controls.typed(FIELD));
         }
         let kind = last.as_ref().and_then(|last| wave::ask_box(last, &view));
+        if kind == Some(Kind::Done) {
+            self.sheet.is_done();
+        }
+        let step = |last: &View| (&last.state, &last.answer) != (&view.state, &view.answer);
+        if view.busy && view.chip != "Stopping" && last.as_ref().is_some_and(step) {
+            self.sheet.spur();
+        }
         // From the button that was pressed, or from the word that says how it
         // is now.
         let from = match kind {

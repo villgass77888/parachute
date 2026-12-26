@@ -1803,3 +1803,56 @@ the real program and brain, and a server on this computer that answers 401 and t
 **Not measured:** Anthropic as a checker with a real key: how often it answers within the gate's
 2.5 seconds, and how often it agrees with the other checkers. When it answers late or cannot be
 read, the keyword check decides or Parachute asks, as with every checker.
+
+---
+
+Phase 2, branch `windows/fm-05-aurora`: colour that flows while Parachute listens or works. The
+fifth and last part of `docs/windows-flow-motion-plan.md`.
+
+- **The edge of the ask box is alive while something goes on in it.** Blue, violet, magenta, gold
+  and a little emerald run round it. While the microphone is open they get stronger with the voice;
+  while it works they breathe, and tire after three seconds without a step. Done: every colour turns
+  to emerald, stays a moment and goes. Stopped, refused or failed: they go in 0.2 seconds, and the word says
+  what happened.
+- The light around the window gets a quarter stronger meanwhile, with gold in it, and breathes.
+  Windows does that by itself, so it costs no painting.
+- A company that comes into use in settings is answered by one round of light: after everybody was
+  agreed to, never before. Not in a low window, where the words about receivers would lie under it.
+- The pages of settings flow in: titles, panels, buttons and choices. Every sentence, and every field
+  with its name and buttons, is there in full from the first frame. A test looks at all pages.
+- A tick is drawn as with a pen: in "Copied" and in the round mark of a chosen model.
+- **It never flows** in the question before a risky step, in any other window while that is
+  there, on a page that asks for a yes, with "Moving light" off, where Windows shows no
+  animations, or without a graphics card. There the same colours stand still, or are one thin
+  line; around a yes and in high contrast there are none.
+- **Words stay readable:** from 12 units inside the edge on, where words begin, the light is at most
+  8 % (dark) or 6 % (light). A test looks at every point of the painted picture, and the test for
+  the contrast of all texts now has this light under them.
+- `src/aurora.rs` has its time and its measures, with no window. `shaders/aurora.hlsl` paints it over
+  a finished frame and cannot change how solid the window is.
+- **Measured** (this PC, debug build): 0.03 to 0.07 ms for the light at 96 and 144 DPI, up to 3.5 ms
+  without a graphics card, where it is not used. 56 pictures a second while something happens and
+  31 when nothing does, with another build running at the same time. None at rest or hidden.
+- **The desktop test found** a light that never went out: its first frame forgot what it was lit for.
+- **Two reviews found, and this has fixed:** sentences about who receives data that came in with
+  their page a moment late; light around a window that came back with it after what it stood for was
+  over; a leap in brightness when something ended in the middle of a breath; a second company whose
+  round stood still; a light that went on without a graphics card after it was lost; and a press
+  on Stop that woke a tired light.
+
+**Differs from the brief.**
+
+- Send does not turn into Stop. They are two buttons in two places. With Stop where Send was, the
+  second press of a double click on Send would stop the task it has just started. That is for the
+  owner to decide.
+- The brief's sum for the light gave about 13 % where words begin, not 8. It is now held under a
+  ceiling that has 8 % (6 %) there. In exchange the edge itself is brighter than planned: while it
+  works its strength is 1.0 instead of 0.8, and between its brighter spots it keeps a half, not 0.3.
+- The light around the window is the picture at rest with a second one laid over it, instead of two
+  finished pictures that change places: those would have shown two shadows for a moment.
+- No light says "Loading": nothing loads.
+- Whether a part is there from the first frame is worked out from what it is and where, not kept as
+  a field of its own.
+
+**Not tried:** battery saver, remote desktop and high contrast for real (the rule for each is a
+test), a graphics card that goes away while it flows, a screen faster than 60 Hz.

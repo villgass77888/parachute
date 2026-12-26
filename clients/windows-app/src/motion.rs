@@ -121,7 +121,7 @@ fn tidy(dt: f32) -> f32 {
 }
 
 /// From 0 at 0 to 1 at `long`, soft at both ends.
-fn soft(t: f32, long: f32) -> f32 {
+pub fn soft(t: f32, long: f32) -> f32 {
     if t >= long {
         return 1.0;
     }
@@ -659,6 +659,25 @@ impl Lively {
 /// How long the light round a chosen part and the drawing of a tick last.
 pub const LAP: f32 = 2.0;
 pub const TICK: f32 = 0.22;
+
+/// The line of a tick in a box of 1: so much of it, by length. It goes from the
+/// left to the right.
+pub fn tick_line(part: f32) -> Vec<(f32, f32)> {
+    const ALL: [(f32, f32); 3] = [(0.12, 0.54), (0.38, 0.80), (0.90, 0.24)];
+    let long = |a: (f32, f32), b: (f32, f32)| (b.0 - a.0).hypot(b.1 - a.1);
+    let whole = long(ALL[0], ALL[1]) + long(ALL[1], ALL[2]);
+    let (mut left, mut line) = (whole * part.clamp(0.0, 1.0), vec![ALL[0]]);
+    for ends in ALL.windows(2) {
+        let (a, b) = (ends[0], ends[1]);
+        let u = (left / long(a, b)).min(1.0);
+        if u <= 0.0 {
+            break;
+        }
+        line.push((a.0 + (b.0 - a.0) * u, a.1 + (b.1 - a.1) * u));
+        left -= long(a, b);
+    }
+    line
+}
 
 /// How much of a tick is drawn, so long after it began.
 pub fn tick(since: f32) -> f32 {

@@ -267,6 +267,7 @@ fn a_company_shows_its_models_and_a_model_counts_at_once() {
         (page.provider().as_str(), page.told.saved.get()),
         ("openai:gpt-6-luna", 2)
     );
+    assert!(!settings_window::flowing(), "the same company");
 
     // Somebody new gets nothing from a press on their name.
     page.click(page.company("anthropic"));
@@ -291,6 +292,31 @@ fn a_company_shows_its_models_and_a_model_counts_at_once() {
     page.click(REVERT);
     assert_eq!(page.provider(), "openai:gpt-6-luna");
     assert!(page.control(AGAIN).is_none());
+}
+
+#[test]
+fn light_runs_round_once_when_a_company_is_really_in_use() {
+    if !real_desktop() {
+        return;
+    }
+    let _runtime = freefall_windows::win::Runtime::new().unwrap();
+    let page = Page::new(&["ANTHROPIC_API_KEY"]);
+    glass::want_wave(true);
+    page.click(page.company("anthropic"));
+    assert!(!settings_window::flowing(), "only picked");
+    page.click(SAVE);
+    assert_eq!(page.provider(), "anthropic:claude-haiku-5-5");
+    assert!(!settings_window::flowing(), "nobody has agreed yet");
+    page.told.agreed.borrow_mut().push("Anthropic".into());
+    settings_window::answered(true);
+    wait(100);
+    assert!(settings_window::flowing());
+    let since = Instant::now();
+    while settings_window::flowing() {
+        assert!(since.elapsed() < Duration::from_secs(6), "it never ends");
+        wait(20);
+    }
+    assert!(since.elapsed() > Duration::from_secs(1));
 }
 
 #[test]

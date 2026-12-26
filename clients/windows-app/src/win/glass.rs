@@ -51,9 +51,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, Interface, Owned, PCWSTR, w};
 
+use super::aurora::Pass as AuroraPass;
 use super::paint;
 use super::wave::Pass;
 use super::window::{self, Spec, Window};
+use crate::aurora;
 use crate::glass::{self, AROUND, Device, Facts, GRAIN, Glow, Light, Look, Pool, Shadow};
 use crate::settings;
 use crate::theme::{Glass, Paint, Rgb, SystemColors, Theme};
@@ -76,6 +78,7 @@ pub struct Devices {
     pub kind: Device,
     /// Made when it is first asked for; inside is None when it cannot be.
     wave: Rc<OnceCell<Option<Pass>>>,
+    aurora: Rc<OnceCell<Option<AuroraPass>>>,
 }
 
 thread_local! {
@@ -140,6 +143,7 @@ impl Devices {
                 dxgi,
                 kind,
                 wave: Rc::default(),
+                aurora: Rc::default(),
             })
         }
     }
@@ -148,6 +152,16 @@ impl Devices {
     pub fn wave(&self) -> Option<&Pass> {
         let made = || Pass::new(&self.dxgi).map_err(|e| eprintln!("no wave: {e}")).ok();
         self.wave.get_or_init(made).as_ref()
+    }
+
+    /// The same for the aurora on a card.
+    pub fn aurora(&self) -> Option<&AuroraPass> {
+        let made = || {
+            AuroraPass::new(&self.dxgi)
+                .map_err(|e| eprintln!("no aurora: {e}"))
+                .ok()
+        };
+        self.aurora.get_or_init(made).as_ref()
     }
 
     /// To draw with, not on anything yet.
@@ -235,7 +249,9 @@ pub(super) fn properties(options: D2D1_BITMAP_OPTIONS, dpi: f32) -> D2D1_BITMAP_
 pub struct Surface {
     chain: IDXGISwapChain1,
     dc: ID2D1DeviceContext,
-    shown: (IDCompositionDesktopDevice, IDCompositionTarget, IDCompositionVisual2),
+    shown: (IDCompositionDesktopDevice, IDCompositionVisual2),
+    /// What it is shown on; the one over another has none of its own.
+    _on: Option<IDCompositionTarget>,
     size: (u32, u32),
     dpi: u32,
     /// What is drawn now goes on the chain's next picture.
@@ -248,6 +264,13 @@ pub struct Surface {
     given: Cell<Instant>,
 }
 
+/// A window is there after so many seconds.
+const APPEARS: f64 = 0.12;
+/// The light around a window comes and goes with what is live in so many.
+const CHANGES: f64 = 0.30;
+/// So much less of it there is at the end of each breath out.
+const BREATH_DEPTH: f32 = 0.15;
+
 /// Windows takes none while the screen is off; then nobody waits for it.
 const TAKES: Duration = Duration::from_millis(100);
 
@@ -256,9 +279,43 @@ const WAITS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_
 impl Surface {
     /// `size` in pixels.
     pub fn new(devices: &Devices, hwnd: HWND, size: (i32, i32), dpi: u32) -> windows::core::Result<Surface> {
+        // SAFETY: COM objects that release themselves, and a window of this
+        // thread.
+        let (comp, on, visual) = unsafe {
+            let comp: IDCompositionDesktopDevice = DCompositionCreateDevice2(&devices.dxgi)?;
+            // False: under the window's own controls.
+            let on = comp.CreateTargetForHwnd(hwnd, false)?;
+            let visual = comp.CreateVisual()?;
+            on.SetRoot(&visual)?;
+            (comp, on, visual)
+        };
+        Surface::shown_by(devices, (comp, visual), Some(on), size, dpi)
+    }
+
+    /// A second picture over this one, in the same window. It gets lighter and
+    /// darker with this one, and on its own.
+    pub fn over(&self, devices: &Devices) -> windows::core::Result<Surface> {
+        let (comp, under) = &self.shown;
+        // SAFETY: live objects of this thread.
+        let visual = unsafe {
+            let visual = comp.CreateVisual()?;
+            under.AddVisual(&visual, true, None)?;
+            visual
+        };
+        let size = (self.size.0 as i32, self.size.1 as i32);
+        Surface::shown_by(devices, (comp.clone(), visual), None, size, self.dpi)
+    }
+
+    fn shown_by(
+        devices: &Devices,
+        (comp, visual): (IDCompositionDesktopDevice, IDCompositionVisual2),
+        on: Option<IDCompositionTarget>,
+        size: (i32, i32),
+        dpi: u32,
+    ) -> windows::core::Result<Surface> {
         let size = (size.0.max(1) as u32, size.1.max(1) as u32);
-        // SAFETY: COM objects that release themselves, structures that outlive
-        // the calls, and a window of this thread.
+        // SAFETY: COM objects that release themselves, and structures that
+        // outlive the calls.
         unsafe {
             let factory: IDXGIFactory2 = devices.dxgi.GetAdapter()?.GetParent()?;
             let desc = DXGI_SWAP_CHAIN_DESC1 {
@@ -278,17 +335,13 @@ impl Surface {
             let waits: IDXGISwapChain2 = chain.cast()?;
             waits.SetMaximumFrameLatency(1)?;
             let taken = Owned::new(waits.GetFrameLatencyWaitableObject());
-            let comp: IDCompositionDesktopDevice = DCompositionCreateDevice2(&devices.dxgi)?;
-            // False: under the window's own controls.
-            let on = comp.CreateTargetForHwnd(hwnd, false)?;
-            let visual = comp.CreateVisual()?;
             visual.SetContent(&chain)?;
-            on.SetRoot(&visual)?;
             comp.Commit()?;
             let surface = Surface {
                 chain,
                 dc: devices.context()?,
-                shown: (comp, on, visual),
+                shown: (comp, visual),
+                _on: on,
                 size,
                 dpi,
                 aimed: Cell::new(false),
@@ -363,16 +416,29 @@ impl Surface {
     /// From nothing to all of it in a moment. Without it, all of it is there
     /// at once.
     pub fn appear(&self) {
-        const TIME: f64 = 0.12;
-        let part = 1.0 / TIME as f32;
-        let (comp, _, visual) = &self.shown;
+        self.glide(0.0, 1.0, APPEARS, false);
+    }
+
+    /// How much of it is seen goes from `from` to `to` in so many seconds, and
+    /// with `breathes` on from there, for as long as nothing else is asked for.
+    /// Windows does all of it: no frame is painted.
+    fn glide(&self, from: f32, to: f32, time: f64, breathes: bool) {
+        let (part, way_to_go) = (1.0 / time as f32, to - from);
+        let (comp, visual) = &self.shown;
         // SAFETY: live objects of this thread.
         let _ = unsafe {
             (|| -> Done {
                 let (way, effect) = (comp.CreateAnimation()?, comp.CreateEffectGroup()?);
                 // Fast at first: 1 - (1 - t)^3.
-                way.AddCubic(0.0, 0.0, 3.0 * part, -3.0 * part * part, part * part * part)?;
-                way.End(TIME, 1.0)?;
+                let [a, b, c] = [3.0 * part, -3.0 * part * part, part * part * part].map(|v| v * way_to_go);
+                way.AddCubic(0.0, from, a, b, c)?;
+                if breathes {
+                    // From its highest place, where the way there ends.
+                    let half = BREATH_DEPTH / 2.0;
+                    way.AddSinusoidal(time, 1.0 - half, half, 1.0 / aurora::BREATH, 90.0)?;
+                } else {
+                    way.End(time, to)?;
+                }
                 effect.SetOpacity(&way)?;
                 visual.SetEffect(&effect)?;
                 comp.Commit()
@@ -410,6 +476,16 @@ impl Surface {
 
     /// Draw all of it anew and show it.
     pub fn frame(&self, draw: impl FnOnce(&ID2D1DeviceContext) -> Done) -> Done {
+        self.frame_under(draw, None::<fn(&ID3D11Texture2D) -> Done>)
+    }
+
+    /// The same, and `over` lays something on the finished picture with
+    /// Direct3D before Windows gets it.
+    pub fn frame_under(
+        &self,
+        draw: impl FnOnce(&ID2D1DeviceContext) -> Done,
+        over: Option<impl FnOnce(&ID3D11Texture2D) -> Done>,
+    ) -> Done {
         if !self.aimed.get() {
             self.aim()?;
         }
@@ -420,6 +496,12 @@ impl Surface {
             let drawn = draw(&self.dc);
             self.dc.EndDraw(None, None)?;
             drawn?;
+            if let Some(over) = over {
+                // As in `wave_frame`.
+                self.aimed.set(false);
+                self.dc.SetTarget(None);
+                over(&self.chain.GetBuffer(0)?)?;
+            }
         }
         self.give()
     }
@@ -595,8 +677,6 @@ pub fn grain(dc: &ID2D1DeviceContext) -> windows::core::Result<ID2D1Bitmap1> {
 pub struct Card {
     pub shape: Shape,
     pub theme: Theme,
-    /// Something is listening or working.
-    pub live: bool,
     /// Only the emerald light is in it.
     pub calm: bool,
     /// There is no light around it: it needs an outer line.
@@ -614,7 +694,6 @@ impl Card {
         if self.calm {
             pools.truncate(1);
         }
-        pools.extend(self.live.then(|| glass::warm(self.theme)));
         for Pool { paint, centre, radii } in pools {
             let stops = glass::FALL.map(|(at, strong)| {
                 let alpha = (f32::from(paint.alpha) * strong).round() as u16;
@@ -676,7 +755,9 @@ pub struct Glowing {
     pub card: (f32, f32),
     pub radius: f32,
     pub theme: Theme,
-    pub live: bool,
+    /// Not the light itself, but what comes on top of it while something
+    /// listens or works.
+    pub more: bool,
     /// The question's card has half of it.
     pub half: bool,
 }
@@ -730,12 +811,13 @@ impl Glowing {
         let (w, h) = self.card;
         let reach = REACH as f32;
         let card = Shape([reach, reach, w, h], self.radius);
+        let shadows = glass::shadows(self.theme).into_iter().filter(|_| !self.more);
         for Shadow {
             paint,
             down,
             sigma,
             inside,
-        } in glass::shadows(self.theme)
+        } in shadows
         {
             blurred(dc, sigma, 1.0, |b| {
                 let Shape([x, y, w, h], radius) = card.inside(inside);
@@ -769,7 +851,8 @@ impl Glowing {
         let clip = Shape([from, from, w, h], 0.0).d2d().rect;
         // SAFETY: a structure that outlives the call; popped below.
         unsafe { b.0.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED) };
-        let drawn = glass::halo(self.live).into_iter().try_for_each(|light| {
+        let lights = if self.more { glass::halo_live() } else { glass::halo() };
+        let drawn = lights.into_iter().try_for_each(|light| {
             match light {
                 Light::Ellipse {
                     of,
@@ -826,10 +909,43 @@ impl Glowing {
 /// The light around a card, in a window of its own right above it. Clicks
 /// pass through it, and it is in no capture.
 pub struct Halo {
+    /// What comes on top while something is live, over `surface`; made when it
+    /// is first wanted. First, so that it goes first.
+    more: Option<Lit>,
     surface: Surface,
     window: Window,
+    devices: Devices,
     /// What is on it.
     painted: Option<(Glowing, u32)>,
+    /// Since when it breathes.
+    breathes: Cell<Option<Instant>>,
+}
+
+/// A picture that comes and goes.
+struct Lit {
+    surface: Surface,
+    painted: Option<(Glowing, u32)>,
+    /// It comes, or goes, since then, from so much of it.
+    comes: bool,
+    since: Instant,
+    from: f32,
+}
+
+impl Lit {
+    fn seen(&self) -> f32 {
+        let u = (self.since.elapsed().as_secs_f32() / CHANGES as f32).min(1.0);
+        let to = f32::from(u8::from(self.comes));
+        self.from + (to - self.from) * (1.0 - (1.0 - u).powi(3))
+    }
+
+    fn turn(&mut self, comes: bool, moves: bool) {
+        if comes != self.comes {
+            (self.from, self.comes, self.since) = (self.seen(), comes, Instant::now());
+            let to = f32::from(u8::from(comes));
+            let from = if moves { self.from } else { to };
+            self.surface.glide(from, to, CHANGES, false);
+        }
+    }
 }
 
 impl Halo {
@@ -860,9 +976,12 @@ impl Halo {
             .map_err(|e| format!("light: {e}"))?;
         let surface = Surface::new(devices, window.hwnd, (1, 1), 96).map_err(|e| format!("light: {e}"))?;
         Ok(Halo {
+            more: None,
             surface,
             window,
+            devices: devices.clone(),
             painted: None,
+            breathes: Cell::new(None),
         })
     }
 
@@ -895,7 +1014,75 @@ impl Halo {
             self.surface.frame(|dc| glow.paint(dc))?;
             self.painted = Some((glow, dpi));
         }
+        // Where the card has moved to or how large it is now. While nothing is
+        // live nobody sees it, and it is painted when it comes.
+        if let Some(more) = self.more.as_mut().filter(|more| more.seen() > 0.0 || more.comes) {
+            Self::paint_more(more, size, dpi, glow)?;
+        }
         Ok(())
+    }
+
+    fn paint_more(more: &mut Lit, size: (i32, i32), dpi: u32, glow: Glowing) -> Done {
+        let glow = Glowing { more: true, ..glow };
+        if more.painted != Some((glow, dpi)) {
+            more.painted = None;
+            more.surface.resize(size, dpi)?;
+            more.surface.frame(|dc| glow.paint(dc))?;
+            more.painted = Some((glow, dpi));
+        }
+        Ok(())
+    }
+
+    /// Something listens or works in the card, or not. `moves`: the light may
+    /// come and go; `breathes`: and get lighter and darker meanwhile.
+    pub fn live(&mut self, on: bool, moves: bool, breathes: bool) -> Done {
+        if on && self.more.is_none() {
+            let surface = self.surface.over(&self.devices)?;
+            surface.glide(0.0, 0.0, CHANGES, false);
+            self.more = Some(Lit {
+                surface,
+                painted: None,
+                comes: false,
+                since: Instant::now(),
+                from: 0.0,
+            });
+        }
+        if let Some(more) = &mut self.more {
+            if let Some((glow, dpi)) = self.painted.filter(|_| on) {
+                let size = (self.surface.size.0 as i32, self.surface.size.1 as i32);
+                Self::paint_more(more, size, dpi, glow)?;
+            }
+            more.turn(on, moves);
+        }
+        let breathes = breathes && moves;
+        if breathes != self.breathes.get().is_some() {
+            let now = self
+                .breathes
+                .get()
+                .map_or(1.0, |since| breath(since.elapsed().as_secs_f32()));
+            self.breathes.set(breathes.then(Instant::now));
+            // Where nothing may move, it is all there at once.
+            self.surface
+                .glide(if moves { now } else { 1.0 }, 1.0, CHANGES, breathes);
+        }
+        Ok(())
+    }
+
+    /// Nothing is live any more, at once: nobody sees it.
+    pub fn put_out(&mut self) {
+        if let Some(more) = &mut self.more {
+            (more.comes, more.from) = (false, 0.0);
+            more.surface.glide(0.0, 0.0, CHANGES, false);
+        }
+        if self.breathes.take().is_some() {
+            self.surface.glide(1.0, 1.0, CHANGES, false);
+        }
+    }
+
+    /// For the tests: how much there is of what is live, and whether it
+    /// breathes.
+    pub fn lit(&self) -> (f32, bool) {
+        (self.more.as_ref().map_or(0.0, Lit::seen), self.breathes.get().is_some())
     }
 
     pub fn show(&self, yes: bool) {
@@ -912,12 +1099,21 @@ impl Halo {
     }
 
     pub fn appear(&self) {
-        self.surface.appear();
+        let breathes = self.breathes.get().is_some();
+        self.breathes.set(breathes.then(Instant::now));
+        self.surface.glide(0.0, 1.0, APPEARS, breathes);
     }
 
     pub fn hwnd(&self) -> HWND {
         self.window.hwnd
     }
+}
+
+/// How much of a light is seen that breathes, so long after it began.
+fn breath(t: f32) -> f32 {
+    let half = BREATH_DEPTH / 2.0;
+    let turn = (t - CHANGES as f32).max(0.0) / aurora::BREATH;
+    1.0 - half + half * (std::f32::consts::TAU * turn).cos()
 }
 
 /// 0 dark, 1 light, 2 as Windows.

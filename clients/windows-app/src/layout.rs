@@ -113,8 +113,6 @@ pub enum Kind {
     Tile(Icon, Tone),
     /// How many steps are reached, of how many.
     Dashes(u8, u8),
-    /// The light along the top of the card while a task runs.
-    Working,
     /// The time that is left, of 1000, along the bottom of the card.
     Time(u16),
 
@@ -211,7 +209,6 @@ impl Kind {
                 | Kind::Dashes(..)
                 | Kind::Sign(_)
                 | Kind::Spot
-                | Kind::Working
                 | Kind::Time(_)
                 | Kind::Well(_)
                 | Kind::Orb(_)
@@ -283,6 +280,46 @@ pub struct Part {
     pub on: bool,
     /// It cannot be used now.
     pub off: bool,
+}
+
+/// It is there in full from the first frame when its page comes in: a field
+/// and all beside it, and every sentence. Any of them may say who receives
+/// something, how to stop, or what went wrong; only a title never does.
+pub fn steady(part: &Part, page: &[Part]) -> bool {
+    let holds = |k: &Kind| matches!(k, Kind::Field(_) | Kind::Area(_) | Kind::Strip | Kind::Well(_));
+    let [x, y, w, h] = part.at;
+    let within = |[a, b, c, d]: Place| x >= a && y >= b && x + w <= a + c && y + h <= b + d;
+    let beside = |p: &Part| {
+        let [_, b, _, d] = p.at;
+        matches!(p.kind, Kind::Field(_) | Kind::Area(_)) && part.kind.is_button() && y < b + d && b < y + h
+    };
+    let says = match part.kind {
+        Kind::Text(font, ink) | Kind::Middle(font, ink) => {
+            ink == Ink::Stopped || !matches!(font, Font::Display | Font::Title)
+        }
+        _ => part.kind == Kind::Receiver,
+    };
+    says || holds(&part.kind) || page.iter().any(|p| beside(p) || holds(&p.kind) && within(p.at))
+}
+
+/// Words on a strip, which say who receives something, reach into a light
+/// that comes `reach` far from the edge of the card.
+pub fn under_light(page: &Page, reach: i32) -> bool {
+    let (width, height) = page.size;
+    let near = |[x, y, w, h]: Place| x < reach || y < reach || x + w > width - reach || y + h > height - reach;
+    let says = |p: &Part| matches!(p.kind, Kind::Text(..) | Kind::Middle(..) | Kind::Receiver);
+    let on = |p: &Part, [a, b, c, d]: Place| {
+        let [x, y, w, h] = p.at;
+        x >= a && y >= b && x + w <= a + c && y + h <= b + d
+    };
+    let strips: Vec<Place> = page
+        .parts
+        .iter()
+        .filter(|p| p.kind == Kind::Strip)
+        .map(|p| p.at)
+        .collect();
+    let mut words = page.parts.iter().filter(|p| says(p));
+    words.any(|p| near(p.at) && strips.iter().any(|s| on(p, *s)))
 }
 
 impl Part {
