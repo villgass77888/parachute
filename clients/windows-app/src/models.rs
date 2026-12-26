@@ -120,10 +120,11 @@ pub fn keys() -> Vec<(&'static str, &'static str)> {
 }
 
 /// The safety check: label, and spec as the brain takes it.
-pub const CHECKS: [(&str, &str); 3] = [
+pub const CHECKS: [(&str, &str); 4] = [
     ("On this computer", "local"),
     ("OpenAI", "openai-decisions"),
     ("Google Gemini", "gemini-decision"),
+    ("Anthropic", "structured:anthropic:claude-haiku-5-5"),
 ];
 
 /// What a hosted check does not work without; None: it needs no key.
@@ -131,6 +132,7 @@ pub fn check_key(check: usize) -> Option<&'static str> {
     match CHECKS.get(check)?.1 {
         "openai-decisions" => Some("OPENAI_API_KEY"),
         "gemini-decision" => Some("GEMINI_API_KEY"),
+        "structured:anthropic:claude-haiku-5-5" => Some("ANTHROPIC_API_KEY"),
         _ => None,
     }
 }
@@ -525,7 +527,7 @@ fn clean(text: &str) -> String {
     text.chars().filter(|c| !unseen(*c)).collect()
 }
 
-fn short(name: &str) -> String {
+pub(crate) fn short(name: &str) -> String {
     if name.chars().count() <= SHOWN_LETTERS {
         return name.into();
     }
@@ -705,8 +707,15 @@ mod tests {
             assert_eq!(first, p.key, "{}", p.vendor);
         }
         let checks = include_str!("../../../src/freefall/decide/__init__.py");
-        for (_, spec) in CHECKS {
-            assert!(checks.contains(&format!("\"{spec}\": ")), "{spec}");
+        for (n, (_, spec)) in CHECKS.into_iter().enumerate() {
+            // The kind of check first; the rest is who does it.
+            let (kind, who) = spec.split_once(':').unwrap_or((spec, ""));
+            assert!(checks.contains(&format!("\"{kind}\": ")), "{spec}");
+            if !who.is_empty() {
+                let (vendor, model) = who.split_once(':').unwrap();
+                assert!(models.contains(&format!("(\"{vendor}\", \"{model}\")")), "{spec}");
+            }
+            assert_eq!(key_names(spec).first().copied(), check_key(n), "{spec}");
         }
         assert_eq!(keys().len(), 7);
     }
@@ -736,7 +745,7 @@ mod tests {
         ];
         assert_eq!(who.len(), PROVIDERS.len());
         for (vendor, planner) in who {
-            for (check, company) in ["", "OpenAI", "Google"].into_iter().enumerate() {
+            for (check, company) in ["", "OpenAI", "Google", "Anthropic"].into_iter().enumerate() {
                 let mut f = picked(vendor);
                 f.check = Some(check);
                 let mut want: Vec<&str> = [planner, company].into_iter().filter(|n| !n.is_empty()).collect();

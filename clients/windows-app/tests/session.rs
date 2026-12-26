@@ -851,7 +851,7 @@ fn a_screen_that_is_gone_is_said_and_none_other_is_shared() {
     inbox.send(Msg::Brain(Status::Ready(ready))).unwrap();
     let all = to_the_end(&heard, 1);
     assert!(
-        matches!(all.last(), Some(Report::Failed(why)) if why.contains("not connected")),
+        matches!(all.last(), Some(Report::Failed(why)) if why.why.contains("not connected")),
         "{all:?}"
     );
     assert!(sessions.quit(Duration::from_secs(5)));

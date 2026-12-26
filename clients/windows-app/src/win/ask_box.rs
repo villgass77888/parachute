@@ -28,7 +28,7 @@ use super::tray::Icon;
 use super::window::{self, Monitor, Spec};
 use crate::ask_box::{self, BARS, CHIP, HEADER, MEANING, Now, View};
 pub use crate::ask_box::{
-    ANSWER, CANCEL, CLOSE, COPY, FIELD, MODE_FIRST, PICK, RETRY, SEND, SETTINGS, STATE, STOP, TALK, WHO,
+    ANSWER, CANCEL, CLOSE, COPY, FIELD, KEY, MODE_FIRST, MODELS, PICK, RETRY, SEND, SETTINGS, STATE, STOP, TALK, WHO,
 };
 use crate::filter;
 use crate::shell::{Command, Event, MODES};
@@ -415,7 +415,8 @@ impl Open {
                 self.refresh(true);
             }
             SETTINGS => tell(Event::Menu(Command::Settings)),
-            PICK => tell(Event::PickModel),
+            PICK | MODELS => tell(Event::PickModel),
+            KEY => tell(Event::ChangeKey),
             TALK => tell(Event::TalkClicked),
             CANCEL => tell(Event::TalkCancelled),
             COPY => {

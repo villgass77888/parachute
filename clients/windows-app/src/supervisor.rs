@@ -502,6 +502,12 @@ mod tests {
         );
         assert_eq!(l.keys.keys().collect::<Vec<_>>(), ["CLAUDE_API_KEY"]);
         assert_eq!(l.recipients(), ["Anthropic"]);
+        // Anthropic checks as well: one key, and nobody new.
+        s.decider = "structured:anthropic:claude-haiku-5-5".into();
+        let l = launch(&s, &store, "f".into()).unwrap();
+        assert_eq!(l.decider.as_deref(), Some("structured:anthropic:claude-haiku-5-5"));
+        assert_eq!(l.keys.keys().collect::<Vec<_>>(), ["CLAUDE_API_KEY"]);
+        assert_eq!(l.recipients(), ["Anthropic"]);
         s.decider = "gemini-decision:a-check".into();
         s.voice = Voice {
             on: true,

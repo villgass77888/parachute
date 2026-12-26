@@ -24,7 +24,8 @@ pub struct View {
     /// What Parachute said, then what the user should know; may be empty.
     pub answer: String,
     pub problem: Option<String>,
-    pub retry: bool,
+    /// The one button beside it.
+    pub help: Option<Help>,
     /// The user speaks, or is about to.
     pub hears: Option<Hears>,
     pub shortcut: String,
@@ -34,6 +35,27 @@ pub struct View {
     pub asked: Option<String>,
     /// Nothing can be asked yet.
     pub no_model: bool,
+}
+
+/// What helps with a problem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Help {
+    /// The same request again.
+    Retry,
+    /// The settings, where the key that was refused can be typed again.
+    Key,
+    /// The settings, where the models are.
+    Model,
+}
+
+impl Help {
+    fn button(self) -> (i32, &'static str) {
+        match self {
+            Help::Retry => (RETRY, "Retry"),
+            Help::Key => (KEY, "Change the key"),
+            Help::Model => (MODELS, "Pick a model"),
+        }
+    }
 }
 
 /// The microphone, from when it is asked for until it is closed.
@@ -80,6 +102,10 @@ pub const MODE_FIRST: i32 = 220;
 
 /// Opens the settings, beside the words that no model is chosen.
 pub const PICK: i32 = 218;
+/// Opens them where the key can be changed that was not accepted.
+pub const KEY: i32 = 230;
+/// Opens them on the models: the company does not know the one that is chosen.
+pub const MODELS: i32 = 231;
 
 /// What was said is forgotten.
 pub const CANCEL: i32 = 219;
@@ -97,7 +123,7 @@ const ANSWER_LEAST: i32 = 68;
 const ASKED_MOST: i32 = 80;
 
 /// The order of Tab and of screen readers. What is not here comes first.
-const ORDER: [i32; 23] = [
+const ORDER: [i32; 25] = [
     TITLE,
     FIELD,
     SEND,
@@ -119,6 +145,8 @@ const ORDER: [i32; 23] = [
     COPY,
     PROBLEM,
     RETRY,
+    KEY,
+    MODELS,
     SHORTCUT,
     CLOSE,
 ];
@@ -267,8 +295,9 @@ fn arrange(view: &View, now: &Now, m: &dyn Measure, compact: bool, answer_most: 
     if let Some(problem) = &view.problem {
         f.gap(12);
         let y = f.y;
-        let retry = view.retry.then_some(Kind::QuietSmall(None));
-        let end = right - 12 - retry.as_ref().map_or(0, |kind| f.button_width(kind, "Retry") + 12);
+        let help = view.help.map(|help| (Kind::QuietSmall(None), help.button()));
+        let wide = help.as_ref().map(|(kind, (_, label))| f.button_width(kind, label));
+        let end = right - 12 - wide.map_or(0, |wide| wide + 12);
         let words = left + 12 + 32 + 12;
         let high = f.height(Font::Sub, problem, end - words);
         let inner = high.max(32);
@@ -277,8 +306,8 @@ fn arrange(view: &View, now: &Now, m: &dyn Measure, compact: bool, answer_most: 
         f.put(PLAIN, Kind::Tile(Icon::Warning, Tone::Stopped), "", tile);
         let at = [words, y + 12 + (inner - high) / 2, end - words, high];
         f.put(PROBLEM, Kind::Text(Font::Sub, Ink::Stopped), problem, at);
-        if let Some(kind) = retry {
-            f.button(RETRY, kind, "Retry", right - 12, (y + 12 + (inner - 32) / 2, 32));
+        if let Some((kind, (id, label))) = help {
+            f.button(id, kind, label, right - 12, (y + 12 + (inner - 32) / 2, 32));
         }
         f.y += inner + 24;
     }
@@ -536,7 +565,7 @@ pub(crate) mod tests {
             busy: false,
             answer: String::new(),
             problem: None,
-            retry: false,
+            help: None,
             hears: None,
             shortcut: "Ctrl+Alt+Space opens this box".into(),
             chip: "Ready",
@@ -600,7 +629,7 @@ pub(crate) mod tests {
                 View {
                     answer: long.clone(),
                     problem: Some(long[..200].into()),
-                    retry: true,
+                    help: Some(Help::Retry),
                     who: long[..300].into(),
                     ..answer.clone()
                 },
@@ -615,6 +644,22 @@ pub(crate) mod tests {
                 },
             ),
             ("working", working),
+            (
+                "a refused key",
+                View {
+                    problem: Some("Anthropic did not accept the key.".into()),
+                    help: Some(Help::Key),
+                    ..view()
+                },
+            ),
+            (
+                "an unknown model",
+                View {
+                    problem: Some("Anthropic does not know the model a-model-with-quite-a-long-name-20261226.".into()),
+                    help: Some(Help::Model),
+                    ..view()
+                },
+            ),
             (
                 "problem",
                 View {
@@ -702,7 +747,18 @@ pub(crate) mod tests {
         let answer = [&[FIELD, SEND, TALK], &modes[..], &[SETTINGS, ANSWER, COPY, CLOSE]].concat();
         assert_eq!(ids(find("answer")), answer);
         assert!(ids(find("no model")).contains(&PICK));
-        assert!(!ids(find("problem")).contains(&RETRY));
+        // One button for a problem, and never two.
+        let helps = |name: &str| {
+            let all = ids(find(name));
+            [RETRY, KEY, MODELS]
+                .into_iter()
+                .filter(|id| all.contains(id))
+                .collect::<Vec<_>>()
+        };
+        assert!(helps("problem").is_empty());
+        assert_eq!(helps("long answer and problem"), [RETRY]);
+        assert_eq!(helps("a refused key"), [KEY]);
+        assert_eq!(helps("an unknown model"), [MODELS]);
         // While the user speaks: to finish it, to forget it, and to stop.
         assert_eq!(ids(find("speaking")), [CANCEL, TALK, SETTINGS, CLOSE]);
         assert_eq!(ids(find("keys held")), [CANCEL, SETTINGS, CLOSE]);

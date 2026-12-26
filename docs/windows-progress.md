@@ -1692,7 +1692,7 @@ that the change to the safety gate can be read alone.
   key (400, not 401) is recognised by Google's own words.
 - **Anthropic can check steps** (`structured:anthropic:claude-haiku-5-5`). The answer has to
   follow a fixed form that Anthropic enforces, and anything but a normal end of the answer counts
-  as unreadable. No app offers it before it has been measured.
+  as unreadable. At this point no app offers it.
 - **The gate asks more, never less.** A reply of a `structured:` checker that cannot be read now
   makes the gate ask, and its score never counts for less than that of the keyword check. This
   holds for all `structured:` checkers, on the Mac and on Linux too. The old gate and the new one
@@ -1758,3 +1758,48 @@ is gone there fails with the company's own message.
 
 Not tried: a real key, and with that whether each listed model accepts what the brain sends. The
 names come from the companies' pages.
+
+---
+
+Phase 2, branch `windows/fm-04-failures`: Anthropic checks the steps, and a failure says what
+failed. The app's half of the fourth part of `docs/windows-flow-motion-plan.md`; the brain's half
+is on `windows/fm-brain`.
+
+- **Anthropic is the fourth checker** (`structured:anthropic:claude-haiku-5-5`). It is a company
+  like the others: asked about before it gets anything, named wherever receivers are named, and only
+  its key goes to the brain.
+- **A failed task never says "Done".** Before, a refused key ended as "Done": the error came first
+  as a note, and the end of the session then counted as success. A test showed that before anything
+  was changed. The first thing that failed is what is told; what fails beside a task (the
+  microphone, for example) is still only a note.
+- **One button that mends it.** "Anthropic did not accept the key." has "Change the key", which
+  opens the Models page with the field for that key. "Anthropic does not know the model ..." has
+  "Pick a model". Everything else has "Retry" and the brain's own sentence.
+- A saved key can be typed again on the Models page; the old one stays until the new one is saved.
+- **No saved key is shown in an error.** A company's error can repeat the key it refused. Every
+  saved key of four or more characters is taken out of the brain's errors and notes before they are
+  shown. What a planner says in an answer is not searched for keys.
+- **A no is not a failure.** The brain stops a task whose step was refused, with an error of its
+  own. After the user said no, or gave no answer in time, the request ends as "Stopped", without
+  "Retry": that would only ask the same thing again.
+- The button belongs to the trouble it stands beside. Another trouble takes it away, and only a
+  change of what failed (that key, that company or model) counts as mended. For a brain that the
+  user started, this app has no key and no model to change: its own sentence stays, with "Retry".
+- The field for a refused key closes when the user goes to the browser to copy a new one. The page
+  then keeps "Change the ... key".
+- The Models page says "Anthropic is not measured yet" while Anthropic checks, and that the rules on
+  this PC check instead while the key of the checker in use is missing.
+
+**Differs from the brief:** `Report::Failed` was there already, for a brain that does not start. It
+now carries what failed, instead of a second report being added.
+
+**A gap that is left:** when a company refuses the key of the *checker*, nobody is told. The keyword
+rules then check alone, as they do whenever a checker fails, and the task goes on. To say so, the
+brain has to send a word for it; that is for a later change.
+
+**On the real desktop:** `tests/e2e_app.rs`, `what_failed_is_named_and_one_press_leads_to_where_it_is_mended`:
+the real program and brain, and a server on this computer that answers 401 and then 404.
+
+**Not measured:** Anthropic as a checker with a real key: how often it answers within the gate's
+2.5 seconds, and how often it agrees with the other checkers. When it answers late or cannot be
+read, the keyword check decides or Parachute asks, as with every checker.

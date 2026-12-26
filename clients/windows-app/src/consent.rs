@@ -94,6 +94,16 @@ mod tests {
         assert!(consent.clear(named(&s)).unwrap_err().first_time);
         consent.record(&recipients(&s)).unwrap();
         assert_eq!(consent.clear(named(&s)).unwrap().launch().planner, "anthropic:a-model");
+        // The same company checks as well: nobody new.
+        s.decider = "structured:anthropic:claude-haiku-5-5".into();
+        assert!(consent.clear(named(&s)).is_ok());
+        // It checks for another one: that is one more company.
+        let openai = Settings {
+            provider: Some("openai:a-model".into()),
+            ..s.clone()
+        };
+        assert_eq!(recipients(&openai), ["OpenAI", "Anthropic"]);
+        assert_eq!(consent.clear(named(&openai)).unwrap_err().new, ["OpenAI"]);
         // A hosted safety check is one more company.
         s.decider = "openai:a-check".into();
         let request = consent.clear(named(&s)).unwrap_err();

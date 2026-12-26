@@ -48,6 +48,7 @@ use super::sheet;
 use super::tray::{self, Icon};
 use super::window::{self, Spec, Window};
 use crate::autostart::{self, Fix};
+use crate::brain_log;
 use crate::consent::{self, Consent};
 use crate::filter;
 use crate::hotkey::Hotkey;
@@ -55,7 +56,7 @@ use crate::memory::{self, Keeper};
 use crate::models;
 use crate::pill::How;
 use crate::screens;
-use crate::session::{Job, Msg, Plan, Report, Told, What};
+use crate::session::{Failure, Job, Msg, Plan, Report, Told, What};
 use crate::settings::{self, Settings, Store};
 use crate::shell::{self, Effect, Event, Shell};
 use crate::supervisor::{self, Change, Setup};
@@ -519,6 +520,10 @@ impl App {
                 Effect::AskConsent(request) => self.ask(request),
                 Effect::OpenSettings => self.open_settings(None),
                 Effect::OpenModels => self.open_settings(Some(Tab::Model)),
+                Effect::OpenKey => {
+                    self.open_settings(None);
+                    settings_window::change_key();
+                }
                 Effect::OpenVoice => self.open_settings(Some(Tab::Voice)),
                 Effect::SettingsAgreed => settings_window::answered(true),
                 Effect::SettingsRefused => settings_window::answered(false),
@@ -696,7 +701,7 @@ impl App {
     /// brain, and so no session.
     fn try_run(&self, run: u64, what: What, plan: Plan) -> Result<(), Report> {
         let settings = self.shell.borrow().settings().clone();
-        let setup = self.setup(&settings).map_err(Report::Failed)?;
+        let setup = self.setup(&settings).map_err(|why| Report::Failed(why.into()))?;
         let mut names = setup.launch.clone();
         names.keys.clear();
         let cleared = self.consent.clear(setup.launch.clone()).map_err(Report::NeedsConsent)?;
@@ -752,7 +757,11 @@ impl App {
 
     /// The session thread said something.
     fn heard(&self) {
-        for told in self.engine.read() {
+        for mut told in self.engine.read() {
+            // These go on the screen as they are.
+            if let Told::Run(_, Report::Failed(Failure { why: words, .. }) | Report::Note(words)) = &mut told {
+                *words = brain_log::without_keys(std::mem::take(words), &CredManager::default());
+            }
             if let Told::Run(run, report) = &told {
                 let kept = self.memory.borrow_mut().heard(*run, report, SystemTime::now());
                 if let Err(problem) = kept {

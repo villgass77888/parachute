@@ -179,6 +179,7 @@ fn pages(letters: &Letters) -> Vec<(&'static str, Page)> {
             typing: false,
             own: "",
             address_open: false,
+            changing: None,
             back: None,
             done: Done::Nothing,
         };
@@ -192,7 +193,7 @@ fn pages(letters: &Letters) -> Vec<(&'static str, Page)> {
         busy: true,
         answer: String::new(),
         problem: None,
-        retry: false,
+        help: None,
         hears: None,
         shortcut: "Ctrl+Alt+Space opens this box".into(),
         chip: "Working",

@@ -366,6 +366,11 @@ mod tests {
             recipient("structured:openrouter:google/gemini-2.5-flash", &none).as_deref(),
             Some("OpenRouter (Google model)")
         );
+        // The app's own spec for Anthropic as the checker.
+        assert_eq!(
+            recipient("structured:anthropic:claude-haiku-5-5", &none).as_deref(),
+            Some("Anthropic")
+        );
         assert_eq!(
             recipient("jev:openrouter:typesafe/jev-1.14", &none).as_deref(),
             Some("OpenRouter")

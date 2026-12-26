@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::ClientConfig;
-use freefall_client_core::confirm;
+use freefall_client_core::confirm::{self, End};
 use freefall_client_core::consent::Request;
 use freefall_client_core::disclosure::{Goes, Speech};
 use freefall_client_core::driver::{self, Command, Driver, OpenError};
@@ -278,8 +278,51 @@ pub enum Report {
     NeedsConsent(Request),
     Done,
     Stopped,
-    Failed(String),
+    Failed(Failure),
 }
+
+/// Why a request failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub why: String,
+    pub what: Broke,
+}
+
+/// What has to be mended. Whatever this app does not know is [`Broke::Other`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Broke {
+    /// The company did not accept the key.
+    Key,
+    /// It has no such model.
+    Model,
+    #[default]
+    Other,
+}
+
+impl Failure {
+    /// `word`: the brain's for what failed (`failure_kind` in `providers/base.py`).
+    fn told(why: String, word: Option<&str>) -> Failure {
+        let what = match word {
+            Some("key_refused") => Broke::Key,
+            Some("model_unknown") => Broke::Model,
+            _ => Broke::Other,
+        };
+        Failure { why, what }
+    }
+}
+
+impl<T: Into<String>> From<T> for Failure {
+    fn from(why: T) -> Failure {
+        Failure {
+            why: why.into(),
+            what: Broke::Other,
+        }
+    }
+}
+
+/// The brain's `error` events that end no task: about something said while one
+/// runs, and the second word about one that has its own.
+const BESIDE: [&str; 5] = ["audio", "audio_empty", "audio_busy", "missing_key", "insert"];
 
 impl Report {
     pub fn is_the_end(&self) -> bool {
@@ -366,6 +409,14 @@ struct Live<T: Transport> {
     unread: bool,
     /// Why the brain did not take it.
     refused: Option<String>,
+    /// What went wrong last; its task may still be done.
+    broke: Option<Failure>,
+    /// Why a task of the running request ended without being done.
+    failed: Option<Failure>,
+    /// The user said no, or nothing, to the last question.
+    declined: bool,
+    /// That is what ended a task.
+    ended_by_no: bool,
     /// What this session's brain has of the user's memory.
     memory: String,
     quiet_since: Instant,
@@ -490,7 +541,7 @@ impl<C: Connect> Worker<C> {
         self.end(&why);
         if let Some(run) = self.waits_for_brain() {
             self.waiting = None;
-            self.say(run, Report::Failed(why));
+            self.say(run, Report::Failed(why.into()));
         }
     }
 
@@ -545,6 +596,9 @@ impl<C: Connect> Worker<C> {
         match &mut self.live {
             Some(live) => {
                 live.run = Some(job.run);
+                // What failed while nothing was asked for is not about this one.
+                (live.broke, live.failed) = (None, None);
+                (live.declined, live.ended_by_no) = (false, false);
                 intro = live.intro.clone();
             }
             None => match self.connect.connect(&job, &ready) {
@@ -560,6 +614,10 @@ impl<C: Connect> Worker<C> {
                         run: Some(job.run),
                         unread: false,
                         refused: None,
+                        broke: None,
+                        failed: None,
+                        declined: false,
+                        ended_by_no: false,
                         memory: String::new(),
                         quiet_since: Instant::now(),
                     });
@@ -570,7 +628,7 @@ impl<C: Connect> Worker<C> {
                     }
                 }
                 Err(OpenError::NeedsConsent(request)) => return self.say(job.run, Report::NeedsConsent(request)),
-                Err(OpenError::Failed(why)) => return self.say(job.run, Report::Failed(why)),
+                Err(OpenError::Failed(why)) => return self.say(job.run, Report::Failed(why.into())),
             },
         }
         for report in intro {
@@ -594,7 +652,7 @@ impl<C: Connect> Worker<C> {
         live.unread = matches!(command, Command::Speech { .. });
         match live.driver.send(command) {
             Ok(events) => self.hear(events),
-            Err(why) => self.over(Report::Failed(why)),
+            Err(why) => self.over(Report::Failed(why.into())),
         }
     }
 
@@ -628,8 +686,10 @@ impl<C: Connect> Worker<C> {
         if let Some(live) = &mut self.live {
             live.quiet_since = Instant::now();
             let refused = live.refused.take();
+            (live.broke, live.failed) = (None, None);
+            (live.declined, live.ended_by_no) = (false, false);
             if let Some(run) = live.run.take() {
-                self.say(run, refused.map_or(report, Report::Failed));
+                self.say(run, refused.map_or(report, |why| Report::Failed(why.into())));
             }
         }
     }
@@ -637,16 +697,32 @@ impl<C: Connect> Worker<C> {
     /// The connection is gone.
     fn lost(&mut self, why: String) {
         (self.log)(&format!("session: {why}"));
-        self.over(Report::Failed(format!(
-            "The connection to Parachute's brain ended: {why}"
-        )));
+        let why = format!("The connection to Parachute's brain ended: {why}");
+        self.over(Report::Failed(why.into()));
         self.live = None;
         self.stops.watch(None);
+    }
+
+    /// A task is over. What went wrong before that was its end, or, when it is
+    /// done all the same, only something to know.
+    fn task_over(&mut self, stopped: bool) {
+        let Some(live) = &mut self.live else { return };
+        let Some(broke) = live.broke.take() else { return };
+        if stopped && live.failed.is_none() {
+            live.failed = Some(broke);
+        } else if let Some(run) = live.run {
+            self.say(run, Report::Note(broke.why));
+        }
     }
 
     fn hear(&mut self, events: Vec<driver::Event>) {
         use driver::Event as E;
         for event in events {
+            if let E::Task { state, .. } = &event
+                && matches!(state.as_str(), "done" | "stopped")
+            {
+                self.task_over(state == "stopped");
+            }
             let report = match event {
                 E::Log(line) => {
                     (self.log)(&line);
@@ -662,8 +738,16 @@ impl<C: Connect> Worker<C> {
                     }
                     continue;
                 }
+                // A request with a failed task in it never counts as done.
                 E::Idle => {
-                    self.over(Report::Done);
+                    self.task_over(true);
+                    let failed = self.live.as_mut().and_then(|live| live.failed.take());
+                    let by_no = self.live.as_ref().is_some_and(|live| live.ended_by_no);
+                    self.over(match failed {
+                        Some(failed) => Report::Failed(failed),
+                        None if by_no => Report::Stopped,
+                        None => Report::Done,
+                    });
                     continue;
                 }
                 E::Stopped => {
@@ -688,7 +772,13 @@ impl<C: Connect> Worker<C> {
                 E::Confirm(confirm::Event::Asked { id, summary, wait }) => {
                     Report::Question(Question { id, summary, wait })
                 }
-                E::Confirm(confirm::Event::Closed { id, approved, end }) => Report::Answered { id, approved, end },
+                E::Confirm(confirm::Event::Closed { id, approved, end }) => {
+                    if let Some(live) = &mut self.live {
+                        let by_user = matches!(end, End::Answered | End::TimedOut | End::Escape);
+                        live.declined = !approved && by_user;
+                    }
+                    Report::Answered { id, approved, end }
+                }
                 E::Recipients(names) => Report::Recipients(names),
                 E::Sharing(what) => Report::Sharing(what),
                 E::Label(label) => Report::Status(label),
@@ -699,7 +789,20 @@ impl<C: Connect> Worker<C> {
                     false => Err(r.error.unwrap_or_default()),
                 }),
                 E::Did(step) => Report::Did(step),
-                E::BrainError { message, .. } => Report::Note(message),
+                E::BrainError { code, message, .. } if BESIDE.contains(&code.as_str()) => Report::Note(message),
+                E::BrainError { code, message, failure } => {
+                    let Some(live) = &mut self.live else { return };
+                    // The brain stops a task whose step was refused. A no is
+                    // not a failure, and trying again would only ask again.
+                    if code == "stopped" && live.declined {
+                        live.ended_by_no = true;
+                        continue;
+                    }
+                    match live.broke.replace(Failure::told(message, failure.as_deref())) {
+                        Some(earlier) => Report::Note(earlier.why),
+                        None => continue,
+                    }
+                }
             };
             let Some(live) = &mut self.live else { return };
             if matches!(report, Report::Recipients(_) | Report::Sharing(_)) {
@@ -855,6 +958,7 @@ mod tests {
     use crate::stage::{Stage, job};
     use freefall_client_core::fakes::Shown;
     use freefall_windows::secret::Secret;
+    use serde_json::json;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -1369,7 +1473,7 @@ mod tests {
         turns(&mut w, &stage);
         stage.hang_up();
         turns(&mut w, &stage);
-        assert!(matches!(ends(&heard).last(), Some((2, Report::Failed(why))) if why.contains("connection")));
+        assert!(matches!(ends(&heard).last(), Some((2, Report::Failed(f))) if f.why.contains("connection")));
         // One that cannot start.
         ask(&mut w, 3, Mode::DryRun);
         w.on(Msg::Brain(Status::Problem("no Python".into())));
@@ -1401,6 +1505,158 @@ mod tests {
         w.on(Msg::Brain(Status::Ready(ready(1))));
         turns(&mut w, &stage);
         assert_eq!(ends(&heard), [(1, Report::Failed("no key for this model".into()))]);
+    }
+
+    #[test]
+    fn a_failed_task_never_counts_as_done() {
+        for (word, what) in [
+            (Some("key_refused"), Broke::Key),
+            (Some("model_unknown"), Broke::Model),
+            (Some("busy"), Broke::Other),
+            (Some("failed"), Broke::Other),
+            (Some("a word of a later brain"), Broke::Other),
+            (None, Broke::Other),
+        ] {
+            let stage = Stage::default();
+            let mut error = json!({"code": "error", "message": "Model call failed"});
+            if let Some(word) = word {
+                error["failure"] = word.into();
+            }
+            stage.fail(error);
+            let (mut w, heard) = worker(&stage);
+            ask(&mut w, 1, Mode::DryRun);
+            w.on(Msg::Brain(Status::Ready(ready(1))));
+            turns(&mut w, &stage);
+            let why = "Model call failed".to_string();
+            assert_eq!(ends(&heard), [(1, Report::Failed(Failure { why, what }))], "{word:?}");
+            let noted = |(_, r): &(u64, Report)| matches!(r, Report::Note(_));
+            assert!(!heard.borrow().iter().any(noted), "said once: {heard:?}");
+        }
+        // Every other way for a task to end badly, by the brain's codes.
+        for code in ["timeout", "task", "stuck", "max_turns", "instant", "agent_acting"] {
+            let stage = Stage::default();
+            stage.fail(json!({"code": code, "message": "no"}));
+            let (mut w, heard) = worker(&stage);
+            ask(&mut w, 1, Mode::DryRun);
+            w.on(Msg::Brain(Status::Ready(ready(1))));
+            turns(&mut w, &stage);
+            assert_eq!(ends(&heard), [(1, Report::Failed("no".into()))], "{code}");
+        }
+    }
+
+    #[test]
+    fn a_no_ends_a_request_as_stopped_and_not_as_failed() {
+        use driver::Event as E;
+        let stopped = || {
+            let error = E::BrainError {
+                code: "stopped".into(),
+                message: "Task stopped: command failed or denied".into(),
+                failure: None,
+            };
+            let task = E::Task {
+                id: "1".into(),
+                state: "stopped".into(),
+                title: "a task".into(),
+                by_user: true,
+            };
+            vec![error, task, E::Idle]
+        };
+        let closed = |approved: bool, end: End| {
+            E::Confirm(confirm::Event::Closed {
+                id: "q".into(),
+                approved,
+                end,
+            })
+        };
+        let last = |first: Vec<E>| after([first, stopped()].concat()).pop().unwrap();
+        for end in [End::Answered, End::TimedOut, End::Escape] {
+            assert_eq!(last(vec![closed(false, end)]), Report::Stopped, "{end:?}");
+        }
+        // Nobody said no: it failed.
+        let failed = Report::Failed("Task stopped: command failed or denied".into());
+        assert_eq!(last(Vec::new()), failed);
+        assert_eq!(last(vec![closed(true, End::Answered)]), failed);
+        assert_eq!(last(vec![closed(false, End::Replaced)]), failed);
+        // A yes after a no is what counts.
+        let both = vec![closed(false, End::Answered), closed(true, End::Answered)];
+        assert_eq!(last(both), failed);
+    }
+
+    #[test]
+    fn what_failed_between_two_requests_is_not_told_of_the_next() {
+        use driver::Event as E;
+        let stage = Stage::default();
+        let (mut w, heard) = worker(&stage);
+        ask(&mut w, 1, Mode::DryRun);
+        w.on(Msg::Brain(Status::Ready(ready(1))));
+        turns(&mut w, &stage);
+        assert_eq!(ends(&heard), [(1, Report::Done)]);
+        // Something said late began a task of its own, and that failed.
+        w.hear(vec![
+            E::BrainError {
+                code: "task".into(),
+                message: "too many requests".into(),
+                failure: Some("key_refused".into()),
+            },
+            E::Task {
+                id: "9".into(),
+                state: "stopped".into(),
+                title: "said late".into(),
+                by_user: true,
+            },
+        ]);
+        ask(&mut w, 2, Mode::DryRun);
+        w.on(Msg::Brain(Status::Ready(ready(1))));
+        turns(&mut w, &stage);
+        assert_eq!(ends(&heard), [(1, Report::Done), (2, Report::Done)]);
+    }
+
+    /// The events of one request, by hand.
+    fn after(events: Vec<driver::Event>) -> Vec<Report> {
+        let stage = Stage::default();
+        stage.hold(true);
+        let (mut w, heard) = worker(&stage);
+        ask(&mut w, 1, Mode::DryRun);
+        w.on(Msg::Brain(Status::Ready(ready(1))));
+        turns(&mut w, &stage);
+        let before = heard.borrow().len();
+        w.hear(events);
+        heard.borrow()[before..].iter().map(|(_, r)| r.clone()).collect()
+    }
+
+    #[test]
+    fn what_went_wrong_beside_a_task_is_a_note_and_the_first_failure_counts() {
+        use driver::Event as E;
+        let error = |code: &str, message: &str| E::BrainError {
+            code: code.into(),
+            message: message.into(),
+            failure: None,
+        };
+        let task = |state: &str| E::Task {
+            id: "1".into(),
+            state: state.into(),
+            title: "a task".into(),
+            by_user: false,
+        };
+        let note = |text: &str| Report::Note(text.into());
+        for code in BESIDE {
+            let heard = after(vec![error(code, "not heard"), task("done"), E::Idle]);
+            assert_eq!(heard, [note("not heard"), Report::Done], "{code}");
+            let heard = after(vec![error(code, "not heard"), E::Idle]);
+            assert_eq!(heard, [note("not heard"), Report::Done], "{code}");
+        }
+        let heard = after(vec![error("bad_event", "what?"), task("done"), E::Idle]);
+        assert_eq!(heard, [note("what?"), Report::Done], "it was done all the same");
+        let all = [
+            error("error", "first"),
+            task("stopped"),
+            error("error", "second"),
+            task("stopped"),
+        ];
+        let heard = after(all.into_iter().chain([task("done"), E::Idle]).collect());
+        assert_eq!(heard, [note("second"), Report::Failed("first".into())]);
+        let heard = after(vec![error("bad_event", "busy"), E::Idle]);
+        assert_eq!(heard, [Report::Failed("busy".into())], "it was not even taken");
     }
 
     #[test]

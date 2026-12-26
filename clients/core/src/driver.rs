@@ -114,6 +114,8 @@ pub enum Event {
     BrainError {
         code: String,
         message: String,
+        /// What failed, in the brain's one word for it; an older brain has none.
+        failure: Option<String>,
     },
     /// The brain will not start this request ([`REFUSED_REQUEST`]).
     Refused {
@@ -530,7 +532,11 @@ impl<T: Transport> Driver<T> {
                 events.push(if refused {
                     Event::Refused { code: e.code, message }
                 } else {
-                    Event::BrainError { code: e.code, message }
+                    Event::BrainError {
+                        code: e.code,
+                        message,
+                        failure: e.failure,
+                    }
                 });
                 return matches!(self.state, State::Pending { .. }) && (refused || not_taken);
             }

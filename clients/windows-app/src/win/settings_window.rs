@@ -66,6 +66,8 @@ const NOTHING: i32 = 0;
 const ANSWERED: u32 = WM_APP + 2;
 /// A task began or ended.
 const LOOK_AGAIN: u32 = WM_APP + 3;
+/// The user wants to type the key again that was not accepted.
+const CHANGE_KEY: u32 = WM_APP + 4;
 
 /// Names of companies, for settings.
 pub type Pending = Box<dyn Fn(&Settings) -> Vec<String>>;
@@ -130,6 +132,8 @@ struct Open {
     closed: Cell<Option<Instant>>,
     /// The field for the address of a program on this computer is open.
     address_open: Cell<bool>,
+    /// The saved key that was refused: the page keeps a button for it.
+    changing: Cell<Option<usize>>,
     agreed: RefCell<Option<Agreed>>,
     done: Cell<Done>,
     /// A task ran, and who was new, when it was drawn.
@@ -191,6 +195,7 @@ pub fn open(host: Host) -> Result<(), String> {
         own: RefCell::default(),
         closed: Cell::new(None),
         address_open: Cell::new(false),
+        changing: Cell::new(None),
         agreed: RefCell::default(),
         done: Cell::default(),
         seen: RefCell::default(),
@@ -237,6 +242,13 @@ pub fn is_open() -> bool {
 pub fn answered(yes: bool) {
     if let Some(open) = current() {
         open.tell(ANSWERED, usize::from(yes));
+    }
+}
+
+/// The key of the company in use was not accepted: open the place for it.
+pub fn change_key() {
+    if let Some(open) = current() {
+        open.tell(CHANGE_KEY, 0);
     }
 }
 
@@ -355,6 +367,7 @@ impl Open {
             typing: self.typing.get(),
             own: if own.0 == vendor { &own.1 } else { "" },
             address_open: self.address_open.get(),
+            changing: self.changing.get(),
             back,
             done: self.done.get(),
         })
@@ -601,13 +614,34 @@ impl Open {
         self.entering.set(Some(row));
     }
 
-    fn enter_key(&self, row: usize) {
+    /// `refill`: the other fields show again what counts.
+    fn enter_key(&self, row: usize, refill: bool) {
         self.open_key(row);
         self.layout(How {
             find: Some(ENTRY),
+            refill,
             ..How::default()
         });
         self.sheet.controls.focus(ENTRY);
+    }
+
+    /// What was picked and does not count makes room: it is about the company
+    /// that is in use.
+    fn change_key(&self) {
+        self.turn_to(Tab::Model);
+        self.note.replace(None);
+        self.form.replace(Form::new(&(self.host.settings)()));
+        let key = self.form.borrow().picked().and_then(|p| p.key);
+        match key.and_then(models_page::row_of) {
+            Some(row) => {
+                self.changing.set(Some(row));
+                self.enter_key(row, true);
+            }
+            None => self.layout(How {
+                refill: true,
+                ..How::default()
+            }),
+        }
     }
 
     /// True when it is kept.
@@ -628,6 +662,7 @@ impl Open {
         let kept = saved.is_ok();
         if kept {
             self.leave_key();
+            self.changing.set(None);
             self.keys_changed();
         }
         self.say(match saved {
@@ -713,6 +748,7 @@ impl Open {
     /// A company or a checker that needs `key` was picked. Without it the
     /// place for one opens, but never while a task runs: that would stop it.
     fn picked_company(&self, how: &mut How, key: Option<&str>) -> Option<i32> {
+        self.changing.set(None);
         let focus = self.picked(how);
         let row = key.and_then(models_page::row_of);
         if let Some(row) = row.filter(|row| !self.seen.borrow().0 && self.missing().contains(row)) {
@@ -900,6 +936,7 @@ impl Open {
 
     fn turn_to(&self, tab: Tab) {
         self.leave_key();
+        self.changing.set(None);
         self.sure.set(None);
         self.over.take();
         self.row.take();
@@ -1060,7 +1097,7 @@ impl Open {
             }
             SAVE => focus = self.save_pressed(&mut how),
             KEY_OPEN => {
-                let Some(row) = self.missing().first().copied() else {
+                let Some(row) = self.missing().first().copied().or(self.changing.get()) else {
                     return;
                 };
                 self.open_key(row);
@@ -1082,7 +1119,7 @@ impl Open {
                 how.refill = true;
                 focus = Some(models_page::chip_of(&self.form.borrow()));
             }
-            KEY_SET..KEY_DELETE => return self.enter_key(row(KEY_SET)),
+            KEY_SET..KEY_DELETE => return self.enter_key(row(KEY_SET), false),
             KEY_DELETE..=KEY_DELETE_LAST => {
                 self.leave_key();
                 self.ask_if_sure(Sure::Key(row(KEY_DELETE)));
@@ -1657,6 +1694,7 @@ extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
         PRESSED => {}
         ANSWERED => open.answered(wparam.0 == 1),
         LOOK_AGAIN => open.layout(How::default()),
+        CHANGE_KEY => open.change_key(),
         // A key does not stay open behind another window: nothing runs while
         // it is.
         WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {

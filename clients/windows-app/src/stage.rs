@@ -71,6 +71,8 @@ struct Played {
     /// How much of the user's voice it got.
     sound: Cell<usize>,
     refuse: RefCell<Option<String>>,
+    /// The `error` event that ends a task, in place of "done".
+    fail: RefCell<Option<Value>>,
     /// Requests that are not answered yet.
     hold: Cell<bool>,
     open: Cell<u64>,
@@ -175,6 +177,11 @@ impl Stage {
 
     pub fn refuse(&self, why: &str) {
         *self.0.refuse.borrow_mut() = Some(why.into());
+    }
+
+    /// Tasks begin and then fail, with this for the `error` event.
+    pub fn fail(&self, error: Value) {
+        *self.0.fail.borrow_mut() = Some(error);
     }
 
     /// Let requests wait for their answer.
@@ -299,9 +306,13 @@ impl Stage {
                 say(&mut o.brain, ev::ERROR, json!({"code": "missing_key", "message": why}));
                 continue;
             }
-            for state in ["active", "done"] {
-                if state == "done" {
-                    say(&mut o.brain, ev::SAY, json!({"text": "done"}));
+            let fail = self.0.fail.borrow().clone();
+            for state in ["active", if fail.is_some() { "stopped" } else { "done" }] {
+                match (&fail, state) {
+                    (_, "active") => {}
+                    // The brain's order: what failed, then the task, then its rest.
+                    (Some(error), _) => say(&mut o.brain, ev::ERROR, error.clone()),
+                    (None, _) => say(&mut o.brain, ev::SAY, json!({"text": "done"})),
                 }
                 say(
                     &mut o.brain,

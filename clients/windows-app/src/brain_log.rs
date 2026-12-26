@@ -5,6 +5,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use crate::secrets::{Secret, SecretStore};
+
 /// A file this long becomes `brain.1.log`.
 const MAX_BYTES: u64 = 1 << 20;
 const OLDER: u32 = 3;
@@ -22,6 +24,20 @@ pub fn scrub(mut text: String, secrets: &[&str]) -> String {
         }
     }
     text
+}
+
+/// `words` of the brain for the screen, without any key that is saved here.
+/// When a key cannot be read it cannot be looked for: nothing is shown.
+pub fn without_keys(words: String, keys: &impl SecretStore) -> String {
+    let all = keys.names().and_then(|names| {
+        let read = names.iter().map(|name| keys.read(name));
+        read.filter_map(Result::transpose)
+            .collect::<Result<Vec<Secret>, String>>()
+    });
+    match all {
+        Ok(all) => scrub(words, &all.iter().map(Secret::expose).collect::<Vec<_>>()),
+        Err(_) => "Something went wrong. The log of Parachute's brain says more.".into(),
+    }
 }
 
 pub struct Log {
@@ -79,6 +95,7 @@ impl Log {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::secrets::Fake;
 
     #[test]
     fn no_secret_stays_and_the_longest_goes_first() {
@@ -86,6 +103,34 @@ mod tests {
         let line = format!("401 for {long} and {short}, abc");
         let clean = scrub(line, &[&short, &long, "abc", ""]);
         assert_eq!(clean, "401 for [redacted] and [redacted], abc");
+    }
+
+    #[test]
+    fn no_saved_key_reaches_the_screen() {
+        struct Locked;
+        impl SecretStore for Locked {
+            fn save(&self, _: &str, _: &Secret) -> Result<(), String> {
+                Err("locked".into())
+            }
+            fn read(&self, _: &str) -> Result<Option<Secret>, String> {
+                Err("locked".into())
+            }
+            fn delete(&self, _: &str) -> Result<(), String> {
+                Err("locked".into())
+            }
+            fn names(&self) -> Result<Vec<String>, String> {
+                Ok(vec!["OPENAI_API_KEY".into()])
+            }
+        }
+        let store = Fake::default();
+        let words = |key: &str| format!("Model call failed: {key} is wrong");
+        assert_eq!(without_keys(words("it"), &store), words("it"), "nothing is saved");
+        let key = ["made", "up", "key"].join("-");
+        store
+            .save("OPENAI_API_KEY", &Secret::new(key.clone()).unwrap())
+            .unwrap();
+        assert_eq!(without_keys(words(&key), &store), words("[redacted]"));
+        assert!(!without_keys(words(&key), &Locked).contains(&key));
     }
 
     #[test]
