@@ -250,9 +250,7 @@ class MissingKey(ValueError):
             # user's environment, and setx keeps the key for every later start.
             super().__init__(f"No key for {name}. Run setx {env} <your key> in a terminal, then start Casper again.")
         elif platform == "linux":
-            super().__init__(
-                f"No key for {name}. Run export {env}=<your key>, then start Casper from that terminal."
-            )
+            super().__init__(f"No key for {name}. Run export {env}=<your key>, then start Casper from that terminal.")
         else:
             super().__init__(f"No key for {name}. Add it in Settings > Models, or export {env}=<your key>.")
 
