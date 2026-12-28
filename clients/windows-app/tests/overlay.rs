@@ -169,7 +169,7 @@ impl Drop for Fixture {
 }
 
 fn fixture() -> Fixture {
-    let exe = Path::new(env!("CARGO_BIN_EXE_parachute-app")).with_file_name("freefall-fixture.exe");
+    let exe = Path::new(env!("CARGO_BIN_EXE_casper-app")).with_file_name("freefall-fixture.exe");
     assert!(exe.is_file(), "build it first: cargo build -p freefall-windows");
     let mut child = Command::new(exe)
         .args(["--topmost", "--at", &format!("{},{}", FIXTURE.0, FIXTURE.1)])

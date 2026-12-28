@@ -477,9 +477,9 @@ PERM_PANES = {
     "Screen Recording": (
         "Privacy_ScreenCapture",
         "Screen & System Audio Recording",
-        "Parachute cannot see the screen, so the model gets no frames.",
+        "Casper cannot see the screen, so the model gets no frames.",
     ),
-    "Accessibility": ("Privacy_Accessibility", "Accessibility", "Parachute cannot press buttons or type in live mode."),
+    "Accessibility": ("Privacy_Accessibility", "Accessibility", "Casper cannot press buttons or type in live mode."),
     "Input Monitoring": (
         "Privacy_ListenEvent",
         "Input Monitoring",
@@ -631,7 +631,7 @@ def doctor_notes(cfg: Config) -> list[str]:
         vendor = _key_vendor(cfg.decider) or "openai"
         env = (cfg.key_envs.get(vendor) or [KEY_ENV_FOR.get(vendor, "OPENAI_API_KEY")])[0]
         notes.append(
-            f"The safety checker {cfg.decider} has no key, so Parachute uses the offline 'local' checker. "
+            f"The safety checker {cfg.decider} has no key, so Casper uses the offline 'local' checker. "
             f"That works; set {env} for a smarter one."
         )
     return notes
@@ -728,10 +728,10 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     if not codex:
         if chatgpt.ownership_issue():
             line = "Codex CLI lookup skipped (file ownership checks unavailable on this platform)"
-            fix = "Parachute cannot verify Codex CLI file ownership. Choose another provider."
+            fix = "Casper cannot verify Codex CLI file ownership. Choose another provider."
             return line, fix if selected else None
         return (
-            "Codex CLI not found (optional: lets Parachute use your ChatGPT plan, provider chatgpt:)",
+            "Codex CLI not found (optional: lets Casper use your ChatGPT plan, provider chatgpt:)",
             chatgpt.INSTALL_HINT if selected else None,
         )
     state = (status or chatgpt.login_status)(codex)
@@ -1063,7 +1063,7 @@ async def _run_async(args, cfg: Config) -> int:
             except VoiceDecisionFailed:
                 out(
                     "voice decision failed. Speech was transcribed, but the model could not tell "
-                    "whether you were addressing Parachute. Check --decider and try again."
+                    "whether you were addressing Casper. Check --decider and try again."
                 )
                 return 3
             except Exception as exc:
@@ -1189,7 +1189,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
                 warned_stt = True
             if not warned_decision and pipe.had_final_decision_failure:
                 out(
-                    "voice decision failed. Parachute could not tell if you were addressing it. "
+                    "voice decision failed. Casper could not tell if you were addressing it. "
                     "Check --decider. Still listening."
                 )
                 warned_decision = True
@@ -1430,7 +1430,7 @@ def cmd_models(args) -> int:
         caps = ",".join(c for c, on in (("images", m.vision), ("tools", m.tools)) if on) or "-"
         print(f"  {cat.vendor}:{m.id:<48} {caps:<13}{mark}")
     if not args.vision or not args.tools:
-        print(f"Parachute needs both: freefall models --provider {cat.vendor} --vision --tools")
+        print(f"Casper needs both: freefall models --provider {cat.vendor} --vision --tools")
     return 0
 
 
@@ -1745,7 +1745,7 @@ def serve_notes(cfg: Config) -> list[str]:
         elif sys.platform == "win32":
             notes.append(
                 f"model {cfg.provider} needs {env}, which is not set. Tasks will fail until you add "
-                f"{env} to your user environment variables and restart both the brain and Parachute, "
+                f"{env} to your user environment variables and restart both the brain and Casper, "
                 "or pick another model."
             )
         else:

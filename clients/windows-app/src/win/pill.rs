@@ -43,9 +43,9 @@ const FORM: Form = Form {
     at_once: &[],
     with: &[],
 };
-const TITLE: &str = "Parachute asks before it does this";
+const TITLE: &str = "Casper asks before it does this";
 /// The window's name while it asks nothing.
-const NAME: PCWSTR = w!("Parachute asks");
+const NAME: PCWSTR = w!("Casper asks");
 
 /// The two painted buttons, on the page.
 const YES: i32 = 1;

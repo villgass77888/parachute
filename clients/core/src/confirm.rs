@@ -13,6 +13,11 @@ const WAIT_MAX: Duration = Duration::from_secs(10);
 /// A yes this soon was meant for something else: a click or a key already on
 /// its way when the question appeared.
 pub const SETTLE: Duration = Duration::from_millis(500);
+/// In drive mode a yes goes out once the user's hands have rested this long,
+/// so that a hand on its way from the button is no takeover of what it allowed.
+pub const REST: Duration = Duration::from_millis(300);
+/// Then at the latest, resting or not.
+pub const REST_MAX: Duration = Duration::from_millis(1500);
 /// The brain gives up after 60 s and ignores a later reply.
 const HOLD_MAX: Duration = Duration::from_secs(55);
 
@@ -55,6 +60,10 @@ pub(crate) struct Pending {
     last: Instant,
     /// The time left when the countdown was paused.
     paused: Option<Duration>,
+    /// The user said yes then, and it has not gone out yet.
+    yes: Option<Instant>,
+    /// They last moved, pressed or let go of something then.
+    moved: Instant,
 }
 
 impl Pending {
@@ -72,6 +81,8 @@ impl Pending {
             until: now + wait,
             last: now + longest,
             paused: None,
+            yes: None,
+            moved: now,
         }
     }
 
@@ -81,11 +92,32 @@ impl Pending {
 
     /// When it closes by itself.
     pub fn deadline(&self) -> Instant {
-        if self.paused.is_some() { self.last } else { self.until }
+        if self.paused.is_some() || self.yes.is_some() {
+            self.last
+        } else {
+            self.until
+        }
     }
 
     pub fn takes_a_yes(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.arrived) >= SETTLE && now < self.deadline()
+    }
+
+    /// A yes that counts, kept until the hands rest. The first one stays.
+    pub fn say_yes(&mut self, now: Instant) {
+        if self.yes.is_none() {
+            (self.yes, self.moved) = (Some(now), now);
+        }
+    }
+
+    /// The user did something.
+    pub fn moved(&mut self, now: Instant) {
+        self.moved = now;
+    }
+
+    /// When a kept yes goes out, if nothing more happens. None: there is none.
+    pub fn yes_goes(&self) -> Option<Instant> {
+        self.yes.map(|yes| (self.moved + REST).min(yes + REST_MAX))
     }
 
     /// Pause the countdown, or carry on with the time that was left.
@@ -142,6 +174,23 @@ mod tests {
         assert!(p.takes_a_yes(t + SETTLE));
         assert!(p.takes_a_yes(t + Duration::from_millis(2999)));
         assert!(!p.takes_a_yes(t + s(3)));
+    }
+
+    #[test]
+    fn a_kept_yes_goes_when_the_hands_rest_and_never_later_than_its_limit() {
+        let ms = Duration::from_millis;
+        let (mut p, t) = ask(60.0, s(3));
+        assert_eq!(p.yes_goes(), None);
+        p.moved(t + s(1));
+        let yes = t + ms(2900);
+        p.say_yes(yes);
+        assert_eq!(p.yes_goes(), Some(yes + REST));
+        assert_eq!(p.deadline(), t + s(55), "it came in time: the countdown is over");
+        p.moved(yes + ms(200));
+        assert_eq!(p.yes_goes(), Some(yes + ms(500)));
+        p.say_yes(yes + ms(400));
+        p.moved(yes + ms(1400));
+        assert_eq!(p.yes_goes(), Some(yes + REST_MAX));
     }
 
     #[test]

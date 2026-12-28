@@ -22,6 +22,7 @@ use windows::core::{PCWSTR, w};
 
 use super::app::window_icons;
 use super::controls::{Told, told};
+use super::ghost;
 use super::mark::Levels;
 use super::sheet::{Form, STYLE, Sheet};
 use super::tray::Icon;
@@ -97,7 +98,7 @@ pub fn register() -> Result<(), String> {
 pub fn create(host: Host) -> Result<(), String> {
     let window = window::create(&Spec {
         class: WINDOW_CLASS,
-        title: w!("Parachute"),
+        title: w!("Casper"),
         style: STYLE,
         ex_style: WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
         rect: [0; 4],
@@ -183,13 +184,27 @@ pub fn leave(sent: &str, hide: bool) {
     }
     open.give_back();
     if hide {
-        open.sheet.window.hide();
+        open.shrink();
     }
 }
 
 pub fn hide() {
     if let Some(open) = current() {
-        open.sheet.window.hide();
+        open.shrink();
+    }
+}
+
+pub fn visible() -> bool {
+    current().is_some_and(|open| open.visible())
+}
+
+/// The ghost has turned into it: now it is seen.
+pub fn uncover() {
+    if let Some(open) = current() {
+        open.sheet.cover(false);
+        if open.visible() {
+            open.sheet.appear();
+        }
     }
 }
 
@@ -284,17 +299,40 @@ impl Open {
             self.refresh(false);
             self.place();
         }
+        // The ghost turns into it. Until then it is there, takes the keyboard
+        // and all, and is only not seen.
+        let covered = !was_there && self.sides().is_some_and(ghost::vanish);
+        self.sheet.cover(covered);
         let there = self.sheet.window.show_as(capturing, quietly);
-        if there && !was_there {
+        if there && !was_there && !covered {
             self.sheet.appear();
         }
+        if !there {
+            self.sheet.cover(false);
+        }
         there
+    }
+
+    fn sides(&self) -> Option<[i32; 4]> {
+        let mut r = RECT::default();
+        // SAFETY: our own window and a valid out pointer.
+        unsafe { GetWindowRect(self.sheet.hwnd(), &mut r) }.ok()?;
+        Some([r.left, r.top, r.right, r.bottom])
+    }
+
+    /// It goes, and the ghost comes out of it.
+    fn shrink(&self) {
+        if self.visible() {
+            ghost::appear(self.sides());
+        }
+        self.sheet.window.hide();
+        self.sheet.cover(false);
     }
 
     /// The user is done with it.
     fn dismiss(&self) {
         self.give_back();
-        self.sheet.window.hide();
+        self.shrink();
     }
 
     /// The screen it is on, or will be on.

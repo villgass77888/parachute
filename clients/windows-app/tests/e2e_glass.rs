@@ -159,6 +159,7 @@ fn a_card_and_its_light_are_in_no_frame_and_the_light_takes_nothing() {
         theme: Theme::Dark,
         calm: false,
         alone: false,
+        tint: 1000,
     };
     surface.frame(|dc| frost.paint(dc, &grain(dc)?)).unwrap();
     show(card.hwnd);

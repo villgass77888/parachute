@@ -2,7 +2,7 @@
 
 Order of checks:
 1. Hard deny rules (dangerous shell text, typing into a terminal like `sudo`,
-   a typed Freefall agent with its checks off, a line that names Parachute's
+   a typed Freefall agent with its checks off, a line that names Casper's
    own settings, consent, memory, notes or saved keys). Typing a Freefall
    command that starts an agent asks.
 2. Always-confirm rules (key combos that delete files, quit an app or close
@@ -822,13 +822,13 @@ def starts_freefall_agent(text: str) -> str | None:
     return found
 
 
-# Parachute's own state: the files that hold the user's yes (settings, accepted
+# Casper's own state: the files that hold the user's yes (settings, accepted
 # recipients), what it remembers, the notes a model follows, and the saved
 # keys. A line that names one of them is refused, because the text that would
 # argue for such an edit can come from a page. Paths are compared segment by
 # segment, folded the way Windows and its shells read them. What this does not
 # see (files picked by clicks, a path built by a script) is in SECURITY.md.
-OWN_STATE_REASON = "names Parachute's own settings, consent, memory, notes or saved keys"
+OWN_STATE_REASON = "names Casper's own settings, consent, memory, notes or saved keys"
 OWN_STATE_TARGET_REASON = "the target " + OWN_STATE_REASON
 # Only A-Z are folded: Windows does not open a file spelled with a dotless i or
 # a full-width letter, except through an old program's ANSI call (not seen).
@@ -879,7 +879,7 @@ def _own_starts(seg: str, name: str) -> bool:
 
 
 def names_own_state(text: str) -> bool:
-    """The text names a file, a folder or a saved key that is Parachute's own."""
+    """The text names a file, a folder or a saved key that is Casper's own."""
     t = _MARKS.sub("", text).translate(_OWN_FOLD)  # marks out; A-Z lowered; / becomes \; " ' ^ ` out
     if _OWN_KEYS in t:
         return True
@@ -893,7 +893,7 @@ def names_own_state(text: str) -> bool:
             return True  # A: Parachute\memory, \settings.json, \consent.json, wherever the folder is
         if any(_own_ends(prev, d) for d in _OWN_DATA_DIRS) and any(_own_starts(seg, n) for n in _OWN_DATA_NAMES):
             return True  # B: .freefall\app-notes.json, \client-consent.json
-        if any(_own_starts(seg, d) for d in _OWN_APP_DIRS):  # C: the whole Parachute folder under AppData
+        if any(_own_starts(seg, d) for d in _OWN_APP_DIRS):  # C: the whole Casper folder under AppData
             p = prev.rstrip(" .")
             if p.endswith(_OWN_ANCHORS) or (p in _OWN_APPDATA_SUBS and i >= 2 and _own_ends(segs[i - 2], "appdata")):
                 return True
@@ -2501,7 +2501,7 @@ class SafetyGate:
             return Verdict("deny", "dangerous shell text")
         agent = starts_freefall_agent(text)
         if agent == "deny":
-            return Verdict("deny", "starts another Parachute agent with its checks off")
+            return Verdict("deny", "starts another Casper agent with its checks off")
         if names_own_state(text):
             return Verdict("deny", OWN_STATE_REASON)
         # After the agent deny: "sc stop WinDefend && freefall run
@@ -2509,7 +2509,7 @@ class SafetyGate:
         if self.platform == "windows" and windows_asks(text):
             return Verdict("confirm", DEFENDER_REASON)
         if agent == "confirm":
-            return Verdict("confirm", "starts another Parachute agent")
+            return Verdict("confirm", "starts another Casper agent")
         # A $'...' anywhere whose escape spells a letter or digit, as in
         # $'\x73'udo, asks, whatever the quoting around it. It catches what
         # the readings above may miss when escape codes spell the command;
@@ -2571,7 +2571,7 @@ class SafetyGate:
         return [el] if el else list(targets)
 
     def own_state_target(self, cmd: Command, under: str, targets: Sequence[dict]) -> bool:
-        """What the line acts on names Parachute's own state: a tab or an
+        """What the line acts on names Casper's own state: a tab or an
         address field with the path in it. Pointing at it is fine."""
         if cmd.verb not in MUTATING and cmd.verb != "release":
             return False

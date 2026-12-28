@@ -8,14 +8,21 @@ use super::{ax, capture, monitor};
 use crate::capability::Capability;
 
 /// Is this program elevated? No when Windows does not say.
-fn administrator() -> bool {
+pub fn administrator() -> bool {
+    // SAFETY: a pseudo handle that needs no closing.
+    elevated(unsafe { GetCurrentProcess() }).unwrap_or(false)
+}
+
+/// Is that process elevated? None: Windows does not say. A process that a
+/// usual one may not ask is one with more rights.
+pub(super) fn elevated(process: HANDLE) -> Option<bool> {
     let mut token = HANDLE::default();
     let mut elevation = TOKEN_ELEVATION::default();
     let mut size = 0;
-    // SAFETY: this process's own token, closed here; a sized out structure.
+    // SAFETY: a token opened and closed here; a sized out structure.
     unsafe {
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
-            return false;
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token).is_err() {
+            return None;
         }
         let known = GetTokenInformation(
             token,
@@ -25,7 +32,7 @@ fn administrator() -> bool {
             &mut size,
         );
         let _ = CloseHandle(token);
-        known.is_ok() && elevation.TokenIsElevated != 0
+        known.ok().map(|()| elevation.TokenIsElevated != 0)
     }
 }
 

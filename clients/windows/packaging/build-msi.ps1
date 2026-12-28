@@ -3,7 +3,7 @@
   Build the Parachute MSI for Windows x64: the app, the terminal client and the bundled brain.
 
 .DESCRIPTION
-  1. cargo build --locked --release of freefall-windows and parachute-app.
+  1. cargo build --locked --release of freefall-windows and casper-app.
   2. The python.org Windows embeddable Python (pinned version and SHA-256
      below). Its python.exe, DLLs and .pyd files are signed by the Python
      Software Foundation, so Windows Smart App Control (signed or reputable
@@ -59,7 +59,7 @@ $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".c
 $PreviousRustFlags = $env:RUSTFLAGS
 try {
   $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
-  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows -p freefall-windows-app --bin freefall-windows --bin parachute-app
+  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows -p freefall-windows-app --bin freefall-windows --bin casper-app
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
@@ -67,14 +67,14 @@ try {
 Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\freefall-windows.exe") -Destination (Join-Path $Stage "bin")
 & $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports (Join-Path $Stage "bin\freefall-windows.exe")
 if ($LASTEXITCODE -ne 0) { throw "the client needs a Visual C++ runtime DLL (see above)" }
-Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\parachute-app.exe") -Destination (Join-Path $Stage "bin")
-$App = Join-Path $Stage "bin\parachute-app.exe"
+Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\casper-app.exe") -Destination (Join-Path $Stage "bin")
+$App = Join-Path $Stage "bin\casper-app.exe"
 & $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports $App
 if ($LASTEXITCODE -ne 0) { throw "the app needs a Visual C++ runtime DLL (see above)" }
 # A development build can be told which Python runs the brain. The installed
 # app runs the bundled one and nothing else.
 if (Select-String -LiteralPath $App -SimpleMatch -Pattern "FREEFALL_DEV_PYTHON" -Quiet) {
-  throw "parachute-app.exe is a development build: it reads FREEFALL_DEV_PYTHON"
+  throw "casper-app.exe is a development build: it reads FREEFALL_DEV_PYTHON"
 }
 
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"

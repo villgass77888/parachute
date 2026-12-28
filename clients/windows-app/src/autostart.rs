@@ -1,4 +1,4 @@
-//! Starting Parachute when the user signs in, pure: the text Windows keeps
+//! Starting Casper when the user signs in, pure: the text Windows keeps
 //! and what to do about it. `win::autostart` reads and writes it.
 
 use std::path::Path;
@@ -12,18 +12,18 @@ pub fn line(program: &Path) -> Result<String, String> {
     let path = program
         .to_str()
         .filter(|p| !p.contains('"') && program.is_absolute())
-        .ok_or("the folder Parachute is in has a name Windows cannot start it from")?;
+        .ok_or("the folder Casper is in has a name Windows cannot start it from")?;
     let line = format!("\"{path}\" --tray");
     match line.encode_utf16().count() {
         n if n <= LONGEST => Ok(line),
-        _ => Err("the folder Parachute is in has too long a name to start it at sign-in".into()),
+        _ => Err("the folder Casper is in has too long a name to start it at sign-in".into()),
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fix {
     Nothing,
-    /// Parachute was moved or updated: keep this line instead.
+    /// Casper was moved or updated: keep this line instead.
     Write(String),
     /// Someone removed the line, so the setting is off too.
     TurnOff,

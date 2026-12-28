@@ -209,7 +209,7 @@ impl<T: Transport> Client<T> {
             }
             _ => (map, None),
         };
-        // An answer is read in Parachute's own window and covers nothing.
+        // An answer is read in Casper's own window and covers nothing.
         let fields = match drawing.shape {
             Shape::Answer => Some(Vec::new()),
             _ => self.secure_fields(),
@@ -267,7 +267,7 @@ impl<T: Transport> Client<T> {
         overlay.remove(&added.gone);
         overlay.show(&item);
         if item.drawing.shape == Shape::Answer {
-            // Read in Parachute's own window, never on the screen.
+            // Read in Casper's own window, never on the screen.
             self.pointed.extend(item.drawing.text.as_deref().map(plain));
         }
         Ok(())

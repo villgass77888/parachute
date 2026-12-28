@@ -59,6 +59,8 @@ $env:CARGO_TARGET_DIR = "C:\ft"
 | Act, drive | `SendInput`, every record tagged `EVENT_TAG` in `dwExtraInfo`; typed text goes one character per call with a 15 ms pause at every length (one burst lost and repeated characters in Windows 11 Notepad, and squeezing long lines down to 6 ms still corrupted 2,000-character runs, public #939); the brain refuses a Drive `type` line over 1,000 characters (about 15 s) and tells the model to split it; before each character after the first, a user key or button press, a scroll, lost hooks, a held modifier or another window in front stops the line and lets go of held keys; refused while the user holds left or right Shift, Ctrl, Alt or Win (keys the agent holds itself are left out); in Private mode every point and press must be on the target's window and keys go out only while it is in front; punctuation through `VkKeyScanExW` on the foreground layout | `keys.rs` (`drive`, `pace_typing`, `modifier_guard`, `require_on_target`) |
 | Held keys and buttons | what the agent holds (`hold control`, `hold mouse`) is tracked and let go of on Esc twice, takeover, `release all`, a `SendInput` that Windows cuts short (including a character left half typed) and exit; `computer.input.nack` lists what was released; `win::input::emergency_release` lets go from any thread | core `plan::Held`, `Input::release_all`; `keys.rs` (`Down`) |
 | Parachute's own windows | never a Private-mode target; no click, scroll or key goes to a window of this process, in background or drive (`off_target_window: a Parachute window`) | `winlist.rs` (`find_target_in`), `keys.rs` (`refuse_own_windows`) |
+| Windows drive keeps out of | no pointer, click, scroll or key goes to a password manager's window, and drive does nothing while a window that runs as administrator is in front (Esc may not reach the hooks there), or one Windows will not name; letting go of held keys always works. Not asked when this program is itself an administrator, except for password managers | `keys.rs` (`refuse_barred`), `win/probe.rs` (`barred`) |
+| A yes in drive mode | kept until no user input came for 300 ms, at most 1.5 s, then sent; until then Esc, a no and a stop win. The takeover rule is the same | core `confirm.rs` (`REST`), `session.rs` (`send_kept_yes`) |
 | Many sessions in one process | `win::Runtime`; `CoIncrementMTAUsage` keeps COM alive for the life of the process: without it, the process crashes when the thread of its only session ends after a capture | `win/mod.rs` |
 | Esc twice, takeover | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` on their own thread, never swallowing input; the session polls them between brain messages and before every command; each session has hooks of its own, off again when it ends, and does not open without them; if the hook thread ends for any reason the session stops as if Esc was pressed twice; before its first drive input a session sends one tagged move to the pixel the pointer is on, and stops the same way unless the hooks report it within 200 ms (Windows can drop a slow hook without telling) | `hooks.rs`, core `safety.rs`, `session.rs` (`poll_user`) |
 
@@ -73,11 +75,12 @@ non-elevated process's hooks. Click a normal window first, or close the
 terminal running `freefall-windows`. The client says so before the first frame.
 
 Drive mode needs a consent UI the headless binary does not have, so
-`freefall-windows` refuses `--mode drive` today (TODO in
-`clients/core/src/runner.rs`). The drive fixes above are tested with fakes on
+`freefall-windows` refuses `--mode drive` (`clients/core/src/runner.rs`). The app
+offers it once it is allowed under Settings, Safety: for one shared app, and with a
+second yes for the whole shared screen. The drive fixes above are tested with fakes on
 any OS and, on the Windows runner, by `tests/e2e_windows.rs`. They ran on a real
 desktop on 25 December 2026 (`clients/windows-app/tests/drive.rs`): the results,
-and what is still open, are in `docs/windows-progress.md`, PR 25.
+and the two checks made by hand on 28 December, are in `docs/windows-progress.md`.
 
 The session sends `platform: "windows"` in `session.create`, so the brain plans
 ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms
@@ -134,7 +137,7 @@ particular apps, Windows versions and display configurations.
 ## Packaging
 
 `packaging/build-msi.ps1` builds `Parachute-<version>-x64.msi` (WiX 5, pinned):
-the app `parachute-app.exe` and the terminal client in `bin\` (added to PATH),
+the app `casper-app.exe` and the terminal client in `bin\` (added to PATH),
 the python.org Windows embeddable Python in `brain\python\` (version and
 SHA-256 pinned in the script), the brain and its dependencies next to it,
 `freefall-brain.cmd` to start it on loopback, and `freefall.cmd`, which asks

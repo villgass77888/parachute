@@ -4,7 +4,7 @@
 
 use std::ffi::c_void;
 
-use freefall_client_core::privacy::{ProcessProbe, TargetBinding, WindowInfo};
+use freefall_client_core::privacy::{ProcessProbe, TargetBinding, WindowInfo, is_password_manager};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::System::Threading::{
@@ -18,6 +18,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PWSTR};
 
+use super::capability::elevated;
+use crate::keys::Barred;
 use crate::winlist::{self, RawWindow};
 
 struct Process(HANDLE);
@@ -101,6 +103,32 @@ unsafe extern "system" fn collect(h: HWND, lparam: LPARAM) -> BOOL {
     BOOL(1)
 }
 
+/// Why Drive keeps away from the window `h` is part of. None: it need not.
+/// `administrator`: this program is one itself, so nothing is above it.
+pub fn barred(h: HWND, administrator: bool) -> Option<Barred> {
+    // SAFETY: a plain query; a stale handle has no root.
+    let root = unsafe { GetAncestor(h, GA_ROOT) };
+    if root.is_invalid() {
+        return Some(Barred::Unknown);
+    }
+    let pid = owner_of(root).0;
+    let Some(exe) = image_path(pid) else {
+        return Some(Barred::Unknown);
+    };
+    if is_password_manager(&exe, &title(root.0 as isize)) {
+        return Some(Barred::PasswordManager);
+    }
+    if administrator {
+        return None;
+    }
+    match open(pid).map(|p| elevated(p.0)) {
+        Some(Some(false)) => None,
+        // Its rights may not be asked for: they are higher.
+        Some(_) => Some(Barred::Administrator),
+        None => Some(Barred::Unknown),
+    }
+}
+
 /// Every top-level window, topmost first.
 pub fn raw_windows() -> Vec<RawWindow> {
     let mut hwnds: Vec<HWND> = Vec::new();
@@ -159,7 +187,7 @@ pub fn owner_of(h: HWND) -> (u32, isize) {
 }
 
 /// The user sees a window of `target` at every one of these places (global
-/// physical pixels), and no window over it, Parachute's own included. Windows
+/// physical pixels), and no window over it, Casper's own included. Windows
 /// that clicks pass through do not count.
 pub fn shows(target: TargetBinding, places: &[(f64, f64)]) -> bool {
     let owner_at = |(x, y): (f64, f64)| {

@@ -1856,3 +1856,135 @@ fifth and last part of `docs/windows-flow-motion-plan.md`.
 
 **Not tried:** battery saver, remote desktop and high contrast for real (the rule for each is a
 test), a graphics card that goes away while it flows, a screen faster than 60 Hz.
+
+## 26 December 2026: Casper
+
+Renamed from Parachute, on the owner's word. Folders, saved keys, the registry
+value and window classes keep their old names.
+
+- **Glass.** `src/win/frost.rs`: Windows' own blurred backdrop in a
+  click-through window under the card. The card lets it through (dark 66 %,
+  light 62 %, guarded pages 93 %). The edge light drifts slowly at rest, and
+  not at all on guarded pages.
+- **Ghost.** `src/ghost.rs` (shape, movement) and `src/win/ghost.rs` (windows).
+  A hidden box turns into it and it turns back into the box. It acts out what
+  the agent does. A click on it only opens the box; it can give no yes. It is
+  left out of captures.
+- **Found while looking at it.** A power of a number just under zero left the
+  ghost without a body; the timer held a lock while it painted and the shape
+  change crashed. Both mended, the first with a test.
+
+Not looked at yet: text on glass over bright windows, speed and battery,
+125/150 % scaling and a second monitor, the no-animations setting, the ghost
+over a place the agent wants to click, the MSI's names, a way to hide the ghost.
+
+**Later the same day**
+
+- **PR 27, Drive.** The owner said yes. Drive can be picked in the box and the
+  menu once it is allowed under Settings, Safety, for one shared app (D12).
+  The full screen is still not driven: check 8 of PR 25 let only 4 to 6 of 10
+  approved lines run. Nothing else of the rules changed. **Still open, with the
+  owner at the PC: check 4 (a UAC prompt during typing) and ten real
+  approvals.** Do them before this is merged.
+- **Ghost mode** is the new name of Background on the screen. The wire keeps
+  `background`.
+- **One key is enough.** When a key is saved and the other company that was
+  picked has none, the company with the key thinks and checks. No Google model
+  has passed our safety checks on the direct route, so the user picks one.
+- **Light.** The glow round the box ends after about 12 units. Inside the glass
+  slow, soft light sits in the corners only, up to 130 units from them (the
+  owner found it too much all over the box); the sides keep a thin thread. A
+  test holds the middle clear, words at 7:1 and quiet words at 4.5:1.
+- **Not built:** several tasks at the same time. The arrows of the ghost fly in
+  threes, but the agent still does one step after the other. That needs a plan.
+
+## 28 December 2026: ten approvals by hand
+
+- **Check 8 of PR 25 with a real hand, one app: 8 of 10 approved lines ran**
+  (`by_hand_ten_approvals` in `tests/drive.rs`). The other two ended with
+  `interrupted: user input while typing`: the hand still moved, and that counts
+  as a takeover, as it should. The clicks came fast, five of them within 0.4 s
+  of the question. The rule was not changed. To wait until the hand rests
+  before an approved line runs would need a plan of its own.
+- **Check 4, a UAC prompt during typing: passed.** The prompt came on the
+  secure desktop after 25 of 1200 characters, with Shift held, and was answered
+  with No. The line ended with `off_target_window`, no later line ran, and Shift
+  and the mouse button were up right after the lines and after the prompt
+  (`by_hand_an_administrator_prompt_cuts_the_typing_short`).
+- With this, both checks that PR 27 waited for have been made.
+- **Desktop tests of the glass, the light, the box and Models: 19 of 19.** Two
+  still expected no movement at rest and now know the slow light in the
+  corners, which paints 32 pictures a second at rest. Not measured: what that
+  costs on battery.
+
+**Later the same day: the ghost, after the owner's sketches**
+
+- **At rest it peeks in from the side of the screen**, lying on its side, with
+  its fingers on the edge. Its eyes follow the pointer. Now and then it leans in,
+  drums its fingers or hides. It can be dragged along either side.
+- **While the agent uses mouse or keyboard** it comes out in the lower corner and
+  types on a small keyboard, and stays there between two steps.
+- **The pointer on it tickles:** it giggles. **A click** makes it silly for
+  0.42 s, then the box opens; a second click opens it at once, and with a
+  question or a task open it never waits.
+- It is smaller, and its light falls off like that of a planet: rose, violet, blue.
+- New icons in the same shape, glass on nothing.
+- The next work, Drive on the whole screen, has its plan in
+  `docs/windows-whole-screen-plan.md`. It waits for the owner's decisions there.
+
+**Drive on the whole screen (W1 of `docs/windows-whole-screen-plan.md`)**
+
+- **The owner decided O1, O2 and O3: yes.** O4 (ignore input from just before a
+  line arrived) is not built. O5 and O6 are open.
+- **A second yes.** `drive_screen_consent`, off, is given on its own page under
+  Safety, only on top of the first one, and goes when the first one goes. Ghost
+  mode stays in one app.
+- **A yes waits for the hand.** In drive mode it goes out once no user input came
+  for 300 ms, at the latest after 1.5 s. Until then Esc, a no and a stop win. The
+  takeover rule was not touched.
+- **Off limits** in both scopes: windows of password managers, and everything
+  while a program that runs as administrator is in front, or one Windows will not
+  name. With no window in front for 200 ms Drive refuses too: click any window.
+- **The log names what took over** (a key, a mouse button, the pointer, the
+  wheel, Esc), never which key.
+- **Measured with a played hand: 40 of 40 approved lines ran,** 10 of 10 for each
+  scope and hand. A yes waited 0.8 s at most while the hand left, 0.3 s when it
+  rested.
+- **Not checked:** the ten approvals with a real hand
+  (`by_hand_ten_approvals`, `by_hand_ten_approvals_on_the_whole_screen`), a real
+  password manager or administrator window, a real task with a model.
+- **On the desktop:** Drive 8 of 8, the app 19 of 19. Two app tests looked too early
+  (a control before it was locked, Send while the box still left the ghost) and
+  wait now.
+
+**Blue light and a Casper in three dimensions**
+
+- **The owner asked for one blue light, like Gemini's.** Every glow takes its
+  colours from `glass.*.aurora`, `pools`, `rim` and `wave` in `tokens.json`, and
+  all of them are blue now, from deep to icy. Colours that mean something stay:
+  the main button is emerald, waiting is amber, stopped is red.
+- **Casper is painted by a shader** (`shaders/ghost.hlsl`), as a body in space:
+  soft cloth with folds, hands with fingers, glossy eyes, white skin that mirrors
+  blue. He turns his head to the pointer. Blue flames rise round him and fade out
+  110 units away. What flies round him (stars, arrows, rings) is still Direct2D.
+- **Picked up, he comes out whole** and swings below the pointer. Let go, he
+  glides on a spring to the nearer side, or to the one he was thrown at, and
+  peeks in again (`ghost::Flight`; `tests/e2e_ghost.rs`).
+- **The icons are the same Casper.** `tests/ghost_picture.rs` paints him,
+  `make_icons.py` makes every icon, the logos and the mark in the windows of it.
+- **Cost:** about 0.4 ms a picture on the graphics card here at 200 %, and 70 ms
+  without one, where he is painted four times a second at most.
+- Tests that named the old colours name blue now. Those for readable words are
+  unchanged and pass.
+- **On the desktop:** 46 tests, all pass. Two in `e2e_motion.rs` still wanted a window
+  at rest to paint nothing, from before the slow light in its corners; they allow
+  that light now, below 40 pictures a second, as `e2e_aurora.rs` does.
+
+**Casper after the owner's picture**
+
+- **A cloth over a round head:** long folds, a wavy hem he is hollow under, sleeves
+  that end in mittens, two dark shiny eyes and pink cheeks. White with lilac
+  shadows and a blue reflection. At rest he has no mouth.
+- **About three quarters solid,** and more at his edge and in his face. Half of his
+  own light shines in him too, so he glows over something dark.
+- **The light round him** is wider and softer. The icons wait for the owner's own.

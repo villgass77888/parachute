@@ -39,10 +39,10 @@ pub struct Screen {
 
 /// The number of a step sits on a disc of this size.
 pub const BADGE: f64 = 26.0;
-/// Every drawn word starts with the mark of Parachute, so that none passes for
+/// Every drawn word starts with the mark of Casper, so that none passes for
 /// another app's. Its width with the gap after it.
 pub const MARK: f64 = 18.0;
-/// The line that says "Parachute" on a card.
+/// The line that says "Casper" on a card.
 pub const CARD_HEADER: f64 = 20.0;
 /// Left and right of a card's text, and above and below it.
 pub const CARD_PADDING: At = (14.0, 11.0);
@@ -101,7 +101,7 @@ pub fn place(
     words: &dyn TextMeasure,
 ) -> Option<Placed> {
     if d.shape == Shape::Answer {
-        // It is read in Parachute's own window, not over the app.
+        // It is read in Casper's own window, not over the app.
         let nowhere = Placed {
             rect: [0.0; 4],
             points: Vec::new(),

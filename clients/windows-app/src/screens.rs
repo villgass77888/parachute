@@ -10,7 +10,7 @@ use crate::settings;
 pub struct Shared {
     /// Its device path; empty when Windows names no screen.
     pub path: String,
-    /// As in "Parachute sees {name}".
+    /// As in "Casper sees {name}".
     pub name: String,
 }
 

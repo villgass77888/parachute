@@ -175,7 +175,7 @@ pub fn open(host: Host) -> Result<(), String> {
     }
     let window = window::create(&Spec {
         class: SETTINGS_CLASS,
-        title: w!("Parachute settings"),
+        title: w!("Casper settings"),
         style: STYLE,
         ex_style: WS_EX_NOREDIRECTIONBITMAP,
         rect: [0; 4],
@@ -267,7 +267,8 @@ pub fn look_again() {
 
 /// Light runs round its edge; for the tests.
 pub fn flowing() -> bool {
-    current().is_some_and(|open| open.sheet.flowing())
+    // The slow light of a window at rest does not count.
+    current().is_some_and(|open| open.sheet.flowing() && !open.sheet.resting())
 }
 
 pub fn close() {
@@ -792,12 +793,23 @@ impl Open {
                 return focus;
             }
         }
-        if self.entering.get().is_some() {
+        if let Some(row) = self.entering.get() {
             let use_it = self.with_view(&(self.host.settings)(), None, |view| view.used_with_its_key());
             if !self.save_key() {
                 return Some(ENTRY);
             }
             self.seen.replace(self.look(&(self.host.settings)()));
+            // One key is enough: who was picked and has none makes room.
+            let mut use_it = use_it;
+            if let Some(other) = self.missing().first().copied().filter(|_| !self.seen.borrow().0) {
+                let settings = (self.host.settings)();
+                self.form
+                    .borrow_mut()
+                    .on_one_key(keys()[row].1, keys()[other].1, &settings);
+                self.seen.replace(self.look(&settings));
+                use_it = self.missing().is_empty() && !self.failed();
+                how.refill = true;
+            }
             let chip = models_page::chip_of(&self.form.borrow());
             if use_it && matches!(self.next(), Next::Use { .. }) {
                 if !self.save_model()
@@ -809,6 +821,9 @@ impl Open {
                 let label = keys()[*other].0;
                 let note = format!("The key is saved. The {label} key is still missing.");
                 self.note.replace(Some((Said::Waiting, note)));
+            } else if let Next::Not(_) = self.next() {
+                self.note
+                    .replace(Some((Said::Waiting, "The key is saved. Now pick a model.".into())));
             }
             return Some(chip);
         }
@@ -974,7 +989,7 @@ impl Open {
         let name = TABS.iter().find(|t| t.0 == tab).map_or("", |t| t.2);
         // SAFETY: our own window and a string that outlives the call.
         unsafe {
-            let title = HSTRING::from(format!("Parachute settings: {name}"));
+            let title = HSTRING::from(format!("Casper settings: {name}"));
             let _ = SetWindowTextW(self.sheet.hwnd(), &title);
         }
     }
@@ -1251,12 +1266,12 @@ impl Open {
                 Self::voice_off(&mut s);
                 Self::memory_off(&mut s);
                 let result = (self.host.save)(s).and_then(|()| (self.host.forget)());
-                self.say(result.map(|()| "Forgotten. Parachute asks again before anything is sent.".into()));
+                self.say(result.map(|()| "Forgotten. Casper asks again before anything is sent.".into()));
             }
             WAIT_LESS => self.change(|s| s.confirm_wait_s = wait(s.confirm_wait_s, -1)),
             WAIT_MORE => self.change(|s| s.confirm_wait_s = wait(s.confirm_wait_s, 1)),
             DRIVE if (self.host.settings)().drive_consent => self.change(|s| {
-                s.drive_consent = false;
+                (s.drive_consent, s.drive_screen_consent) = (false, false);
                 if s.mode == Mode::Drive {
                     s.mode = Mode::DryRun;
                 }
@@ -1277,6 +1292,30 @@ impl Open {
                 self.over.take();
                 self.change(|s| s.drive_consent = true);
                 focus = Some(DRIVE);
+            }
+            DRIVE_SCREEN if (self.host.settings)().drive_screen_consent => self.change(|s| {
+                s.drive_screen_consent = false;
+                if s.mode == Mode::Drive && s.capture == Capture::Screen {
+                    s.mode = Mode::DryRun;
+                }
+            }),
+            DRIVE_SCREEN if !(self.host.settings)().drive_consent => {}
+            DRIVE_SCREEN => {
+                self.show_over(Over::DriveScreen);
+                focus = Some(DRIVE_SCREEN_NO);
+            }
+            DRIVE_SCREEN_NO => {
+                self.over.take();
+                focus = Some(DRIVE_SCREEN);
+            }
+            DRIVE_SCREEN_YES => {
+                if !self.settled() || !self.is_over(&Over::DriveScreen) {
+                    return;
+                }
+                self.over.take();
+                // On top of the first yes, never in place of it.
+                self.change(|s| s.drive_screen_consent = s.drive_consent);
+                focus = Some(DRIVE_SCREEN);
             }
             SHORTCUTS => {
                 if self.save_shortcuts() {
@@ -1484,7 +1523,7 @@ impl Open {
                     Some(Row::New) => {
                         let result = (self.host.act)(Act::Add(typed));
                         let done = result.is_ok();
-                        self.say(result.map(|()| "Parachute remembers that.".into()));
+                        self.say(result.map(|()| "Casper remembers that.".into()));
                         (done, Some(ADD))
                     }
                     Some(Row::Edit(id)) => {
@@ -1561,7 +1600,7 @@ impl Open {
                     return;
                 }
                 let result = (self.host.erase)();
-                self.say(result.map(|()| "Everything Parachute learned is forgotten.".into()));
+                self.say(result.map(|()| "Everything Casper learned is forgotten.".into()));
             }
             _ => {}
         }
@@ -1608,6 +1647,7 @@ impl Open {
             Some(Over::Entries) if self.row.get().is_some() => self.post(WORDS_LEAVE),
             Some(Over::LeftOut) if self.row.get().is_some() => self.post(OUT_NO),
             Some(Over::Drive) => self.post(DRIVE_NO),
+            Some(Over::DriveScreen) => self.post(DRIVE_SCREEN_NO),
             Some(Over::Microphone(_)) => self.post(VOICE_NO),
             Some(Over::Memory(_)) => self.post(MEMORY_NO),
             Some(Over::Learning) => self.post(LEARN_NO),

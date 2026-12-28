@@ -1,4 +1,4 @@
-"""The gate refuses lines that name Parachute's own files and saved keys.
+"""The gate refuses lines that name Casper's own files and saved keys.
 
 An agent that can type can edit a file: the settings that hold the Drive
 consent, the list of accepted recipients, the user's memory, the notes a model
@@ -164,7 +164,7 @@ def test_a_click_on_what_lies_there_is_refused():
     "allowed, twin",
     [
         ("I packed my parachute. The memory of that jump stays with me.", "look in parachute\\memory"),
-        ("Where are the Parachute settings?", "Where is Parachute\\settings.json?"),
+        ("Where are the Casper settings?", "Where is Parachute\\settings.json?"),
         (r"C:\ff\clients\core\src\memory\file.rs", r"C:\parachute\memory\file.rs"),
         (r"%APPDATA%\Code\User\settings.json", r"%APPDATA%\Parachute\settings.json"),
     ],

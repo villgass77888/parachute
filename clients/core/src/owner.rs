@@ -144,15 +144,15 @@ fn free_place(asked: SocketAddr, found: Listener, probe: &dyn Fn(SocketAddr) -> 
                 moved: None,
             });
         }
-        Listener::Freefall => "a Parachute brain this app did not start",
-        Listener::Other => "another program (not a Parachute brain)",
+        Listener::Freefall => "a Casper brain this app did not start",
+        Listener::Other => "another program (not a Casper brain)",
     };
     let last = asked.port().saturating_add(MORE_PORTS);
     for port in asked.port().saturating_add(1)..=last {
         let addr = SocketAddr::new(asked.ip(), port);
         if probe(addr) == Listener::Nothing {
             let moved = format!(
-                "Port {} is used by {holder}, so Parachute's brain listens on {port} this time.",
+                "Port {} is used by {holder}, so Casper's brain listens on {port} this time.",
                 asked.port()
             );
             return Ok(Place::Start {
@@ -169,7 +169,7 @@ fn free_place(asked: SocketAddr, found: Listener, probe: &dyn Fn(SocketAddr) -> 
     };
     Err(format!(
         "Port {p} is used by {holder}, and ports {} to {last} are taken too. \
-         Close the program using port {p} (see which one with: {which}), then start Parachute again.",
+         Close the program using port {p} (see which one with: {which}), then start Casper again.",
         p.saturating_add(1)
     ))
 }
@@ -370,7 +370,7 @@ mod tests {
                 moved: Some(note),
             }) => {
                 assert_eq!(a, addr(8766));
-                assert!(note.contains("a Parachute brain this app did not start"), "{note}");
+                assert!(note.contains("a Casper brain this app did not start"), "{note}");
             }
             other => panic!("{other:?}"),
         }

@@ -1,8 +1,8 @@
-//! What Parachute remembers for the user: facts and preferences they stated,
+//! What Casper remembers for the user: facts and preferences they stated,
 //! shortcuts that worked, requests and how they ended, and what went wrong
 //! (docs/windows-voice-memory-plan.md, section 4).
 //!
-//! It is data, never authority: nothing here is asked before Parachute acts.
+//! It is data, never authority: nothing here is asked before Casper acts.
 //! This part only holds, checks and chooses. The app reads and writes the
 //! file, and only the app calls it: no message from the brain reaches it.
 
@@ -34,8 +34,7 @@ pub struct Memory {
 pub type Refused = &'static str;
 
 const EMPTY: Refused = "There is nothing to remember in that.";
-const SECRET: Refused =
-    "That looks like a password, a key or a number to keep private. Parachute does not remember it.";
+const SECRET: Refused = "That looks like a password, a key or a number to keep private. Casper does not remember it.";
 const FULL: Refused = "This part of the memory is full of pinned entries. Unpin or delete one first.";
 const GONE: Refused = "That entry is no longer there.";
 
@@ -122,7 +121,7 @@ impl Memory {
         Ok(())
     }
 
-    /// The user saw what was changed outside Parachute, and wants it.
+    /// The user saw what was changed outside Casper, and wants it.
     pub fn approve(&mut self, id: u64) -> Result<(), Refused> {
         self.find(id)?.outside = false;
         Ok(())

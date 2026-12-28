@@ -36,7 +36,7 @@ pub fn without_keys(words: String, keys: &impl SecretStore) -> String {
     });
     match all {
         Ok(all) => scrub(words, &all.iter().map(Secret::expose).collect::<Vec<_>>()),
-        Err(_) => "Something went wrong. The log of Parachute's brain says more.".into(),
+        Err(_) => "Something went wrong. The log of Casper's brain says more.".into(),
     }
 }
 

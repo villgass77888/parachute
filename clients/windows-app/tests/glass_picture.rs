@@ -45,6 +45,7 @@ fn card(d: &Devices, theme: Theme, dpi: u32) -> Picture {
         theme,
         calm: false,
         alone: false,
+        tint: 1000,
     };
     Picture::draw(d, (scale(SIZE.0), scale(SIZE.1)), dpi, |dc| card.paint(dc, &grain(dc)?))
 }
@@ -83,8 +84,8 @@ fn a_card_is_lit_from_one_corner() {
             let p = card(&d, theme, 96);
             let green = |[_, g, r, _]: [u8; 4]| i32::from(g) - i32::from(r);
             let (lit, dim) = (green(p.at(40, 30)), green(p.at(p.width - 40, p.height - 30)));
-            // The light card has a white sheen over most of it.
-            let more = if theme == Theme::Dark { 8 } else { 2 };
+            // All of its light is blue; the light card has a white sheen over most of it.
+            let more = if theme == Theme::Dark { 3 } else { 1 };
             assert!(lit >= dim + more, "{theme:?}: {lit} and {dim}");
         }
     }
@@ -117,9 +118,11 @@ fn the_light_is_around_the_card_and_never_on_it() {
                 }
             }
             // What is live only adds light; the shadow is there already.
-            let least = if live { 4 } else { 40 };
-            let there = p.at(reach + 20, reach - 20)[3];
-            assert!(there > least, "{theme:?} live {live}: {there}");
+            let there = p.at(reach + 60, reach - 4)[3];
+            assert!(there > 30, "{theme:?} live {live}: {there}");
+            if live {
+                assert_eq!(p.at(reach + 60, reach - 20)[3], 0, "{theme:?}: it stays close");
+            }
             // It ends before its window does: no straight edge is seen.
             let (right, bottom) = (p.width - 1, p.height - 1);
             let edge = (0..=right).flat_map(|x| [(x, 0), (x, bottom)]);
@@ -135,10 +138,10 @@ fn the_light_is_around_the_card_and_never_on_it() {
 #[test]
 fn the_same_light_is_the_same_each_time_and_half_is_half() {
     for d in devices() {
-        // Above the card, where there is no shadow to speak of.
+        // Close to the card; what is live has no shadow.
         let strength = |half| {
-            let p = light(&d, Theme::Dark, false, half);
-            i32::from(p.at(REACH as usize + 20, REACH as usize - 30)[3])
+            let p = light(&d, Theme::Dark, true, half);
+            i32::from(p.at(REACH as usize + 60, REACH as usize - 4)[3])
         };
         let whole = strength(false);
         for _ in 0..12 {
@@ -185,11 +188,11 @@ fn text_has_the_size_the_design_gives_it() {
         t.button,
         t.button_small,
     ] {
-        let (short, one) = letters.measure("Parachute", kind, 1000).unwrap();
-        let (long, _) = letters.measure("Parachute Parachute", kind, 1000).unwrap();
+        let (short, one) = letters.measure("Casper", kind, 1000).unwrap();
+        let (long, _) = letters.measure("Casper Casper", kind, 1000).unwrap();
         assert_eq!(one, kind.line, "{kind:?}");
         assert!(long > 2 * short - 4, "{kind:?}: {short} and {long}");
-        let wrapped = letters.measure("Parachute Parachute", kind, short + 6).unwrap();
+        let wrapped = letters.measure("Casper Casper", kind, short + 6).unwrap();
         assert_eq!(wrapped.1, 2 * kind.line, "{kind:?}");
         assert_eq!(letters.measure("", kind, 100).unwrap().1, kind.line);
     }

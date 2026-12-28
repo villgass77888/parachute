@@ -244,7 +244,9 @@ fn it_answers_the_pointer_and_comes_to_rest() {
         assert!(!sheet.moving());
         let before = PAINTS.get();
         wait(2000);
-        assert_eq!(PAINTS.get(), before, "nothing is painted at rest");
+        // Only the slow light of a window at rest, as in `e2e_aurora`.
+        let rests = (PAINTS.get() - before) / 2;
+        assert!(sheet.resting() && rests < 40, "{rests} pictures a second at rest");
     }
     assert!(!sheet.lit());
 
@@ -364,7 +366,9 @@ fn only_the_window_touched_last_moves_and_other_timers_keep_time() {
     wait(1000);
     let paints = PAINTS.get();
     let calm = ticks(false);
-    assert_eq!(PAINTS.get(), paints);
+    let rests = (PAINTS.get() - paints) * 2 / 3;
+    assert!(first.resting() && rests < 40, "{rests} pictures a second at rest");
+    let paints = PAINTS.get();
     let busy = ticks(true);
     let frames = PAINTS.get() - paints;
     println!("{calm} ticks at rest, {busy} while it moves, with {frames} frames in 1.5 s");

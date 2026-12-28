@@ -24,10 +24,10 @@ use crate::remember::Remember;
 use crate::secrets::SecretStore;
 use crate::session::{Memo, Report, What};
 use crate::settings::Settings;
-use crate::{NAME, seal};
+use crate::{FOLDER, seal};
 
 const FILE: &str = "memory.json";
-const NEWER: &str = "Your memory file is from a newer Parachute, so it is not used and not changed.";
+const NEWER: &str = "Your memory file is from a newer Casper, so it is not used and not changed.";
 
 /// What the user says so soon after they stopped a request is about that one.
 const SOON: Duration = Duration::from_secs(60);
@@ -66,7 +66,7 @@ pub struct Memories {
     pub entries: Vec<Entry>,
     /// When it was looked at, in seconds since 1970.
     pub now: u64,
-    /// What went with a request last, since Parachute started.
+    /// What went with a request last, since Casper started.
     pub sent: Option<Memo>,
     /// Why the file is not used.
     pub problem: Option<String>,
@@ -136,7 +136,7 @@ pub struct Keeper {
     sent: Option<Memo>,
     /// The request before, if the user stopped it.
     stopped: Option<Stopped>,
-    /// How often a step failed in an app since Parachute started, until it is
+    /// How often a step failed in an app since Casper started, until it is
     /// a lesson.
     failed: HashMap<(String, Step), u32>,
 }
@@ -534,7 +534,7 @@ impl Keeper {
 
 /// Where the memory is, below the user's `%LOCALAPPDATA%`.
 pub fn folder(local_app_data: &Path) -> PathBuf {
-    local_app_data.join(NAME).join("memory")
+    local_app_data.join(FOLDER).join("memory")
 }
 
 #[cfg(test)]

@@ -46,7 +46,7 @@ pub enum Event {
     },
     /// The tray icon was clicked, or its shortcut pressed.
     Activated,
-    /// Someone started Parachute again.
+    /// Someone started Casper again.
     SecondLaunch,
     /// The stop shortcut.
     StopPressed,
@@ -155,7 +155,7 @@ pub enum Effect {
     OpenVoice,
     /// Show the mark, then send [`Event::MarkShown`].
     ShowMark,
-    /// The mark says that Parachute listens now.
+    /// The mark says that Casper listens now.
     MarkListens,
     HideMark,
     /// Its end comes as [`Event::Mic`], whatever happens.
@@ -270,7 +270,7 @@ pub struct Progress {
     pub status: String,
     /// What was heard, when the request was spoken.
     pub heard: Option<String>,
-    /// What Parachute said, a line each.
+    /// What Casper said, a line each.
     pub answer: Vec<String>,
     /// What the user should know.
     pub notes: Vec<String>,
@@ -286,15 +286,14 @@ struct Asked {
 
 /// How the core says that the user's own key or click ended a step.
 const TAKEN_OVER: &str = "interrupted by the user";
-const YOURS: &str = "You used the mouse or the keyboard, so Parachute stopped there.";
+const YOURS: &str = "You used the mouse or the keyboard, so Casper stopped there.";
 const NOT_DRAWN: &str = "Drawing is paused, so nothing was drawn. The menu of the tray icon turns it on again.";
 const NO_MODEL: &str = "Pick a model in Settings first.";
 const BUSY: &str = "A request is still running. Stop it first.";
-const HOLD: &str = "Hold the talk keys while you speak, and wait until the mark says that Parachute listens.";
+const HOLD: &str = "Hold the talk keys while you speak, and wait until the mark says that Casper listens.";
 const SILENCE: &str = "The microphone gave no sound. It may be muted. Nothing was sent.";
-const NO_MARK: &str = "Windows cannot show the mark that says Parachute listens, so the microphone stays closed.";
-const TALK_BRAIN: &str =
-    "Talking works only with the brain that Parachute starts itself. Choose Settings, then General.";
+const NO_MARK: &str = "Windows cannot show the mark that says Casper listens, so the microphone stays closed.";
+const TALK_BRAIN: &str = "Talking works only with the brain that Casper starts itself. Choose Settings, then General.";
 const SAY_AGAIN: &str = "Nothing was done with what you said: that needs your yes first. Then say it again.";
 const KEY_OPEN: &str = "Finish the key in Settings first: nothing runs while a key is typed.";
 
@@ -331,7 +330,7 @@ pub struct Shell {
     settings_open: bool,
     /// A key is being typed or pasted.
     key_field: bool,
-    /// Until Parachute ends, or the user lets it draw again.
+    /// Until Casper ends, or the user lets it draw again.
     drawing_paused: bool,
     /// The one the next request shares, when a full screen is shared.
     screen: Shared,
@@ -907,7 +906,7 @@ impl Shell {
                 };
                 let why = match (approved, end, asked.how) {
                     (true, ..) => None,
-                    (_, End::Answered, Some(How::NotShown)) => Some("Parachute could not show its question"),
+                    (_, End::Answered, Some(How::NotShown)) => Some("Casper could not show its question"),
                     (_, End::Answered | End::Escape, _) => Some("You said no"),
                     (_, End::TimedOut, _) => Some("There was no answer in time"),
                     _ => None,
@@ -998,8 +997,8 @@ impl Shell {
     pub fn menu(&self) -> Vec<Entry> {
         // Windows shows what follows a tab at the right edge, as a shortcut.
         let open = match self.open_key_set {
-            true => format!("Open Parachute\t{}", self.settings.hotkey_open),
-            false => "Open Parachute".to_string(),
+            true => format!("Open Casper\t{}", self.settings.hotkey_open),
+            false => "Open Casper".to_string(),
         };
         let modes = MODES.map(|mode| {
             let label = match mode {
@@ -1093,7 +1092,7 @@ impl Shell {
             state: match &self.task {
                 _ if self.talk == Talk::Opening => "Starting the microphone".into(),
                 _ if hears.is_some() => "Listening".into(),
-                Task::Running { .. } if self.progress.status == "Starting" => "Starting Parachute's brain".into(),
+                Task::Running { .. } if self.progress.status == "Starting" => "Starting Casper's brain".into(),
                 Task::Running { .. } if self.question().is_some() => "Waiting for your answer".into(),
                 Task::Running { text: None, .. } if p.heard.is_none() => "Working out what you said".into(),
                 Task::Running { .. } => "Working on your request".into(),
@@ -1122,6 +1121,7 @@ impl Shell {
                 _ => None,
             },
             no_model: matches!(self.task, Task::None) && self.settings.provider.is_none(),
+            drive: session::no_drive(&self.settings).is_none(),
         }
     }
 
@@ -1131,7 +1131,7 @@ impl Shell {
             Task::Stopping { .. } => "stopping",
             Task::Waiting(_) | Task::None => "ready",
         };
-        let text = format!("Parachute: {state}. {}.", mode_name(self.mode()));
+        let text = format!("Casper: {state}. {}.", mode_name(self.mode()));
         tooltip::shorten(&text, tooltip::MAX_UNITS)
     }
 }
@@ -1139,7 +1139,7 @@ impl Shell {
 pub fn mode_name(mode: Mode) -> &'static str {
     match mode {
         Mode::DryRun => "Dry-run",
-        Mode::Background => "Background",
+        Mode::Background => "Ghost",
         Mode::Guide => "Guide",
         Mode::Drive => "Drive",
     }
@@ -1147,10 +1147,10 @@ pub fn mode_name(mode: Mode) -> &'static str {
 
 pub fn mode_meaning(mode: Mode) -> &'static str {
     match mode {
-        Mode::DryRun => "Parachute only says what it would do. Nothing is clicked or typed.",
-        Mode::Background => "Parachute works in one app you pick, without your mouse pointer.",
-        Mode::Guide => "Parachute explains and points. It never clicks or types.",
-        Mode::Drive => "Parachute uses your mouse and keyboard. Esc twice stops it.",
+        Mode::DryRun => "Casper only says what it would do. Nothing is clicked or typed.",
+        Mode::Background => "Casper works unseen in one app you pick, without your mouse pointer.",
+        Mode::Guide => "Casper explains and points. It never clicks or types.",
+        Mode::Drive => "Casper uses your mouse and keyboard in what you share. Esc twice stops it.",
     }
 }
 
@@ -1466,7 +1466,7 @@ mod tests {
         let s = shell(false);
         assert_eq!(s.mode(), Mode::DryRun);
         assert!(!s.running());
-        assert_eq!(s.tooltip(), "Parachute: ready. Dry-run.");
+        assert_eq!(s.tooltip(), "Casper: ready. Dry-run.");
         assert_eq!(s.view().state, "Ready. Nothing is running.");
         assert!(s.view().meaning.contains("Nothing is clicked or typed"));
         assert_eq!(
@@ -1499,15 +1499,21 @@ mod tests {
             ..Settings::default()
         });
         s.open_key_registered(true);
-        assert_eq!(s.tooltip(), "Parachute: ready. Background.");
+        assert_eq!(s.tooltip(), "Casper: ready. Ghost.");
         assert_eq!(s.view().shortcut, "Ctrl+Shift+F9 opens this box");
         let drive = Shell::new(Settings {
             mode: Mode::Drive,
             drive_consent: true,
             ..Settings::default()
         });
-        assert_eq!(drive.mode(), Mode::DryRun, "not built yet");
-        assert!(drive.view().problem.unwrap().ends_with("Dry-run is used instead."));
+        assert_eq!((drive.mode(), drive.view().drive), (Mode::Drive, true));
+        assert_eq!(drive.view().problem, None);
+        let no_consent = Shell::new(Settings {
+            mode: Mode::Drive,
+            ..Settings::default()
+        });
+        assert_eq!((no_consent.mode(), no_consent.view().drive), (Mode::DryRun, false));
+        assert!(no_consent.view().problem.unwrap().ends_with("Dry-run is used instead."));
     }
 
     #[test]
@@ -1546,7 +1552,7 @@ mod tests {
             [Effect::ShowIcon, Effect::CheckConsent]
         );
         assert_eq!(s.settings().provider.as_deref(), Some("openai:a-model"));
-        assert_eq!(s.mode(), Mode::DryRun, "not built yet");
+        assert_eq!(s.mode(), Mode::Drive);
         assert_eq!(s.on(Event::ConsentDue), []);
         let request = Request {
             recipients: vec!["OpenAI".into()],
@@ -1603,7 +1609,7 @@ mod tests {
         );
         assert_eq!(s.settings().mode, Mode::Guide);
         assert_eq!(s.mode(), Mode::Guide);
-        assert_eq!(s.tooltip(), "Parachute: ready. Guide.");
+        assert_eq!(s.tooltip(), "Casper: ready. Guide.");
     }
 
     #[test]
@@ -1643,7 +1649,7 @@ mod tests {
     fn a_running_task_can_be_stopped_and_keeps_its_mode() {
         let mut s = shell(true);
         assert_eq!(s.on(Event::StopPressed), STOP);
-        assert_eq!(s.tooltip(), "Parachute: stopping. Dry-run.");
+        assert_eq!(s.tooltip(), "Casper: stopping. Dry-run.");
         assert_eq!(s.on(Event::Menu(Command::Stop)), STOP, "again, in case");
         assert_eq!(s.on(Event::Menu(Command::Mode(Mode::Guide))), []);
         assert_eq!(s.mode(), Mode::DryRun);
@@ -1667,12 +1673,12 @@ mod tests {
         assert!(s.running() && s.view().busy);
         assert_eq!(
             s.tooltip(),
-            "Parachute sees your screen. Nothing leaves this PC. Esc twice stops it."
+            "Casper sees your screen. Nothing leaves this PC. Esc twice stops it."
         );
         assert_eq!(s.on(ask("more")), [], "one at a time");
         assert_eq!(s.view().problem.as_deref(), Some(BUSY));
         for (report, state) in [
-            (Report::Starting, "Starting Parachute's brain"),
+            (Report::Starting, "Starting Casper's brain"),
             (Report::Status("Thinking".into()), "Working on your request"),
         ] {
             assert_eq!(s.on(Event::Session(1, report)), []);
@@ -1680,10 +1686,7 @@ mod tests {
         }
         let named = Report::Recipients(vec!["OpenAI".into()]);
         assert_eq!(s.on(Event::Session(1, named)), [Effect::ShowIcon]);
-        assert_eq!(
-            s.tooltip(),
-            "Parachute sends your screen to OpenAI. Esc twice stops it."
-        );
+        assert_eq!(s.tooltip(), "Casper sends your screen to OpenAI. Esc twice stops it.");
         for report in [
             Report::Sharing("the screen".into()),
             Report::Said("Here".into()),
@@ -1761,7 +1764,7 @@ mod tests {
         );
         assert_eq!(
             s.tooltip(),
-            "Parachute sends the windows of notepad to OpenAI. Esc twice stops it."
+            "Casper sends the windows of notepad to OpenAI. Esc twice stops it."
         );
         // Not even for an answer: it is there at the end.
         assert_eq!(s.on(Event::Session(1, Report::Said("half way".into()))), []);
@@ -1836,7 +1839,7 @@ mod tests {
             (true, How::Click, ""),
             (false, How::Cancel, "You said no"),
             (false, How::Closed, "You said no"),
-            (false, How::NotShown, "Parachute could not show its question"),
+            (false, How::NotShown, "Casper could not show its question"),
         ] {
             let mut s = shell(true);
             let shown = s.on(Event::Session(1, Report::Question(question("k"))));
@@ -2177,9 +2180,9 @@ mod tests {
         let labels = |s: &Shell| items(s).into_iter().map(|i| i.label).collect::<Vec<_>>();
         assert!(labels(&s).contains(&"Shortcut not set (in use by another app)".to_string()));
         s.open_key_registered(true);
-        assert_eq!(labels(&s)[0], "Open Parachute\tCtrl+Alt+Space");
+        assert_eq!(labels(&s)[0], "Open Casper\tCtrl+Alt+Space");
         assert!(!labels(&s).iter().any(|l| l.contains("not set")));
         s.open_key_registered(false);
-        assert_eq!(labels(&s)[0], "Open Parachute");
+        assert_eq!(labels(&s)[0], "Open Casper");
     }
 }

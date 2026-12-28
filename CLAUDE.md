@@ -1,8 +1,12 @@
-# Parachute for Windows: working notes for Claude Code
+# Casper for Windows: working notes for Claude Code
 
-This checkout is Parachute, the Windows port of Freefall, renamed on 24
-December 2026. New visible text says Parachute; code names, `FREEFALL_*`,
-`.freefall` and wire strings keep the old name. Colours and icons come from
+This checkout is Casper, the Windows port of Freefall. It was called Parachute
+until 26 December 2026. New visible text says Casper and the program is
+`casper-app.exe`. Code names, `FREEFALL_*`, `.freefall` and wire strings keep
+the Freefall name; window classes, saved keys, the registry value and the
+folders `%APPDATA%\Parachute` and `%LOCALAPPDATA%\Parachute` keep the
+Parachute name, so nothing a user saved is lost (`FOLDER` in the app's
+`lib.rs`; the gate guards them by that name). Colours and icons come from
 `assets/parachute/`. Read these, in this order,
 before doing anything:
 
@@ -29,8 +33,9 @@ so instead of redesigning it on the fly.
 - Ask the owner before anything irreversible or outward-facing: commits,
   pushes, installs, anything that moves their pointer, types for him or
   captures their screen.
-- The owner has said go for every Phase 1 pull request except PR 27 (drive on),
-  which needs a separate yes after PR 25. Merging stays with the owner.
+- The owner has said go for every Phase 1 pull request, and on 26 December 2026
+  also for PR 27 (drive on, one app only). On 28 December 2026 also for drive on
+  the whole screen, W1 of `docs/windows-whole-screen-plan.md`. Merging stays with the owner.
 - No new crates in Phase 1. Only new features on the pinned `windows` crate.
 - Never put a key value in a file, a log, an argument or the chat. Check
   only whether a key variable is set.

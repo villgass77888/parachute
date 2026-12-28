@@ -17,7 +17,6 @@ use crate::models::{self, Form, PROVIDERS, Provider, keys};
 use crate::models_page;
 pub use crate::models_page::Done;
 use crate::remember;
-use crate::session::DRIVE_READY;
 use crate::settings::{CONFIRM_WAIT_S, Capture, Display, Look, Settings};
 use crate::voice::{self, ENGINES};
 
@@ -95,12 +94,15 @@ pub const DRIVE_YES: i32 = 414;
 pub const DRIVE_NO: i32 = 415;
 pub const WAIT_LESS: i32 = 416;
 pub const WAIT_MORE: i32 = 417;
+pub const DRIVE_SCREEN: i32 = 418;
+pub const DRIVE_SCREEN_YES: i32 = 419;
 pub const OPEN_KEY: i32 = 420;
 pub const STOP_KEY: i32 = 421;
 pub const SHORTCUTS: i32 = 422;
 pub const OWN_BRAIN: i32 = 423;
 pub const SIGN_IN: i32 = 424;
 pub const TALK_KEY: i32 = 425;
+pub const DRIVE_SCREEN_NO: i32 = 426;
 pub const VOICE: i32 = 430;
 pub const VOICE_YES: i32 = 432;
 pub const VOICE_NO: i32 = 433;
@@ -187,13 +189,13 @@ pub const TABS: [(Tab, Icon, &str, &str); 8] = [
         Tab::Sharing,
         Icon::Look,
         "Sharing",
-        "What Parachute may see while it works, and who may receive it.",
+        "What Casper may see while it works, and who may receive it.",
     ),
     (
         Tab::Safety,
         Icon::Shield,
         "Safety",
-        "When Parachute asks you first, and what it may do.",
+        "When Casper asks you first, and what it may do.",
     ),
     (
         Tab::Shortcuts,
@@ -205,19 +207,19 @@ pub const TABS: [(Tab, Icon, &str, &str); 8] = [
         Tab::General,
         Icon::Gear,
         "General",
-        "How Parachute looks, and how it starts.",
+        "How Casper looks, and how it starts.",
     ),
     (
         Tab::Voice,
         Icon::Microphone,
         "Voice",
-        "Talk to Parachute instead of typing.",
+        "Talk to Casper instead of typing.",
     ),
     (
         Tab::Memory,
         Icon::Bulb,
         "Memory",
-        "What Parachute learned, so it gets faster for you. It is kept on this computer.",
+        "What Casper learned, so it gets faster for you. It is kept on this computer.",
     ),
 ];
 
@@ -258,6 +260,8 @@ pub enum Over {
     Apps,
     /// The question before Drive.
     Drive,
+    /// The question before Drive on the whole screen.
+    DriveScreen,
     /// The question before the microphone, for this speech-to-text.
     Microphone(String),
     /// The question before a part of the memory goes there.
@@ -382,6 +386,7 @@ impl View<'_> {
     fn asks(&self) -> Option<(i32, i32, &'static str)> {
         match self.over? {
             Over::Drive => Some((DRIVE_NO, DRIVE_YES, "Yes, allow Drive")),
+            Over::DriveScreen => Some((DRIVE_SCREEN_NO, DRIVE_SCREEN_YES, "Yes, the whole screen")),
             Over::Microphone(_) => Some((VOICE_NO, VOICE_YES, "Yes, use my microphone")),
             Over::Memory(_) => Some((MEMORY_NO, MEMORY_YES, "Yes, use memory")),
             Over::Learning => Some((LEARN_NO, LEARN_YES, "Yes, learn")),
@@ -401,7 +406,8 @@ impl View<'_> {
             Some(Over::Providers) => "Who plans the steps",
             Some(Over::Screens) => "Which screen",
             Some(Over::Apps) => "Which app",
-            Some(Over::Drive) => "Let Parachute use your mouse and keyboard?",
+            Some(Over::Drive) => "Let Casper use your mouse and keyboard?",
+            Some(Over::DriveScreen) => "Let Drive use the whole screen?",
             Some(Over::Microphone(_)) => voice::question(&Speech::Off).0,
             Some(Over::Memory(to)) => remember::question(to).0,
             Some(Over::Learning) => remember::LEARNING.0,
@@ -416,7 +422,7 @@ impl View<'_> {
         match self.over {
             None => TABS.iter().find(|t| t.0 == self.tab).map_or("", |t| t.3),
             Some(Over::Providers) => "It looks at your screen and decides what to do next.",
-            Some(Over::Screens) => "Parachute sees this screen when you ask for something.",
+            Some(Over::Screens) => "Casper sees this screen when you ask for something.",
             Some(Over::Apps) => {
                 "The apps that are open now and those you picked before. Windows Terminal is left out: its tabs can hold \
                  other programs."
@@ -427,7 +433,7 @@ impl View<'_> {
                  managers are always left out."
             }
             Some(Over::Entries) => "Change or delete anything here. It counts from your next request.",
-            Some(Over::Drive | Over::Microphone(_) | Over::Memory(_) | Over::Learning) => "",
+            Some(Over::Drive | Over::DriveScreen | Over::Microphone(_) | Over::Memory(_) | Over::Learning) => "",
         }
     }
 }
@@ -525,7 +531,7 @@ fn list(f: &mut Flow, view: &View, narrow: bool, side: i32, height: i32) {
         }
     }
     if !narrow {
-        let version = concat!("Parachute ", env!("CARGO_PKG_VERSION"));
+        let version = concat!("Casper ", env!("CARGO_PKG_VERSION"));
         let at = [24, height - 36, side - 40, 16];
         f.put(PLAIN, Kind::Text(Font::Caption, Ink::Muted), version, at);
     }
@@ -640,7 +646,7 @@ fn foot(view: &View) -> Foot {
         Tab::Model => models_page::foot(view),
         Tab::Keys if view.sure == Some(Sure::AllKeys) => Foot {
             icon: Some(Icon::Warning),
-            text: "Delete every key Parachute saved? You cannot get them back.".into(),
+            text: "Delete every key Casper saved? You cannot get them back.".into(),
             ink: Some(Ink::Stopped),
             buttons: vec![
                 (DELETE_SURE, Kind::QuietSmall(None), "Delete them".into()),
@@ -662,7 +668,7 @@ fn foot(view: &View) -> Foot {
             let any = view.saved.iter().any(|s| *s != Some(false));
             let delete = (DELETE_ALL, Kind::QuietSmall(None), "Delete all saved keys".into());
             Foot {
-                text: "Parachute does not try a key out when you save it.".into(),
+                text: "Casper does not try a key out when you save it.".into(),
                 buttons: if any { vec![delete] } else { Vec::new() },
                 ..Foot::default()
             }
@@ -674,7 +680,7 @@ fn foot(view: &View) -> Foot {
         },
         Tab::Memory if view.sure == Some(Sure::Memory) => Foot {
             icon: Some(Icon::Warning),
-            text: "Forget everything Parachute learned? This cannot be undone.".into(),
+            text: "Forget everything Casper learned? This cannot be undone.".into(),
             ink: Some(Ink::Stopped),
             buttons: vec![
                 (ERASE_SURE, Kind::QuietSmall(None), "Forget it all".into()),
@@ -972,12 +978,21 @@ fn fill(b: &mut Body, view: &View) {
         Some(Over::Drive) => texts(
             b,
             &[
-                "In Drive, Parachute moves your own mouse pointer and types with your own keyboard, in the app you share. \
+                "In Drive, Casper moves your own mouse pointer and types with your own keyboard, in the app you share. \
                  You cannot use them for something else while it works.",
-                "To stop it, press Esc twice, or just use your mouse or keyboard. Parachute lets go at once.",
-                "Esc may not reach Parachute while a program that runs as administrator is in front. Switch to another \
+                "To stop it, press Esc twice, or just use your mouse or keyboard. Casper lets go at once.",
+                "Esc may not reach Casper while a program that runs as administrator is in front. Switch to another \
                  window first, then press Esc twice.",
                 "Its questions stay: it still asks you before risky steps.",
+            ],
+        ),
+        Some(Over::DriveScreen) => texts(
+            b,
+            &[
+                "Casper can then click and type in every program on the screen you share. Close what must not be \
+                 touched: it cannot read the names of buttons there, so a wrong click is more likely.",
+                "It asks before everything it types, and stays out of password managers and programs that run as \
+                 administrator. Esc twice, or your own mouse or keyboard, stops it.",
             ],
         ),
         Some(Over::Microphone(_)) => {
@@ -1151,7 +1166,7 @@ fn sharing(b: &mut Body, view: &View) {
     b.switch(
         HIDE,
         "Black out password managers",
-        "In every picture Parachute takes, whatever it shares.",
+        "In every picture Casper takes, whatever it shares.",
         s.hide_password_managers,
     );
     b.end(panel);
@@ -1162,7 +1177,7 @@ fn sharing(b: &mut Body, view: &View) {
     let wide = b.f.button_width(&kind, label);
     let middle = b.words(
         "The companies you agreed to",
-        "Parachute remembers them. If you take that back, nothing is sent until you agree again.",
+        "Casper remembers them. If you take that back, nothing is sent until you agree again.",
         wide,
     );
     let right = b.f.right - 16;
@@ -1183,7 +1198,7 @@ fn safety(b: &mut Body, s: &Settings) {
     b.switch(
         CONFIRM,
         "Ask me before risky steps",
-        "Such as sending, buying or deleting. When this is off, Parachute asks less often, but it still asks before the \
+        "Such as sending, buying or deleting. When this is off, Casper asks less often, but it still asks before the \
          most serious ones.",
         s.confirm_risky,
     );
@@ -1216,28 +1231,33 @@ fn safety(b: &mut Body, s: &Settings) {
     let panel = b.panel();
     b.switch(
         DRAW,
-        "Let Parachute point and draw",
-        "It draws only over the app you share. Your own pointer never moves, and one Esc clears it all. With the full \
-         screen shared, it only points.",
+        "Let Casper point and draw",
+        "Only over the app you share; on a full screen it only points. One Esc clears it all.",
         s.draw,
     );
     b.between();
     let means = if !s.auto_start_brain {
-        "Only with the brain that Parachute starts itself: see General."
-    } else if DRIVE_READY {
-        "For apps that do not work in the background. Pressing Esc twice stops it."
+        "Only with the brain that Casper starts itself: see General."
     } else {
-        "You can decide this now, but Drive itself is not part of this version yet."
+        "Unlocks Drive. Pressing Esc twice stops it."
     };
-    let drive = b.switch(DRIVE, "Let Parachute use my mouse and keyboard", means, s.drive_consent);
+    let drive = b.switch(DRIVE, "Let Casper use my mouse and keyboard", means, s.drive_consent);
     // A yes can always be taken back.
     drive.off = !s.auto_start_brain && !s.drive_consent;
+    b.between();
+    let screen = b.switch(
+        DRIVE_SCREEN,
+        "Drive on the whole screen",
+        "In every program on the screen you share, not only in one app.",
+        s.drive_screen_consent,
+    );
+    screen.off = !s.drive_consent && !s.drive_screen_consent;
     b.end(panel);
 }
 
 fn shortcuts(b: &mut Body) {
     for (n, (id, name, hint)) in [
-        (OPEN_KEY, "Open Parachute", "Like Ctrl+Alt+Space"),
+        (OPEN_KEY, "Open Casper", "Like Ctrl+Alt+Space"),
         (STOP_KEY, "Stop a task", "None"),
         (TALK_KEY, "Hold to talk", "Like Ctrl+Alt+T"),
     ]
@@ -1264,7 +1284,7 @@ fn general(b: &mut Body, s: &Settings, still: bool) {
         LIGHT,
         "Moving light",
         if still {
-            "Windows is set to show no animations, so Parachute stays still."
+            "Windows is set to show no animations, so Casper stays still."
         } else {
             "Light follows the pointer, and crosses the window when a task starts or ends."
         },
@@ -1276,14 +1296,14 @@ fn general(b: &mut Body, s: &Settings, still: bool) {
     let panel = b.panel();
     b.switch(
         SIGN_IN,
-        "Start Parachute when I sign in",
+        "Start Casper when I sign in",
         "It waits next to the clock. Nothing runs and nothing is sent until you ask for something.",
         s.launch_at_login,
     );
     b.between();
     b.switch(
         OWN_BRAIN,
-        "Let Parachute start its own brain",
+        "Let Casper start its own brain",
         "When this is off, it uses a brain that you started yourself, on port 8765. That brain decides who receives \
          data, gets none of your saved keys, and can never drive.",
         s.auto_start_brain,
@@ -1327,7 +1347,7 @@ fn talking(b: &mut Body, view: &View) {
     }
     if !s.auto_start_brain {
         b.f.gap(12);
-        let text = "Talking works only with the brain that Parachute starts itself: see General.";
+        let text = "Talking works only with the brain that Casper starts itself: see General.";
         b.f.text(PLAIN, Font::Sub, Ink::Stopped, text);
     }
 }
@@ -1362,7 +1382,7 @@ fn remembering(b: &mut Body, view: &View) {
     };
     match (&used, &s.memory.agreed) {
         _ if !s.auto_start_brain => {
-            let text = "Memory is used only with the brain that Parachute starts itself: see General.";
+            let text = "Memory is used only with the brain that Casper starts itself: see General.";
             b.f.text(PLAIN, Font::Sub, Ink::Stopped, text);
         }
         // The switch says it.
@@ -1407,7 +1427,7 @@ fn remembering(b: &mut Body, view: &View) {
     b.between();
     let means = match memory.sent {
         Some(_) => "The exact text that went with a request.",
-        None => "Nothing since Parachute started.",
+        None => "Nothing since Casper started.",
     };
     let middle = b.words("Sent last time", means, wide);
     if memory.sent.is_some() {
@@ -1828,7 +1848,7 @@ pub(crate) mod tests {
             };
             let asks = matches!(
                 over,
-                Over::Drive | Over::Microphone(_) | Over::Memory(_) | Over::Learning
+                Over::Drive | Over::DriveScreen | Over::Microphone(_) | Over::Memory(_) | Over::Learning
             );
             assert_eq!(view.guarded(), asks, "{over:?}");
         }
@@ -1847,7 +1867,7 @@ pub(crate) mod tests {
         assert!(guarded(None, Some(Row::Delete(1))) && guarded(None, Some(Row::LeaveOut(0))));
     }
 
-    fn overs() -> [Over; 10] {
+    fn overs() -> [Over; 11] {
         let microphone = Over::Microphone(ENGINES[0].stt.into());
         let memory = Over::Memory(Goes::To("Anthropic".into()));
         let (sent, learning) = (Over::Sent, Over::Learning);
@@ -1859,6 +1879,7 @@ pub(crate) mod tests {
             Over::Entries,
             Over::LeftOut,
             Over::Drive,
+            Over::DriveScreen,
             microphone,
             memory,
             learning,
@@ -2018,6 +2039,7 @@ pub(crate) mod tests {
                 let always = fixed.contains(id) || (EARLIER..=NOTE).contains(id) || [WHO, SAVE, SHORTCUTS].contains(id);
                 let no = [
                     DRIVE_NO,
+                    DRIVE_SCREEN_NO,
                     VOICE_NO,
                     MEMORY_NO,
                     LEARN_NO,
@@ -2054,7 +2076,7 @@ pub(crate) mod tests {
                 there.extend(page(&view, &Letters, SCREENS[4]).page.parts.into_iter().map(|p| p.text));
             }
             for p in &large.page.parts {
-                let version = p.text.starts_with("Parachute 0") || p.text == "Settings";
+                let version = p.text.starts_with("Casper 0") || p.text == "Settings";
                 assert!(version || there.contains(&p.text), "{tab:?}: {:?} is gone", p.text);
             }
         }
@@ -2072,9 +2094,10 @@ pub(crate) mod tests {
 
     #[test]
     fn a_yes_is_only_below_the_end_of_its_question() {
-        let (case, [.., drive, microphone, memory, learning]) = (Case::new("openai"), overs());
+        let (case, [.., drive, screen, microphone, memory, learning]) = (Case::new("openai"), overs());
         for (over, no, yes) in [
             (drive, DRIVE_NO, DRIVE_YES),
+            (screen, DRIVE_SCREEN_NO, DRIVE_SCREEN_YES),
             (microphone, VOICE_NO, VOICE_YES),
             (memory, MEMORY_NO, MEMORY_YES),
             (learning, LEARN_NO, LEARN_YES),
@@ -2101,7 +2124,7 @@ pub(crate) mod tests {
             }
         }
         all(&case, |view, pages, name, _| {
-            let yes = [DRIVE_YES, VOICE_YES, MEMORY_YES, LEARN_YES];
+            let yes = [DRIVE_YES, DRIVE_SCREEN_YES, VOICE_YES, MEMORY_YES, LEARN_YES];
             let there = pages.iter().any(|p| ids(p).iter().any(|id| yes.contains(id)));
             assert_eq!(there, view.asks().is_some(), "{name}");
         });
@@ -2201,9 +2224,9 @@ pub(crate) mod tests {
             made.parts.iter().find(|p| p.id == id).unwrap().off
         };
         case.settings.auto_start_brain = false;
-        assert!(off(&case, Tab::Safety, None, DRIVE));
+        assert!(off(&case, Tab::Safety, None, DRIVE) && off(&case, Tab::Safety, None, DRIVE_SCREEN));
         case.settings.drive_consent = true;
-        assert!(!off(&case, Tab::Safety, None, DRIVE));
+        assert!(!off(&case, Tab::Safety, None, DRIVE) && !off(&case, Tab::Safety, None, DRIVE_SCREEN));
         // There is no OpenAI key here.
         assert!(off(&case, Tab::Voice, None, VOICE));
         assert!(!off(&case, Tab::Voice, Some(Speech::To("OpenAI".into())), VOICE));

@@ -80,16 +80,16 @@ impl ClientConfig {
 
 /// `start` with an owner token, when the brain did not prove it holds it.
 pub const NOT_OURS: &str = "brain not verified: the program at the brain's address did not prove it is the brain \
-     this launch started, so nothing was sent. Another program may hold the port; close Parachute and start it again";
+     this launch started, so nothing was sent. Another program may hold the port; close Casper and start it again";
 
 /// The brain's close reason when it serves only the app that started it
 /// (in the brain's server/__init__.py).
 const OWNER_ONLY_REASON: &str = "serves only the app that started it";
 
 /// Said instead of a bare close when another Freefall's brain holds the port.
-pub const ANOTHER_FREEFALL: &str = "another Parachute is running, and its brain serves only the Parachute that started it, \
-     so this run sent nothing. Close that Parachute first (on Windows, the \"Parachute brain\" window on the taskbar), \
-     then start Parachute again";
+pub const ANOTHER_FREEFALL: &str = "another Casper is running, and its brain serves only the Casper that started it, \
+     so this run sent nothing. Close that Casper first (on Windows, the \"Casper brain\" window on the taskbar), \
+     then start Casper again";
 
 /// Brain errors that refuse the request itself, so no task ever starts: the
 /// model has no key, a scripted demo model was asked to act outside dry-run,
@@ -574,6 +574,7 @@ impl<T: Transport> Client<T> {
     /// before `timeout`; that question is a no by then.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
         let event = self.pump_one(timeout)?;
+        self.send_kept_yes()?;
         self.expire_confirm()?;
         self.look_after_drawings()?;
         self.report_state()?;
@@ -582,7 +583,12 @@ impl<T: Transport> Client<T> {
 
     fn pump_one(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
-        let ends = [self.wake, self.confirm.as_ref().map(|c| c.deadline())];
+        let question = self.confirm.as_ref();
+        let ends = [
+            self.wake,
+            question.map(|c| c.deadline()),
+            question.and_then(|c| c.yes_goes()),
+        ];
         let timeout = ends.into_iter().flatten().fold(timeout, |w, t| w.min(left(t)));
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
@@ -676,17 +682,43 @@ impl<T: Transport> Client<T> {
     /// The user's answer to the open question `id`. A no always counts. A yes
     /// counts once the question had time to be read, and not after a stop the
     /// user gave before it. Any other id is an old question: nothing happens.
+    ///
+    /// In drive mode a yes is kept until the user's hands rest
+    /// ([`confirm::REST`]). Until it goes out, a no, Esc and a stop still win.
     pub fn answer_confirm(&mut self, id: &str, approve: bool) -> Result<(), String> {
         if approve {
             self.poll_user()?;
         }
         self.expire_confirm()?;
-        match &self.confirm {
+        let keep = approve && self.cfg.mode == Mode::Drive && self.monitor.is_some();
+        match &mut self.confirm {
             Some(c) if c.id == id && (!approve || c.takes_a_yes(Instant::now())) => {
+                if keep {
+                    c.say_yes(Instant::now());
+                    return Ok(());
+                }
                 self.close_confirm(approve, End::Answered)
             }
             _ => Ok(()),
         }
+    }
+
+    /// Send the yes that waited for the user's hands to rest. What they did
+    /// until this moment is looked at first: it may be Esc, or another move.
+    fn send_kept_yes(&mut self) -> Result<(), String> {
+        let due = |c: &Self| {
+            let goes = c.confirm.as_ref().and_then(|c| c.yes_goes());
+            goes.is_some_and(|goes| Instant::now() >= goes)
+        };
+        if !due(self) {
+            return Ok(());
+        }
+        self.poll_user()?;
+        self.expire_confirm()?;
+        if due(self) && !self.stopped {
+            self.close_confirm(true, End::Answered)?;
+        }
+        Ok(())
     }
 
     /// Pause the countdown of the open question while the pointer is over it.
@@ -967,7 +999,17 @@ impl<T: Transport> Client<T> {
         };
         let mut strongest = Decision::Ignore;
         for e in events {
-            match self.on_user_event(e)? {
+            if e.tag != safety::EVENT_TAG
+                && let Some(c) = &mut self.confirm
+            {
+                c.moved(Instant::now());
+            }
+            let decision = self.on_user_event(e)?;
+            if decision != Decision::Ignore {
+                // What kind of event it was, never which key.
+                self.log.push(format!("the user took over: {}", e.kind.name()));
+            }
+            match decision {
                 Decision::KillAll => strongest = Decision::KillAll,
                 Decision::Interrupt if strongest == Decision::Ignore => strongest = Decision::Interrupt,
                 _ => {}

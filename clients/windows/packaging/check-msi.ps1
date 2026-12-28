@@ -40,7 +40,7 @@ $InstallDir = Join-Path $env:ProgramFiles "Parachute"
 $StartMenu = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs"
 # Start menu entry -> what it runs, in the install folder.
 $Shortcuts = [ordered]@{
-  "Parachute.lnk" = "bin\parachute-app.exe"
+  "Parachute.lnk" = "bin\casper-app.exe"
   "Parachute (terminal).lnk" = "freefall.cmd"
 }
 $UninstallKeys = @(
@@ -72,7 +72,7 @@ if ($Entry.Publisher -ne "Parachute") { throw "Apps and features: publisher '$($
 if (-not ($Entry.UninstallString -match "MsiExec\.exe")) { throw "Apps and features: no uninstall command ($($Entry.UninstallString))" }
 Write-Host "Apps and features: $($Entry.DisplayName) $($Entry.DisplayVersion)"
 
-foreach ($f in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brain.cmd", "bin\freefall-windows.exe", "bin\parachute-app.exe", "brain\python\python.exe", "LICENSE.txt")) {
+foreach ($f in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brain.cmd", "bin\freefall-windows.exe", "bin\casper-app.exe", "brain\python\python.exe", "LICENSE.txt")) {
   if (-not (Test-Path -LiteralPath (Join-Path $InstallDir $f))) { throw "missing after install: $f" }
 }
 
@@ -127,7 +127,7 @@ $Python = Join-Path $InstallDir "brain\python\python.exe"
 if ($LASTEXITCODE -ne 0) { throw "the installed brain does not import" }
 
 # The app is a program with a window: PowerShell waits for it only this way.
-$AppExe = Join-Path $InstallDir "bin\parachute-app.exe"
+$AppExe = Join-Path $InstallDir "bin\casper-app.exe"
 foreach ($Argument in @("--version", "--self-test")) {
   $p = Start-Process -FilePath $AppExe -ArgumentList $Argument -Wait -PassThru
   if ($p.ExitCode -ne 0) { throw "the installed app: $Argument exited with $($p.ExitCode)" }

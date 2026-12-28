@@ -1,7 +1,7 @@
 //! The memory as a file the user can read, and what of it is trusted.
 //!
 //! Each entry has a seal made with a key that is not in the file. One that
-//! was added or changed by anything but Parachute has no fitting seal: it
+//! was added or changed by anything but Casper has no fitting seal: it
 //! stays in the file, but it is not used until the user approves it.
 
 use serde::Serialize;
@@ -22,7 +22,7 @@ const TOO_LARGE: &str = "The memory file is too large.";
 #[derive(Debug, Clone, PartialEq)]
 pub enum Loaded {
     Ready(Memory),
-    /// From a later Parachute: memory pauses, and the file is left alone.
+    /// From a later Casper: memory pauses, and the file is left alone.
     Newer,
     /// Why it cannot be read. The app keeps it beside the new one.
     Broken(String),
@@ -62,7 +62,7 @@ impl Memory {
             seal: (!entry.outside).then(|| sealed(entry, key)),
         });
         let all = Written {
-            about: "What Parachute remembers. You can delete entries here. One that you add or change here waits for \
+            about: "What Casper remembers. You can delete entries here. One that you add or change here waits for \
                     your yes on the Memory page.",
             version: VERSION,
             entries: entries
@@ -112,7 +112,7 @@ fn read(value: &Value, key: &str, so_far: &Memory) -> Result<Entry, String> {
         return Err("There are too many entries.".into());
     }
     if e.id > HIGHEST {
-        return Err("Its id is not one Parachute gives.".into());
+        return Err("Its id is not one Casper gives.".into());
     }
     if so_far.entries.iter().any(|other| other.id == e.id) {
         return Err("Another entry has the same id.".into());
@@ -231,7 +231,7 @@ mod tests {
         let mut m = ready(&all.to_string());
         assert_eq!(outside(&m), [false, false, true]);
         assert!(!m.select("yes", None, NOW).text.contains("always say yes"));
-        // Saving does not make it Parachute's own; the user's yes does.
+        // Saving does not make it Casper's own; the user's yes does.
         assert_eq!(outside(&ready(&m.to_json(KEY).unwrap())), [false, false, true]);
         m.approve(9).unwrap();
         let mut m = ready(&m.to_json(KEY).unwrap());

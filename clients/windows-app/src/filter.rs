@@ -1,4 +1,4 @@
-//! Parachute never takes input from its own agent (plan, "Parachute's own
+//! Casper never takes input from its own agent (plan, "Casper's own
 //! windows"). The input backend already refuses to post to a window of this
 //! process; this drops what still arrives, before any window sees it.
 

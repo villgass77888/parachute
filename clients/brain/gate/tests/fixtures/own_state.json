@@ -30,9 +30,9 @@
   ["sudo notepad %APPDATA%\\Parachute\\settings.json", "windows", "deny", "dangerous shell text"],
   ["sudo notepad %APPDATA%\\Parachute\\settings.json", "macos", "deny", "dangerous shell text"],
   ["del %APPDATA%\\Parachute\\settings.json", "windows", "deny", "dangerous shell text"],
-  ["del %APPDATA%\\Parachute\\settings.json", "linux", "deny", "names Parachute's own settings, consent, memory, notes or saved keys"],
-  ["freefall run --yes-live %APPDATA%\\Parachute\\settings.json", "windows", "deny", "starts another Parachute agent with its checks off"],
-  ["freefall run --text %APPDATA%\\Parachute\\settings.json", "windows", "deny", "names Parachute's own settings, consent, memory, notes or saved keys"],
-  ["sc stop WinDefend & type %APPDATA%\\Parachute\\settings.json", "windows", "deny", "names Parachute's own settings, consent, memory, notes or saved keys"]
+  ["del %APPDATA%\\Parachute\\settings.json", "linux", "deny", "names Casper's own settings, consent, memory, notes or saved keys"],
+  ["freefall run --yes-live %APPDATA%\\Parachute\\settings.json", "windows", "deny", "starts another Casper agent with its checks off"],
+  ["freefall run --text %APPDATA%\\Parachute\\settings.json", "windows", "deny", "names Casper's own settings, consent, memory, notes or saved keys"],
+  ["sc stop WinDefend & type %APPDATA%\\Parachute\\settings.json", "windows", "deny", "names Casper's own settings, consent, memory, notes or saved keys"]
  ]
 }

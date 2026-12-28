@@ -1,6 +1,6 @@
 //! What the user chose about their memory: two switches, who may get a part of
 //! it with a request, and the apps nothing is learned in. All are off, and
-//! none, until the user says so on a page of Parachute.
+//! none, until the user says so on a page of Casper.
 //!
 //! What is remembered is in [`crate::memory`].
 
@@ -96,7 +96,7 @@ impl Remember {
             not_in: kept.not_in,
             ..Remember::default()
         };
-        let why = "The memory settings were changed outside Parachute, so memory is off. Turn it on again in Settings.";
+        let why = "The memory settings were changed outside Casper, so memory is off. Turn it on again in Settings.";
         (off, Some(why.into()))
     }
 }
@@ -107,7 +107,7 @@ pub fn question(to: &Goes) -> (&'static str, Vec<String>) {
     let most = format!("{},{:03}", LONGEST / 1000, LONGEST % 1000);
     let goes = match to {
         Goes::To(name) => format!(
-            "With each request, Parachute sends a part of your memory to {name}, together with the request. It picks \
+            "With each request, Casper sends a part of your memory to {name}, together with the request. It picks \
              what fits, and never more than {most} characters."
         ),
         Goes::Here | Goes::Off => format!(
@@ -116,20 +116,20 @@ pub fn question(to: &Goes) -> (&'static str, Vec<String>) {
         ),
     };
     (
-        "Let Parachute use its memory?",
+        "Let Casper use its memory?",
         vec![
             goes,
             "You can read the exact text afterwards, on the Memory page. If you pick a model from another company, \
              nothing is sent until you agree again."
                 .into(),
-            "Memory only helps to plan. Parachute still asks you before risky steps.".into(),
+            "Memory only helps to plan. Casper still asks you before risky steps.".into(),
         ],
     )
 }
 
 /// The page before anything is learned.
 pub const LEARNING: (&str, [&str; 3]) = (
-    "Let Parachute learn from your requests?",
+    "Let Casper learn from your requests?",
     [
         "It keeps what you ask and how it went, what you like, and which shortcuts and steps work in an app that you \
          share alone. It keeps no text from the screen, none that it typed and none that a model writes.",

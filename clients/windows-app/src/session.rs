@@ -39,21 +39,17 @@ pub const IDLE: Duration = Duration::from_secs(120);
 const TURN: Duration = Duration::from_millis(50);
 
 /// Said when the session thread is gone.
-pub const DIED: &str = "Parachute had an internal error and cannot run requests any more. \
-     Everything was stopped. Quit Parachute and start it again.";
+pub const DIED: &str = "Casper had an internal error and cannot run requests any more. \
+     Everything was stopped. Quit Casper and start it again.";
 /// Said when a request runs with the demo model in a mode that would act.
 pub const DEMO: &str = "The demo model only shows what it would do. Pick a real model in Settings to let it act.";
-/// Drive can be chosen. Its consent step is here; the mode itself comes with
-/// a change of its own.
-pub const DRIVE_READY: bool = false;
-const NO_DRIVE_YET: &str = "Drive is not part of this version yet.";
 const NO_DRIVE_CONSENT: &str = "Drive needs your consent first. Choose Settings, then Safety.";
 const NO_DRIVE_BRAIN: &str =
-    "Drive works only with the brain that Parachute starts itself. Choose Settings, then General.";
+    "Drive works only with the brain that Casper starts itself. Choose Settings, then General.";
 /// Said when the brain does not report the company the user agreed to.
-const ELSEWHERE: &str = "Parachute's brain would not send your voice where you agreed, so nothing you said was sent. \
+const ELSEWHERE: &str = "Casper's brain would not send your voice where you agreed, so nothing you said was sent. \
      Choose Settings, then Voice.";
-const BRAIN_ENDED: &str = "Parachute's brain stopped while it worked on this. Ask again.";
+const BRAIN_ENDED: &str = "Casper's brain stopped while it worked on this. Ask again.";
 
 /// What a session may see.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,7 +65,7 @@ pub enum Scope {
 pub struct Plan {
     pub mode: Mode,
     pub scope: Scope,
-    /// The user lets Parachute use the mouse and keyboard ([`Mode::Drive`]).
+    /// The user lets Casper use the mouse and keyboard ([`Mode::Drive`]).
     pub drive_consent: bool,
     pub hide_password_managers: bool,
     /// Off: the brain asks less. What it still asks is shown.
@@ -80,15 +76,13 @@ pub struct Plan {
     pub draw: bool,
 }
 
+/// The whole screen is shared, and Drive is allowed for one app.
+const NO_DRIVE_SCREEN: &str = "Drive works in one app only. Choose Settings, then Sharing, and pick the app. Or allow \
+                               the whole screen under Safety.";
+
 /// Why Drive is not offered with these settings. None: it is.
 pub fn no_drive(s: &Settings) -> Option<&'static str> {
-    no_drive_if(s, DRIVE_READY)
-}
-
-fn no_drive_if(s: &Settings, ready: bool) -> Option<&'static str> {
-    if !ready {
-        Some(NO_DRIVE_YET)
-    } else if !s.drive_consent {
+    if !s.drive_consent {
         Some(NO_DRIVE_CONSENT)
     } else if !s.auto_start_brain {
         Some(NO_DRIVE_BRAIN)
@@ -112,21 +106,21 @@ fn may_drive(plan: &Plan, ready: &Ready) -> bool {
 /// error is a sentence for the user: nothing is opened then. `screen` is the
 /// one to share when a full screen is.
 pub fn plan(s: &Settings, screen: &Shared) -> Result<(Plan, Option<&'static str>), String> {
-    plan_if(s, screen, DRIVE_READY)
-}
-
-fn plan_if(s: &Settings, screen: &Shared, drive_ready: bool) -> Result<(Plan, Option<&'static str>), String> {
     if s.mode == Mode::Drive
-        && let Some(why) = no_drive_if(s, drive_ready)
+        && let Some(why) = no_drive(s)
     {
         return Err(why.into());
     }
     let vendor = s.provider.as_deref().and_then(|p| p.split(':').next());
     let demo = vendor.is_some_and(|v| v.trim().eq_ignore_ascii_case("fake"));
     let app = s.private_app.clone().filter(|_| s.capture == Capture::App);
+    // The whole screen has a consent of its own.
+    let on_screen = s.capture == Capture::Screen && s.drive_consent && s.drive_screen_consent;
     let mode = match s.mode {
         // A model that reads its answers from a list must never act.
         Mode::Background | Mode::Drive if demo => Mode::DryRun,
+        Mode::Drive if app.is_none() && on_screen => Mode::Drive,
+        Mode::Drive if app.is_none() && s.capture == Capture::Screen => return Err(NO_DRIVE_SCREEN.into()),
         Mode::Background | Mode::Drive if app.is_none() => {
             return Err(format!(
                 "{} works in one app only. Choose Settings, then Sharing, and pick the app.",
@@ -146,7 +140,7 @@ fn plan_if(s: &Settings, screen: &Shared, drive_ready: bool) -> Result<(Plan, Op
     let plan = Plan {
         mode,
         scope,
-        drive_consent: s.drive_consent,
+        drive_consent: s.drive_consent && (on_screen || matches!(s.capture, Capture::App)),
         hide_password_managers: s.hide_password_managers,
         confirm_risky: s.confirm_risky,
         confirm_wait: Duration::from_secs(s.confirm_wait_s),
@@ -158,8 +152,8 @@ fn plan_if(s: &Settings, screen: &Shared, drive_ready: bool) -> Result<(Plan, Op
 /// What is shared and how to stop, for the user.
 pub fn sharing(plan: &Plan) -> String {
     let what = match &plan.scope {
-        Scope::Screen(screen) => format!("Parachute sees {} while a task runs.", screen.name),
-        Scope::App(name) => format!("Parachute sees only the windows of {name} while a task runs."),
+        Scope::Screen(screen) => format!("Casper sees {} while a task runs.", screen.name),
+        Scope::App(name) => format!("Casper sees only the windows of {name} while a task runs."),
     };
     format!("{what} Windows draws a colored border around it. Press Esc twice to stop.")
 }
@@ -487,7 +481,7 @@ impl<C: Connect> Worker<C> {
             }
             Msg::Quit => {
                 self.waiting = None;
-                self.end("Parachute is closing.");
+                self.end("Casper is closing.");
             }
             Msg::Brain(Status::For(run)) => self.brain = (run, None),
             Msg::Brain(Status::Starting) => {
@@ -512,7 +506,7 @@ impl<C: Connect> Worker<C> {
                 self.brain.1 = Some(ready);
             }
             Msg::Brain(Status::Problem(why)) => self.no_brain(why),
-            Msg::Brain(Status::Off) => self.no_brain("Parachute's brain was stopped. Ask again.".into()),
+            Msg::Brain(Status::Off) => self.no_brain("Casper's brain was stopped. Ask again.".into()),
         }
     }
 
@@ -697,7 +691,7 @@ impl<C: Connect> Worker<C> {
     /// The connection is gone.
     fn lost(&mut self, why: String) {
         (self.log)(&format!("session: {why}"));
-        let why = format!("The connection to Parachute's brain ended: {why}");
+        let why = format!("The connection to Casper's brain ended: {why}");
         self.over(Report::Failed(why.into()));
         self.live = None;
         self.stops.watch(None);
@@ -913,7 +907,7 @@ impl Sessions {
             }));
             match ended {
                 Ok(Ok(())) => {}
-                Ok(Err(why)) => last(Told::Died(format!("Parachute cannot run requests here: {why}"))),
+                Ok(Err(why)) => last(Told::Died(format!("Casper cannot run requests here: {why}"))),
                 Err(_) => last(Told::Died(DIED.into())),
             }
             let _ = finished.send(());
@@ -1672,7 +1666,7 @@ mod tests {
         let of = |s: &Settings| plan(s, &screen).map(|(p, note)| (p.mode, p.scope, note));
         assert_eq!(of(&s), Ok((Mode::DryRun, Scope::Screen(screen.clone()), None)));
         let said = sharing(&plan(&s, &screen).unwrap().0);
-        assert!(said.contains("Parachute sees screen 2 (on the right) while"), "{said}");
+        assert!(said.contains("Casper sees screen 2 (on the right) while"), "{said}");
         s.mode = Mode::Guide;
         assert_eq!(of(&s), Ok((Mode::Guide, Scope::Screen(screen.clone()), None)));
         s.mode = Mode::Background;
@@ -1689,8 +1683,9 @@ mod tests {
         }
         s.private_app = Some("notepad".into());
         s.mode = Mode::Drive;
+        assert!(of(&s).is_err(), "not without the consent");
         s.drive_consent = true;
-        assert!(of(&s).is_err(), "not built yet");
+        assert_eq!(of(&s), Ok((Mode::Drive, app.clone(), None)));
         // The demo model never acts, whatever is chosen, and says so.
         for demo in ["fake:demo", " FAKE :demo", "fake"] {
             s.provider = Some(demo.into());
@@ -1719,10 +1714,8 @@ mod tests {
             private_app: Some("notepad".into()),
             ..Settings::default()
         };
-        assert_eq!(no_drive(&s), Some(NO_DRIVE_YET), "the mode comes later");
-        assert_eq!(plan(&s, &screen), Err(NO_DRIVE_YET.into()));
-        // From here on as if it had come.
-        let of = |s: &Settings| plan_if(s, &screen, true);
+        assert_eq!(no_drive(&s), None);
+        let of = |s: &Settings| plan(s, &screen);
         let (drive, note) = of(&s).unwrap();
         assert_eq!((drive.mode, drive.drive_consent, note), (Mode::Drive, true, None));
         assert!(config(&drive, CaptureScope::FullScreen { display: 1 }, &owned(1)).drive_consent);
@@ -1739,7 +1732,28 @@ mod tests {
         s.provider = Some("ollama:a-model".into());
         s.capture = Capture::Screen;
         assert!(of(&s).unwrap_err().starts_with("Drive works in one app only"));
+        // The whole screen needs a yes of its own, on top of the first one.
+        s.drive_screen_consent = true;
+        let (whole, _) = of(&s).unwrap();
+        assert_eq!((whole.mode, whole.drive_consent), (Mode::Drive, true));
+        assert_eq!(whole.scope, Scope::Screen(screen.clone()));
+        s.drive_consent = false;
+        assert_eq!(of(&s), Err(NO_DRIVE_CONSENT.into()), "it is none without the first");
+        s.drive_consent = true;
+        s.mode = Mode::Background;
+        assert!(
+            of(&s).unwrap_err().contains("one app only"),
+            "Ghost mode stays in one app"
+        );
+        s.mode = Mode::Drive;
         s.capture = Capture::App;
+        s.private_app = None;
+        assert!(
+            of(&s).is_err(),
+            "one app is shared, but none is picked: never the screen instead"
+        );
+        s.private_app = Some("notepad".into());
+        s.drive_screen_consent = false;
         s.auto_start_brain = false;
         assert_eq!(of(&s), Err(NO_DRIVE_BRAIN.into()));
         s.auto_start_brain = true;

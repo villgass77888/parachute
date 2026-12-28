@@ -1,15 +1,15 @@
 # Parachute's tray app for Windows
 
-`parachute-app.exe` sits in the tray. Click its icon, type what you want and
+`casper-app.exe` sits in the tray. Click its icon, type what you want and
 press Enter. It can show what it would do, work in one app's windows in the
 background, or point things out. It does not move your pointer yet
 (`docs/windows-phase1-plan.md`).
 
 ```
-parachute-app             # into the tray, with its window open
-parachute-app --tray      # into the tray only
-parachute-app --version
-parachute-app --self-test # shows that nothing starts before your yes, and that a dry run only talks
+casper-app             # into the tray, with its window open
+casper-app --tray      # into the tray only
+casper-app --version
+casper-app --self-test # shows that nothing starts before your yes, and that a dry run only talks
 ```
 
 - Click the icon to open the window, right-click it for the menu. Closing the
@@ -47,7 +47,9 @@ Right-click the tray icon and choose Settings.
   out, and "Forget", which takes back every yes about who receives data.
 - **Safety:** whether it asks before risky steps, how long a question waits, and
   the consent to Drive. The switch opens a page that says what Drive does; only
-  the yes there counts. Drive itself is not part of this version yet.
+  the yes there counts. With it, Drive can be picked for one shared app. A second
+  switch, with a page and a yes of its own, lets Drive use the whole screen you
+  share. Turning Drive off turns both off.
 - **Voice:** whether you may talk to Parachute, and who turns speech into text
   (OpenAI or Google Gemini, with your saved key). Off until you say yes there.
 - **Shortcuts:** the keys that open Parachute, stop a task and let you talk.
@@ -72,7 +74,8 @@ the word there says whether Parachute is ready, listening, working or waiting.
 
 - Pick a mode under the field. The lines below say what that mode does, who
   receives data, and what runs. While a task runs, the box shows what you asked
-  and Stop takes the place of Send. Drive cannot be picked yet.
+  and Stop takes the place of Send. Drive can be picked once
+  it is allowed under Safety.
 - Sending gives the keyboard back to the window you came from. When the task
   ends, the box comes back with the answer and takes no keyboard.
 - In a mode that works in windows, the box hides until the task ends: a click
@@ -170,7 +173,7 @@ never wait for it.
   let go of every key and button, and stop the brain.
 - A request typed before your yes waits for it. A no forgets the request.
 - The demo model never acts: in background it runs as a dry run, and says so.
-- Background works in one app that you picked. If only one app is to be shared
+- Ghost mode works in one app that you picked. If only one app is to be shared
   and it is not open, nothing is shared instead.
 
 ## The brain

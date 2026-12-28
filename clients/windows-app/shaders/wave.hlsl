@@ -72,6 +72,13 @@ float3 level(Texture2D a, Texture2D b, Texture2D c, float2 p, float blur)
     return lerp(lerp(s0, s1, saturate(blur / 3.0)), s2, saturate((blur - 3.0) / 9.0));
 }
 
+// How much of the pages there is: glass lets what is behind it through.
+float there(float2 p, float m)
+{
+    float2 uv = clamp(p, 0.5, Size - 0.5) / Size;
+    return lerp(Old0.SampleLevel(Smooth, uv, 0).a, New0.SampleLevel(Smooth, uv, 0).a, m);
+}
+
 float3 old_page(float2 p, float2 split, float blur)
 {
     return float3(level(Old0, Old1, Old2, p + split, blur).r,
@@ -114,8 +121,8 @@ float4 ps(float4 at : SV_Position) : SV_Target
     float mask = saturate(0.5 - sd * Scale);
     float t = T;
     float2 uv0 = at.xy / (Size * Scale);
-    if (t < 0.0)  return float4(Old0.SampleLevel(Smooth, uv0, 0).rgb * mask, mask);
-    if (t >= End) return float4(New0.SampleLevel(Smooth, uv0, 0).rgb * mask, mask);
+    if (t < 0.0)  return Old0.SampleLevel(Smooth, uv0, 0) * mask;
+    if (t >= End) return New0.SampleLevel(Smooth, uv0, 0) * mask;
 
     float2 v = p - Src;
     float d = length(v);
@@ -209,5 +216,7 @@ float4 ps(float4 at : SV_Position) : SV_Target
     float3 lite = lerp(col, L / max(la, 0.001) * 0.92, la * 0.55);
     lite = lerp(lite, 1.0, saturate(crest * grow * fade * Amp * 0.8 + sp));
     col = lerp(dark, lite, Light);
-    return float4(col * mask, mask);
+    float solid = there(p, m);
+    solid = saturate(solid + (1.0 - solid) * la);
+    return float4(min(col, solid) * mask, solid * mask);
 }

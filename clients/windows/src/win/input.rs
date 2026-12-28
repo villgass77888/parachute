@@ -7,7 +7,7 @@
 //! and released (`keys::drive`, `Input::release_all`). The hooks prove they
 //! are alive before the first of them ([`monitor::prove`]).
 //!
-//! Neither mode ever reaches a window of this process: Parachute does not
+//! Neither mode ever reaches a window of this process: Casper does not
 //! click, scroll or type into itself.
 
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
 };
 
-use super::{monitor, probe};
+use super::{capability, monitor, probe};
 use crate::background::{self, Msg};
 use crate::keys::{self, Down, EXTRA_INFO, Record};
 use crate::winlist;
@@ -120,6 +120,19 @@ fn pointer() -> Option<(f64, f64)> {
 fn front_window() -> HWND {
     // SAFETY: a plain read; callers check the window before use.
     unsafe { GetForegroundWindow() }
+}
+
+/// [`front_window`]; while one app gives way to another there is none for a
+/// moment, and then this waits for the next.
+fn front_window_soon() -> HWND {
+    for _ in 0..10 {
+        let front = front_window();
+        if !front.is_invalid() {
+            return front;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    front_window()
 }
 
 /// The target's control that takes keys: the thread's focus window; when
@@ -329,8 +342,11 @@ impl WinInput {
             &keys::held_vks(&self.held),
         )?;
         // Checked before anything is sent.
-        let (cursor, front) = (pointer().unwrap_or_default(), front_window());
+        let (cursor, front) = (pointer().unwrap_or_default(), front_window_soon());
         keys::refuse_own_windows(events, cursor, &|x, y| is_own(window_at(x, y)), is_own(front))?;
+        let administrator = capability::administrator();
+        let barred = |h: HWND| probe::barred(h, administrator);
+        keys::refuse_barred(events, cursor, &|x, y| barred(window_at(x, y)), barred(front))?;
         if let Some(target) = target {
             // Private mode: the pointer and the keys stay on the bound app,
             // as in background mode.
@@ -362,7 +378,7 @@ impl WinInput {
         let front = || front_window().0 as isize;
         let on_target = |w: isize| {
             let w = probe::hwnd(w);
-            !is_own(w) && target.is_none_or(|t| owned_by(w, t))
+            !is_own(w) && barred(w).is_none() && target.is_none_or(|t| owned_by(w, t))
         };
         let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
         let driven = keys::drive(

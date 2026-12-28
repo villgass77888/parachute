@@ -142,7 +142,7 @@ def _sweep(say) -> None:
                 took = time.perf_counter() - start
                 if took > CASE_S:
                     say(f"slow {label}: the case took {took:.1f} s")
-    # Lines that name Parachute's own files: no pattern, and still linear. A
+    # Lines that name Casper's own files: no pattern, and still linear. A
     # line is at most the cap, a typed line twice that.
     for unit in DATA["own_units"]:
         label = f"own state {unit!a}"

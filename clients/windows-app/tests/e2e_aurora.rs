@@ -96,11 +96,11 @@ fn real_desktop() -> bool {
     std::env::var("FREEFALL_WINDOWS_E2E").as_deref() == Ok("1")
 }
 
-/// Milliseconds until nothing flows any more.
+/// Milliseconds until only the slow light of a window at rest is left.
 #[track_caller]
 fn ends(sheet: &Sheet) -> u128 {
     let since = Instant::now();
-    while sheet.flowing() || sheet.running() {
+    while !sheet.resting() {
         assert!(
             since.elapsed() < Duration::from_secs(5),
             "it never ends: {} {}",
@@ -120,9 +120,20 @@ fn it_flows_while_something_goes_on_and_ends_as_that_ended() {
     let _runtime = freefall_windows::win::Runtime::new().unwrap();
     glass::want_wave(true);
     let sheet = open(28);
-    assert!(!sheet.flowing() && !sheet.running(), "at rest there is no clock");
+    assert!(sheet.resting(), "at rest it drifts");
     let halo = || sheet.halo_lit().expect("a graphics card").0;
     assert_eq!(halo(), 0.0);
+    let painted = |ms: u64| {
+        let before = PAINTS.get();
+        wait(ms);
+        u64::from(PAINTS.get() - before) * 1000 / ms
+    };
+    let rests = painted(1500);
+    println!("pictures a second at rest: {rests}");
+    assert!(
+        (1..40).contains(&rests),
+        "slow, and not for every picture of the screen: {rests}"
+    );
 
     sheet.set(page(&sheet), Some(Mode::Working));
     wait(600);
@@ -132,11 +143,7 @@ fn it_flows_while_something_goes_on_and_ends_as_that_ended() {
         sheet.halo_lit()
     );
     assert!(sheet.halo_lit().unwrap().1, "it breathes");
-    let painted = |ms: u64| {
-        let before = PAINTS.get();
-        wait(ms);
-        u64::from(PAINTS.get() - before) * 1000 / ms
-    };
+    assert!(!sheet.resting());
     let fresh = painted(1500);
     wait(3000);
     let tired = painted(1500);
@@ -158,7 +165,7 @@ fn it_flows_while_something_goes_on_and_ends_as_that_ended() {
     // Something came into use: once round, and over.
     sheet.once();
     wait(200);
-    assert!(sheet.flowing());
+    assert!(sheet.flowing() && !sheet.resting());
     let once = ends(&sheet);
     assert!((1500..4000).contains(&once), "{once} ms");
     // It ends while nobody sees the window: nothing of it comes back with it.
@@ -175,7 +182,8 @@ fn it_flows_while_something_goes_on_and_ends_as_that_ended() {
     sheet.set(page(&sheet), None);
     show(SW_SHOWNOACTIVATE);
     wait(5);
-    assert_eq!((sheet.flowing(), sheet.halo_lit()), (false, Some((0.0, false))));
+    assert!(!sheet.flowing() || sheet.resting(), "only the light at rest");
+    assert_eq!(sheet.halo_lit(), Some((0.0, false)));
     // What goes on lights up again.
     show(SW_HIDE);
     sheet.set(page(&sheet), Some(Mode::Working));

@@ -1,4 +1,4 @@
-//! The mark on the screen that says Parachute listens. The microphone is open
+//! The mark on the screen that says Casper listens. The microphone is open
 //! only while it is there ([`crate::shell`] has the order), and it never takes
 //! the keyboard: the user goes on in the window they are in.
 //!
@@ -112,7 +112,7 @@ pub fn register() -> Result<(), String> {
 pub fn create(tell: Box<dyn Fn(Event)>) -> Result<(), String> {
     let window = window::create(&Spec {
         class: MARK_CLASS,
-        title: w!("Parachute listens"),
+        title: w!("Casper listens"),
         style: WS_POPUP,
         ex_style: WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
         rect: [0; 4],

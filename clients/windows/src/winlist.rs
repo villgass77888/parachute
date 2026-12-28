@@ -264,11 +264,11 @@ pub fn find_target(
 /// The executable that hosts console programs on Windows 11 (public #919).
 const TERMINAL: &str = "WindowsTerminal";
 
-/// Parachute's own programs: the app and the headless client.
-const OWN_IMAGES: [&str; 2] = ["parachute-app", "freefall-windows"];
-const OWN_WINDOW: &str = "Private mode cannot share Parachute itself. Name the app to work in";
+/// Casper's own programs: the app and the headless client.
+const OWN_IMAGES: [&str; 3] = ["casper-app", "parachute-app", "freefall-windows"];
+const OWN_WINDOW: &str = "Private mode cannot share Casper itself. Name the app to work in";
 
-/// Names Private mode never binds, whatever is on screen: Parachute itself,
+/// Names Private mode never binds, whatever is on screen: Casper itself,
 /// and programs that draw windows belonging to other programs.
 fn refusal(name: &str) -> Option<String> {
     if OWN_IMAGES.iter().any(|own| exe_matches(name, own)) {
@@ -300,7 +300,7 @@ fn refusal(name: &str) -> Option<String> {
 }
 
 /// The apps Private mode can share now, by executable name, topmost first:
-/// what the app's picker offers. Not Parachute, not the programs it refuses,
+/// what the app's picker offers. Not Casper, not the programs it refuses,
 /// not the desktop, and no password manager.
 pub fn shareable(
     raws: &[RawWindow],
@@ -486,7 +486,7 @@ mod tests {
                 2 => "Notepad.exe",
                 3 => "WindowsTerminal.exe",
                 4 => "ApplicationFrameHost.exe",
-                5 => "parachute-app.exe",
+                5 => "casper-app.exe",
                 6 => "1Password.exe",
                 7 => "my.tool.exe",
                 8 => return None,
@@ -712,7 +712,12 @@ mod tests {
         let start = |pid: u32| Some(pid as u64);
         let none = |_| String::new();
         // By name, on screen or not.
-        for name in ["parachute-app", "Parachute-App.exe", r"C:\x\freefall-windows.exe"] {
+        for name in [
+            "parachute-app",
+            "casper-app",
+            "Casper-App.exe",
+            r"C:\x\freefall-windows.exe",
+        ] {
             let e = find_target_in(&raws, name, ME, &start, &store_image, &none).unwrap_err();
             assert_eq!(e, OWN_WINDOW, "{name}");
             assert_eq!(find_target(&[], name, &store_image).unwrap_err(), OWN_WINDOW, "{name}");

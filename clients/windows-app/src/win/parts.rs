@@ -2,22 +2,25 @@
 //! real controls (docs/windows-ui-design.md, section 5).
 
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
-    D2D1_FIGURE_END_OPEN,
+    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
+    D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL,
-    D2D1_CAP_STYLE_ROUND, D2D1_ELLIPSE, D2D1_LAYER_PARAMETERS1, D2D1_LINE_JOIN_ROUND, D2D1_QUADRATIC_BEZIER_SEGMENT,
-    D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE, ID2D1Brush, ID2D1DeviceContext,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND,
+    D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_PARAMETERS1, D2D1_LINE_JOIN_ROUND,
+    D2D1_STROKE_STYLE_PROPERTIES, ID2D1DeviceContext,
 };
+
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
 use super::glass::{Brush, Shape};
 use super::letters::{Fit, Letters};
+use crate::ghost;
 use crate::glass::Icon;
 use crate::layout::{self, Dot, Font, Have, Ink, Kind, Measure, Part, Place, Tone};
 use crate::models::Mark;
 use crate::motion::{self, Lively, Pose, React, Store, Truth};
-use crate::theme::{Glass, Paint, Rgb, Skin, Theme, Tokens};
+use crate::theme::{Glass, Paint, Rgb, Skin, Theme};
 
 type Done = windows::core::Result<()>;
 
@@ -911,7 +914,7 @@ impl Painter<'_> {
         self.fill(round, times(solid(self.glass().primary), life.chosen()))
     }
 
-    /// What Parachute knows about a model, in a word.
+    /// What Casper knows about a model, in a word.
     fn tag(&self, words: &str, mark: Mark, at: [f32; 4]) -> Done {
         let (g, shape) = (self.glass(), Shape(at, at[3] / 2.0));
         let (fill, ink) = match mark {
@@ -1065,58 +1068,75 @@ impl Painter<'_> {
         self.text(text, font, Fit::Middle, [left + ICON + GAP, y, words + 1.0, h], ink)
     }
 
-    /// `assets/parachute/parachute.svg`, a drawing 64 wide.
-    fn mark(&self, [x, y, side, _]: [f32; 4]) -> Done {
-        let (g, tokens) = (self.glass(), Tokens::get());
-        let (ground, ink) = match self.skin.gray {
-            Some(_) => (g.primary, g.primary_ink),
-            None => (tokens.emerald, tokens.white),
+    /// Casper as he is on the screen; `assets/parachute/make_icons.py` made the
+    /// picture.
+    fn mark(&self, at: [f32; 4]) -> Done {
+        const SIDE: u32 = 128;
+        const MARK: &[u8; (SIDE * SIDE * 4) as usize] = include_bytes!("../../../../assets/parachute/mark.bgra");
+        if self.skin.gray.is_some() {
+            return self.plain_mark(at);
+        }
+        let [x, y, side, _] = at;
+        let to = D2D_RECT_F {
+            left: x,
+            top: y,
+            right: x + side,
+            bottom: y + side,
         };
-        let unit = side / 64.0;
-        self.fill(Shape([x, y, side, side], 15.0 * unit), solid(ground))?;
-        let white: ID2D1Brush = Brush(self.dc).solid(solid(ink))?;
-        let at = |px: f32, py: f32| {
-            let mut e = D2D1_ELLIPSE::default();
-            (e.point.X, e.point.Y) = (x + px * unit, y + py * unit);
-            e.point
-        };
-        let mut weight = D2D1_ELLIPSE {
-            radiusX: 4.5 * unit,
-            radiusY: 4.5 * unit,
+        let kind = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
             ..Default::default()
         };
-        weight.point = at(32.0, 52.0);
-        // SAFETY: objects of one factory, used on this thread; structures that
-        // outlive the calls.
+        let size = D2D_SIZE_U {
+            width: SIDE,
+            height: SIDE,
+        };
+        // SAFETY: as many bytes as the size says, and structures that outlive
+        // the calls.
         unsafe {
-            let factory = self.dc.GetFactory()?;
-            let canopy = factory.CreatePathGeometry()?;
-            let sink = canopy.Open()?;
-            sink.BeginFigure(at(10.0, 31.0), D2D1_FIGURE_BEGIN_FILLED);
-            sink.AddArc(&D2D1_ARC_SEGMENT {
-                point: at(54.0, 31.0),
-                size: D2D_SIZE_F {
-                    width: 22.0 * unit,
-                    height: 20.0 * unit,
-                },
-                rotationAngle: 0.0,
-                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                arcSize: D2D1_ARC_SIZE_SMALL,
-            });
-            for right in [54.0, 43.0, 32.0, 21.0] {
-                sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
-                    point1: at(right - 5.5, 26.5),
-                    point2: at(right - 11.0, 31.0),
-                });
+            let picture = self
+                .dc
+                .CreateBitmap(size, Some(MARK.as_ptr().cast()), SIDE * 4, &kind)?;
+            let smooth = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
+            self.dc.DrawBitmap(&picture, Some(&to), 1.0, smooth, None, None);
+        }
+        Ok(())
+    }
+
+    /// In the user's own colours: its outline.
+    fn plain_mark(&self, [x, y, side, _]: [f32; 4]) -> Done {
+        let g = self.glass();
+        let (ground, ink) = (g.primary, g.primary_ink);
+        let unit = side / 64.0;
+        self.fill(Shape([x, y, side, side], 15.0 * unit), solid(ground))?;
+        let part = 0.66 * unit;
+        let at = |p: (f32, f32)| (x + side / 2.0 + p.0 * part, y + side / 2.0 + (p.1 + 1.5) * part);
+        let fill = |points: Vec<(f32, f32)>, paint: Paint| -> Done {
+            let points: Vec<_> = points.into_iter().map(at).collect();
+            let shape = super::ghost::path(self.dc, &points, true)?;
+            let brush = Brush(self.dc).solid(paint)?;
+            // SAFETY: objects of one factory, used on this thread.
+            unsafe { self.dc.FillGeometry(&shape, &brush, None) };
+            Ok(())
+        };
+        let on_edge = |points: Vec<(f32, f32)>| points.into_iter().map(|p| (p.0, p.1 + 20.0)).collect::<Vec<_>>();
+        let body = ghost::peeking().into_iter().map(|p| (p.0, p.1.min(2.0)));
+        fill(on_edge(body.collect()), solid(ink))?;
+        for eye in [-9.4, 9.4] {
+            fill(on_edge(ghost::oval((eye, -24.0), (6.4, 8.6))), solid(ground))?;
+            fill(on_edge(ghost::oval((eye - 1.6, -26.6), (2.2, 2.8))), solid(ink))?;
+        }
+        for hand in [-24.0, 24.0] {
+            for finger in [-5.4, 0.0, 5.4] {
+                let x = hand + finger;
+                fill(on_edge(ghost::limb((x, 5.0), (x, -5.0), 3.4)), solid(ground))?;
+                fill(on_edge(ghost::limb((x, 5.0), (x, -5.0), 2.3)), solid(ink))?;
             }
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink.Close()?;
-            self.dc.FillGeometry(&canopy, &white, None);
-            for from in [10.0, 21.0, 43.0, 54.0] {
-                self.dc
-                    .DrawLine(at(from, 31.0), at(32.0, 52.0), &white, 2.0 * unit, None);
-            }
-            self.dc.FillEllipse(&weight, &white);
         }
         Ok(())
     }

@@ -51,7 +51,7 @@ pub struct Mic(Arc<Shared>);
 
 impl Mic {
     /// Open the default microphone. Only for a press by the user, and only
-    /// while the screen says that Parachute listens.
+    /// while the screen says that Casper listens.
     pub fn open(tell: impl Fn(Heard) + Send + 'static) -> Mic {
         let shared = Arc::new(Shared {
             want: AtomicU8::new(RECORD),

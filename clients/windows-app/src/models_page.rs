@@ -192,8 +192,8 @@ impl View<'_> {
             true => "Everything stays on this computer.".to_string(),
             false => {
                 let asks = match self.next() {
-                    _ if !self.new_to.is_empty() => " Parachute asks you first.",
-                    Next::Same => " Parachute asks you before the first time.",
+                    _ if !self.new_to.is_empty() => " Casper asks you first.",
+                    Next::Same => " Casper asks you before the first time.",
                     // The button needs the room, and they were agreed to.
                     _ => "",
                 };
@@ -448,7 +448,7 @@ fn list(b: &mut Body, view: &View, vendor: &str, model: &str) {
     b.f.gap(8);
     b.cut();
     if view.typing {
-        let text = format!("The exact name, as {} writes it. Parachute cannot check it.", p.chip());
+        let text = format!("The exact name, as {} writes it. Casper cannot check it.", p.chip());
         let field = layout::Field {
             large: false,
             secret: false,

@@ -16,7 +16,7 @@ use crate::supervisor;
 
 /// `app_data` is `%APPDATA%`.
 pub fn path(app_data: &Path) -> PathBuf {
-    app_data.join(crate::NAME).join("consent.json")
+    app_data.join(crate::FOLDER).join("consent.json")
 }
 
 /// A launch whose every recipient the user has accepted.

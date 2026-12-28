@@ -1,4 +1,4 @@
-//! What this computer lets Parachute do. `win::capability` looks; the app
+//! What this computer lets Casper do. `win::capability` looks; the app
 //! says it in words.
 
 #[derive(Debug, Clone, PartialEq, Eq)]

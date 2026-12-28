@@ -782,7 +782,7 @@ fn it_follows_the_app_to_the_other_screen() {
 }
 
 /// The pixels on the screen just outside the middle of each side of the
-/// fixture's button. `drawn`: with Parachute's drawings, which it lets a
+/// fixture's button. `drawn`: with Casper's drawings, which it lets a
 /// picture show for that moment.
 fn around_button(fixture: HWND, drawn: bool) -> [Vec<u32>; 4] {
     // SAFETY: windows of this process and the fixture's, and the screen's

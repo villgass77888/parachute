@@ -31,7 +31,7 @@ const NAMED: [(&str, u16); 12] = [
     ("Pause", 0x13),
 ];
 
-/// Shortcuts Windows or nearly every app needs, so Parachute never takes them.
+/// Shortcuts Windows or nearly every app needs, so Casper never takes them.
 const RESERVED: [&str; 17] = [
     "Ctrl+Alt+Delete",
     "Alt+F4",
@@ -69,7 +69,7 @@ pub const DEFAULT_TALK: Hotkey = Hotkey {
     modifiers: MOD_CONTROL | MOD_SHIFT,
     vk: 0x20,
 };
-/// For when the others are taken by Parachute itself.
+/// For when the others are taken by Casper itself.
 pub const SPARE_TALK: Hotkey = Hotkey {
     modifiers: MOD_ALT | MOD_SHIFT,
     vk: 0x20,
@@ -78,13 +78,13 @@ pub const SPARE_TALK: Hotkey = Hotkey {
 /// The shortcuts as the settings take them. The second may be left out.
 pub fn all(open: &str, stop: &str, talk: &str) -> Result<(Hotkey, Option<Hotkey>, Hotkey), String> {
     let wrong = |name: &str, why: String| format!("{name}: {why}.");
-    let open = Hotkey::parse(open).map_err(|why| wrong("Open Parachute", why))?;
+    let open = Hotkey::parse(open).map_err(|why| wrong("Open Casper", why))?;
     let stop = match stop.trim() {
         "" => None,
         stop => Some(Hotkey::parse(stop).map_err(|why| wrong("Stop a task", why))?),
     };
     if stop == Some(open) {
-        return Err(wrong("Stop a task", format!("{open} opens Parachute already")));
+        return Err(wrong("Stop a task", format!("{open} opens Casper already")));
     }
     let talk = Hotkey::parse(talk).map_err(|why| wrong("Hold to talk", why))?;
     if talk == open || stop == Some(talk) {
@@ -218,9 +218,9 @@ mod tests {
             assert!(e.contains("Hold to talk"), "{e}");
         }
         for (open, stop, why) in [
-            ("", "", "Open Parachute"),
+            ("", "", "Open Casper"),
             ("Ctrl+Alt+Space", "Esc", "Stop a task: Esc is the stop key"),
-            ("Ctrl+Alt+Space", "alt+ctrl+space", "opens Parachute already"),
+            ("Ctrl+Alt+Space", "alt+ctrl+space", "opens Casper already"),
         ] {
             let e = all(open, stop, talk).unwrap_err();
             assert!(e.contains(why), "{e}");

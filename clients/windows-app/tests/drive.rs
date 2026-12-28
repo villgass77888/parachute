@@ -1,6 +1,6 @@
 //! Drive mode on the real desktop: what the `TODO(drive)` in the core's
-//! `runner.rs` asks for, run and measured. No program offers drive yet: these
-//! tests open the session the way the app does and set `drive_consent`.
+//! `runner.rs` asks for, run and measured. These tests
+//! open the session the way the app does and set `drive_consent`.
 //!
 //! THEY MOVE THE POINTER AND TYPE. Needs `FREEFALL_WINDOWS_E2E=1` and a built
 //! fixture, one process per test, hands off, nothing unsaved open. Each waits
@@ -292,6 +292,28 @@ impl Desk {
         desk.listen();
         assert_ne!(desk.frame.0, 0, "no frame: {:?}", desk.events);
         desk
+    }
+
+    /// The user says yes to `q`. How long it was kept until the hand rested.
+    fn says_yes(&mut self) -> Duration {
+        let said = Instant::now();
+        let yes = Order::AnswerConfirm {
+            id: "q".into(),
+            approve: true,
+        };
+        self.events = self.driver.send(yes).unwrap();
+        let closed = |e: &Event| match e {
+            Event::Confirm(confirm::Event::Closed { approved, .. }) => Some(*approved),
+            _ => None,
+        };
+        loop {
+            if let Some(approved) = self.events.iter().find_map(closed) {
+                assert!(approved, "the yes counts: {:?}", self.events);
+                return said.elapsed();
+            }
+            assert!(said.elapsed() < Duration::from_secs(3), "the yes never went out");
+            self.events = self.driver.step(TURN).unwrap();
+        }
     }
 
     /// What the session told its brain.
@@ -696,7 +718,7 @@ fn a_hand_that_leaves_after_a_yes() {
     let mut f = Fixture::at(240, 200);
     for bound in [true, false] {
         for (hand, after) in [("leaves at once", 0), ("rests a second", 1000)] {
-            let mut ran = 0;
+            let (mut ran, mut waited) = (0, Duration::ZERO);
             for round in 0..10 {
                 let mut desk = Desk::open(&runtime, bound.then_some(&f));
                 let click = format!("click {}", desk.at(f.middle(NAME)));
@@ -712,20 +734,14 @@ fn a_hand_that_leaves_after_a_yes() {
                     desk.step();
                 }
                 user_clicks();
-                let yes = Order::AnswerConfirm {
-                    id: "q".into(),
-                    approve: true,
-                };
-                desk.events.extend(desk.driver.send(yes).unwrap());
-                let closed = |e: &Event| matches!(e, Event::Confirm(confirm::Event::Closed { approved: true, .. }));
-                assert!(desk.events.iter().any(closed), "the yes counts: {:?}", desk.events);
                 let seq = desk.frame.0;
-                let mut brain = std::mem::replace(&mut desk.brain, mem_pair().0);
                 let r = std::thread::scope(|s| {
                     s.spawn(move || {
                         std::thread::sleep(Duration::from_millis(after));
                         user_moves(400);
                     });
+                    waited = waited.max(desk.says_yes());
+                    let mut brain = std::mem::replace(&mut desk.brain, mem_pair().0);
                     let answers = s.spawn(move || {
                         std::thread::sleep(Duration::from_millis(20 + 23 * round));
                         let line = json!({"cmd_id": "a", "line": "type \"word\"", "frame_seq": seq,
@@ -749,7 +765,9 @@ fn a_hand_that_leaves_after_a_yes() {
                 f.hear(20);
             }
             let scope = if bound { "one app" } else { "full screen" };
-            println!("{scope}, the hand {hand}: {ran} of 10 approved lines ran");
+            println!("{scope}, the hand {hand}: {ran} of 10 approved lines ran; a yes waited {waited:?} at most");
+            // A hand that starts to move again later is a takeover, as it should be.
+            assert!(after > 0 || ran == 10, "{scope}: {ran} of 10");
         }
     }
 }
@@ -796,4 +814,109 @@ fn a_killed_program_that_holds_shift() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(!is_down(VK_LSHIFT));
+}
+
+/// Set to `1` when the owner sits at the PC, to `played` to try the test out.
+fn by_hand() -> Option<bool> {
+    let how = std::env::var("FREEFALL_BY_HAND").ok()?;
+    real_desktop().then_some(how == "played")
+}
+
+/// Check 8 with a real hand: ten times "Press me" is the yes, and then the
+/// hand goes away as it likes. The agent types into the same window. It
+/// measures; nothing is asserted about how often it works.
+#[test]
+fn by_hand_ten_approvals() {
+    ten_approvals(true);
+}
+
+#[test]
+fn by_hand_ten_approvals_on_the_whole_screen() {
+    ten_approvals(false);
+}
+
+fn ten_approvals(bound: bool) {
+    let Some(played) = by_hand() else { return };
+    let runtime = Runtime::new().unwrap();
+    let mut f = Fixture::at(240, 200);
+    if played {
+        let (x, y) = f.middle(BUTTON);
+        // SAFETY: plain coordinates.
+        unsafe { windows::Win32::UI::WindowsAndMessaging::SetCursorPos(x as i32, y as i32) }.unwrap();
+    }
+    let mut ran = 0;
+    for round in 1..=10u64 {
+        let mut desk = Desk::open(&runtime, bound.then_some(&f));
+        say(
+            &mut desk.brain,
+            "confirm.request",
+            json!({"confirm_id": "q", "cmd_id": "c9", "summary": "type", "countdown_s": 300}),
+        );
+        let start = Instant::now();
+        while f.hear(1).0.is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(300), "nobody pressed the button");
+            desk.step();
+            if played && start.elapsed() > Duration::from_millis(700) {
+                user_clicks();
+                std::thread::sleep(Duration::from_millis(60));
+            }
+        }
+        let waited = desk.says_yes();
+        std::thread::sleep(Duration::from_millis(20 + 23 * (round - 1)));
+        desk.order(&["type \"word\"".into()]);
+        let r = desk.results(1);
+        ran += usize::from(r[0].ok);
+        println!(
+            "approval {round}: ran {}, the yes waited {waited:?}, {:?}",
+            r[0].ok, r[0]
+        );
+    }
+    let scope = if bound { "one app" } else { "full screen" };
+    println!("{scope}, a real hand: {ran} of 10 approved lines ran");
+}
+
+/// Check 4: Windows asks about an administrator program while the agent types
+/// with Shift held. The owner answers No. Afterwards nothing is held.
+#[test]
+fn by_hand_an_administrator_prompt_cuts_the_typing_short() {
+    if by_hand() != Some(false) {
+        return;
+    }
+    let _up = hands_off();
+    let runtime = Runtime::new().unwrap();
+    let mut f = Fixture::at(240, 200);
+    let mut desk = Desk::open(&runtime, Some(&f));
+    let mut batch = vec![format!("click {}", desk.at(f.middle(NAME))), "hold shift".into()];
+    batch.extend(vec![format!("type \"{}\"", "word ".repeat(40)); 6]);
+    batch.push("release shift".into());
+    // It only prints a name; No is the answer that is wanted anyway.
+    let mut asks = Command::new("powershell.exe")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command"])
+        .arg("Start-Process whoami.exe -Verb RunAs -WindowStyle Hidden")
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let r = desk.run(&batch);
+    println!("held right after the lines: shift {}", is_down(VK_LSHIFT));
+    let start = Instant::now();
+    while asks.try_wait().unwrap().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(90), "the prompt was not answered");
+        desk.step();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    desk.step();
+    let (shift, button) = (is_down(VK_LSHIFT), is_down(VK_LBUTTON));
+    f.hear(300);
+    println!(
+        "{} of 1200 characters arrived; the fixture tells 511 at most",
+        f.name.len()
+    );
+    println!("{} of {} lines ran; {:?}", r.len() - failed(&r), r.len(), r);
+    println!("nacks {:?}, stopped {}", desk.nacks, desk.stopped());
+    println!("after the prompt: shift down {shift}, button down {button}");
+    assert!(!shift && !button, "something is still held");
+    assert!(
+        failed(&r) > 0,
+        "nothing was cut short: does Windows show a prompt here at all?"
+    );
 }

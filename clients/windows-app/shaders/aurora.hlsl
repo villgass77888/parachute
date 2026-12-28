@@ -19,7 +19,9 @@ cbuffer Aurora : register(b0)   // 144 bytes; the Rust mirror is `aurora::Block`
     float  Strength; //  24  at the edge, 0..1
     float  Cap;      //  28  the most there may be where words are
     float  Green;    //  32  how far every colour is on its way to emerald, 0..1
-    float3 Unused;   //  36
+    float  Water;    //  36  how much there may be inside, 0..1
+    float  Adds;     //  40  1: it lights up what is dark and dims no word; 0: it tints
+    float  Unused;   //  44
     float4 C0;       //  48  once round: emerald (rgb; a unused),
     float4 C1;       //  64  blue,
     float4 C2;       //  80  violet,
@@ -76,12 +78,34 @@ float3 lap(float k)
     return lerp(c, C0.rgb, saturate((k - 0.88) / 0.12));
 }
 
+// 1 in the corners of the card, 0 from `far` units away from them.
+float corner(float2 p, float near, float far)
+{
+    return 1.0 - smoothstep(near, far, length(min(p, Size - p)));
+}
+
+// Slow light in the corners of the glass, like colour let into water: one soft
+// bank and no lines. The middle, where the words are, stays clear.
+float4 water(float2 p)
+{
+    float2 q = p / 120.0;
+    q += 0.45 * sin(q.yx * 1.30 + float2(0.24, -0.20) * T + float2(0.0, 1.7));
+    float bank = 0.5 + 0.5 * sin(1.10 * q.x + 1.60 * q.y + 0.20 * T);
+    float2 sway = 9.0 * sin(p.yx / 46.0 + float2(0.31, -0.27) * T);
+    float near = corner(p, 0.0, 130.0) * corner(p + sway, 0.0, 118.0);
+    float3 c = lap(frac(0.05 * q.x + 0.04 * q.y + 0.5 * along(p) - Turn + 8.0));
+    c = lerp(c, C0.rgb, Green);
+    float a = Water * saturate(Strength) * near * (0.55 + 0.45 * bank);
+    return float4(c * a, a * (1.0 - Adds));
+}
+
 float4 ps(float4 at : SV_Position) : SV_Target
 {
     const float TURN = 6.2831853;
     float2 p = at.xy / Scale;
     float d = max(-sd_card(p), 0.0);
-    if (d > 28.0) return 0.0;
+    float4 inside = water(p) * smoothstep(0.0, 10.0, d);
+    if (d > 28.0) return inside;
     float s = along(p);
     float3 c = lap(frac(s - Turn + 0.08 * sin(TURN * 3.0 * s + T) + 1.0));
     c = lerp(c, C0.rgb, Green);
@@ -90,6 +114,9 @@ float4 ps(float4 at : SV_Position) : SV_Target
                               * (0.5 + 0.5 * sin(TURN * 3.0 * s + 2.0 - 1.4 * T));
     float falls = 0.95 * exp(-d / 6.0) + 0.30 * exp(-d / 22.0);
     float ceiling = Cap * exp(max(12.0 - d, 0.0) / 4.0);
+    // The sides keep a thin thread of it.
+    cloud *= 0.30 + 0.70 * corner(p, 40.0, 130.0);
     float a = min(min(Strength * cloud * falls, ceiling), 1.0) * (1.0 - smoothstep(20.0, 28.0, d));
-    return float4(c * a, a);
+    // The edge over what is inside.
+    return float4(c * a + inside.rgb * (1.0 - a), a + inside.a * (1.0 - a));
 }

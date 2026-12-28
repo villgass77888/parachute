@@ -171,7 +171,7 @@ impl Gate {
             match dialog(&request) {
                 Answer::Accept => output(format!("consent: accepted for {whom}")),
                 Answer::Decline => return Err("no screen sent: you did not accept".into()),
-                Answer::NoOne => return Err("no screen sent: Parachute needs your yes before the first frame".into()),
+                Answer::NoOne => return Err("no screen sent: Casper needs your yes before the first frame".into()),
             }
         } else {
             let changed = if before.is_some() {
@@ -183,7 +183,7 @@ impl Gate {
                 String::new()
             };
             let question = format!(
-                "Parachute sends your screen, the text you type and the text of the app you use to {whom}, \
+                "Casper sends your screen, the text you type and the text of the app you use to {whom}, \
                  while this run lasts.{changed} No screen is sent before you accept. \
                  Press Enter to accept, or type n and Enter to stop: "
             );
@@ -194,7 +194,7 @@ impl Gate {
             });
             if !yes {
                 return Err(match answer {
-                    None => "no screen sent: Parachute needs your yes before the first frame, and no one could \
+                    None => "no screen sent: Casper needs your yes before the first frame, and no one could \
                              answer (no terminal). Run it in a terminal, or add --yes to accept the recipients \
                              it names."
                         .into(),
@@ -463,14 +463,14 @@ mod tests {
         let path = d.join(FILE);
         let mut out = Vec::new();
         let (g, asked) = gate(&path, false, &[None, Some("")]);
-        let mut g = g.sharing("Parachute is sharing your full screen".into());
+        let mut g = g.sharing("Casper is sharing your full screen".into());
         assert!(g.check(&names(&["OpenAI"]), &mut |l| out.push(l)).is_err());
         assert!(out.is_empty(), "{out:?}");
         assert!(asked.borrow()[0].contains("No screen is sent before you accept"));
         g.check(&names(&["OpenAI"]), &mut |l| out.push(l)).unwrap();
         assert_eq!(
             out,
-            ["consent: accepted for OpenAI", "Parachute is sharing your full screen"]
+            ["consent: accepted for OpenAI", "Casper is sharing your full screen"]
         );
         let _ = std::fs::remove_dir_all(&d);
     }
