@@ -73,11 +73,11 @@ non-elevated process's hooks. Click a normal window first, or close the
 terminal running `freefall-windows`. The client says so before the first frame.
 
 Drive mode needs a consent UI the headless binary does not have, so
-`freefall-windows` refuses `--mode drive` today (TODO in
-`clients/core/src/runner.rs`). The drive fixes above are tested with fakes on
+`freefall-windows` refuses `--mode drive` (`clients/core/src/runner.rs`). The app
+offers it, for one shared app, once it is allowed under Settings, Safety. The drive fixes above are tested with fakes on
 any OS and, on the Windows runner, by `tests/e2e_windows.rs`. They ran on a real
 desktop on 25 December 2026 (`clients/windows-app/tests/drive.rs`): the results,
-and what is still open, are in `docs/windows-progress.md`, PR 25.
+and the two checks made by hand on 28 December, are in `docs/windows-progress.md`.
 
 The session sends `platform: "windows"` in `session.create`, so the brain plans
 ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms

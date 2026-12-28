@@ -1906,6 +1906,9 @@ over a place the agent wants to click, the MSI's names, a way to hide the ghost.
   as a takeover, as it should. The clicks came fast, five of them within 0.4 s
   of the question. The rule was not changed. To wait until the hand rests
   before an approved line runs would need a plan of its own.
-- **Check 4, a UAC prompt during typing, is still open.** Its test is there
-  (`by_hand_an_administrator_prompt_cuts_the_typing_short`), but no prompt came
-  up in the first try, so it showed nothing.
+- **Check 4, a UAC prompt during typing: passed.** The prompt came on the
+  secure desktop after 25 of 1200 characters, with Shift held, and was answered
+  with No. The line ended with `off_target_window`, no later line ran, and Shift
+  and the mouse button were up right after the lines and after the prompt
+  (`by_hand_an_administrator_prompt_cuts_the_typing_short`).
+- With this, both checks that PR 27 waited for have been made.

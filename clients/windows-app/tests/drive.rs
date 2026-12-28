@@ -1,6 +1,6 @@
 //! Drive mode on the real desktop: what the `TODO(drive)` in the core's
-//! `runner.rs` asks for, run and measured. No program offers drive yet: these
-//! tests open the session the way the app does and set `drive_consent`.
+//! `runner.rs` asks for, run and measured. These tests
+//! open the session the way the app does and set `drive_consent`.
 //!
 //! THEY MOVE THE POINTER AND TYPE. Needs `FREEFALL_WINDOWS_E2E=1` and a built
 //! fixture, one process per test, hands off, nothing unsaved open. Each waits

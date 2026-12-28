@@ -76,8 +76,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     // Input::release_all, Client's Drop); takeover firing while a batch runs
     // (Client::poll_user before every command); drive points and keys
     // refused outside the target in Private mode (keys::require_on_target).
-    // Two checks need a hand and are still open: a SendInput that a UAC prompt
-    // cuts short, and ten real approvals.
+    // The two checks that need a hand, a UAC prompt during typing and ten real
+    // approvals, were made on 28 December 2026 (same file).
     if a.mode == Mode::Drive {
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
     }
