@@ -1331,6 +1331,59 @@ mod tests {
         assert!(d.send(Command::ClearDrawings).is_err());
     }
 
+    /// Drive, with a hand that does what the test says.
+    #[test]
+    fn in_drive_a_yes_waits_for_the_hand_and_everything_else_still_wins() {
+        use crate::safety::{UserEvent, UserEventKind as K};
+        let ended = |events: &[Event]| {
+            events.iter().find_map(|e| match e {
+                Event::Confirm(confirm::Event::Closed { approved, end, .. }) => Some((*approved, *end)),
+                _ => None,
+            })
+        };
+        let esc = K::KeyDown { escape: true };
+        // What the hand does in the first turns after the yes, if anything.
+        for (hand, for_ms, want, least, most) in [
+            (None, 0, (true, confirm::End::Answered), 300, 700),
+            (Some(K::MouseMove), 500, (true, confirm::End::Answered), 750, 1300),
+            (Some(K::MouseMove), 9000, (true, confirm::End::Answered), 1500, 1900),
+            (Some(esc), 60, (false, confirm::End::Escape), 0, 250),
+        ] {
+            let now: std::rc::Rc<std::cell::Cell<Option<K>>> = std::rc::Rc::default();
+            let seen = now.clone();
+            let mut cfg = ClientConfig::new("test");
+            cfg.mode = Mode::Drive;
+            cfg.drive_consent = true;
+            cfg.confirm = crate::safety::ConfirmPolicy::Ask;
+            let monitor = Box::new(move || {
+                let event = |kind| UserEvent { kind, tag: 0, t: 1.0 };
+                seen.get().map(event).into_iter().collect::<Vec<_>>()
+            });
+            let (mut d, mut brain, _h) = open_cfg(cfg, monitor);
+            ask(&mut d, "send it");
+            brain.got();
+            let r = json!({"confirm_id": "k", "cmd_id": "c1", "summary": "press return", "countdown_s": 60});
+            brain.say(ev::CONFIRM_REQUEST, r);
+            d.step(NOW).unwrap();
+            std::thread::sleep(confirm::SETTLE);
+            let yes = Command::AnswerConfirm {
+                id: "k".into(),
+                approve: true,
+            };
+            let (said, mut end) = (Instant::now(), ended(&d.send(yes.clone()).unwrap()));
+            assert_eq!(end, None, "{hand:?}: not at once");
+            while end.is_none() {
+                assert!(said.elapsed() < Duration::from_secs(5), "{hand:?}: still open");
+                now.set(hand.filter(|_| said.elapsed() < Duration::from_millis(for_ms)));
+                end = ended(&d.step(Duration::from_millis(20)).unwrap());
+            }
+            let took = said.elapsed().as_millis();
+            assert_eq!(end, Some(want), "{hand:?}");
+            assert!((least..=most).contains(&took), "{hand:?} for {for_ms} ms: {took} ms");
+            assert_eq!(count(&brain.got(), ev::CONFIRM_REPLY), 1, "one answer");
+        }
+    }
+
     #[test]
     fn nothing_piles_up_in_a_long_session() {
         let (mut d, mut brain, _h) = open();

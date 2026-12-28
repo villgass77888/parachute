@@ -76,6 +76,10 @@ pub struct Plan {
     pub draw: bool,
 }
 
+/// The whole screen is shared, and Drive is allowed for one app.
+const NO_DRIVE_SCREEN: &str = "Drive works in one app only. Choose Settings, then Sharing, and pick the app. Or allow \
+                               the whole screen under Safety.";
+
 /// Why Drive is not offered with these settings. None: it is.
 pub fn no_drive(s: &Settings) -> Option<&'static str> {
     if !s.drive_consent {
@@ -110,9 +114,13 @@ pub fn plan(s: &Settings, screen: &Shared) -> Result<(Plan, Option<&'static str>
     let vendor = s.provider.as_deref().and_then(|p| p.split(':').next());
     let demo = vendor.is_some_and(|v| v.trim().eq_ignore_ascii_case("fake"));
     let app = s.private_app.clone().filter(|_| s.capture == Capture::App);
+    // The whole screen has a consent of its own.
+    let on_screen = s.capture == Capture::Screen && s.drive_consent && s.drive_screen_consent;
     let mode = match s.mode {
         // A model that reads its answers from a list must never act.
         Mode::Background | Mode::Drive if demo => Mode::DryRun,
+        Mode::Drive if app.is_none() && on_screen => Mode::Drive,
+        Mode::Drive if app.is_none() && s.capture == Capture::Screen => return Err(NO_DRIVE_SCREEN.into()),
         Mode::Background | Mode::Drive if app.is_none() => {
             return Err(format!(
                 "{} works in one app only. Choose Settings, then Sharing, and pick the app.",
@@ -132,7 +140,7 @@ pub fn plan(s: &Settings, screen: &Shared) -> Result<(Plan, Option<&'static str>
     let plan = Plan {
         mode,
         scope,
-        drive_consent: s.drive_consent,
+        drive_consent: s.drive_consent && (on_screen || matches!(s.capture, Capture::App)),
         hide_password_managers: s.hide_password_managers,
         confirm_risky: s.confirm_risky,
         confirm_wait: Duration::from_secs(s.confirm_wait_s),
@@ -1724,7 +1732,28 @@ mod tests {
         s.provider = Some("ollama:a-model".into());
         s.capture = Capture::Screen;
         assert!(of(&s).unwrap_err().starts_with("Drive works in one app only"));
+        // The whole screen needs a yes of its own, on top of the first one.
+        s.drive_screen_consent = true;
+        let (whole, _) = of(&s).unwrap();
+        assert_eq!((whole.mode, whole.drive_consent), (Mode::Drive, true));
+        assert_eq!(whole.scope, Scope::Screen(screen.clone()));
+        s.drive_consent = false;
+        assert_eq!(of(&s), Err(NO_DRIVE_CONSENT.into()), "it is none without the first");
+        s.drive_consent = true;
+        s.mode = Mode::Background;
+        assert!(
+            of(&s).unwrap_err().contains("one app only"),
+            "Ghost mode stays in one app"
+        );
+        s.mode = Mode::Drive;
         s.capture = Capture::App;
+        s.private_app = None;
+        assert!(
+            of(&s).is_err(),
+            "one app is shared, but none is picked: never the screen instead"
+        );
+        s.private_app = Some("notepad".into());
+        s.drive_screen_consent = false;
         s.auto_start_brain = false;
         assert_eq!(of(&s), Err(NO_DRIVE_BRAIN.into()));
         s.auto_start_brain = true;

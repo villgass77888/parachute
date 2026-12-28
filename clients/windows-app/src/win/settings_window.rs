@@ -1271,7 +1271,7 @@ impl Open {
             WAIT_LESS => self.change(|s| s.confirm_wait_s = wait(s.confirm_wait_s, -1)),
             WAIT_MORE => self.change(|s| s.confirm_wait_s = wait(s.confirm_wait_s, 1)),
             DRIVE if (self.host.settings)().drive_consent => self.change(|s| {
-                s.drive_consent = false;
+                (s.drive_consent, s.drive_screen_consent) = (false, false);
                 if s.mode == Mode::Drive {
                     s.mode = Mode::DryRun;
                 }
@@ -1292,6 +1292,30 @@ impl Open {
                 self.over.take();
                 self.change(|s| s.drive_consent = true);
                 focus = Some(DRIVE);
+            }
+            DRIVE_SCREEN if (self.host.settings)().drive_screen_consent => self.change(|s| {
+                s.drive_screen_consent = false;
+                if s.mode == Mode::Drive && s.capture == Capture::Screen {
+                    s.mode = Mode::DryRun;
+                }
+            }),
+            DRIVE_SCREEN if !(self.host.settings)().drive_consent => {}
+            DRIVE_SCREEN => {
+                self.show_over(Over::DriveScreen);
+                focus = Some(DRIVE_SCREEN_NO);
+            }
+            DRIVE_SCREEN_NO => {
+                self.over.take();
+                focus = Some(DRIVE_SCREEN);
+            }
+            DRIVE_SCREEN_YES => {
+                if !self.settled() || !self.is_over(&Over::DriveScreen) {
+                    return;
+                }
+                self.over.take();
+                // On top of the first yes, never in place of it.
+                self.change(|s| s.drive_screen_consent = s.drive_consent);
+                focus = Some(DRIVE_SCREEN);
             }
             SHORTCUTS => {
                 if self.save_shortcuts() {
@@ -1623,6 +1647,7 @@ impl Open {
             Some(Over::Entries) if self.row.get().is_some() => self.post(WORDS_LEAVE),
             Some(Over::LeftOut) if self.row.get().is_some() => self.post(OUT_NO),
             Some(Over::Drive) => self.post(DRIVE_NO),
+            Some(Over::DriveScreen) => self.post(DRIVE_SCREEN_NO),
             Some(Over::Microphone(_)) => self.post(VOICE_NO),
             Some(Over::Memory(_)) => self.post(MEMORY_NO),
             Some(Over::Learning) => self.post(LEARN_NO),

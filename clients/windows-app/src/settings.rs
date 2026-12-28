@@ -99,6 +99,9 @@ pub struct Settings {
     pub confirm_risky: bool,
     pub confirm_wait_s: u64,
     pub drive_consent: bool,
+    /// Drive may use the whole shared screen too, not one app only. Never
+    /// without `drive_consent`.
+    pub drive_screen_consent: bool,
     pub hotkey_open: Hotkey,
     pub hotkey_stop: Option<Hotkey>,
     /// Held while the user talks.
@@ -128,6 +131,7 @@ impl Default for Settings {
             confirm_risky: true,
             confirm_wait_s: 3,
             drive_consent: false,
+            drive_screen_consent: false,
             hotkey_open: DEFAULT_OPEN,
             hotkey_stop: None,
             hotkey_talk: DEFAULT_TALK,
@@ -211,6 +215,7 @@ impl Settings {
                 None => d.confirm_wait_s,
             },
             drive_consent: yes("drive_consent", d.drive_consent),
+            drive_screen_consent: yes("drive_screen_consent", d.drive_screen_consent),
             hotkey_open: v["hotkey_open"]
                 .as_str()
                 .and_then(|k| Hotkey::parse(k).ok())
@@ -238,6 +243,7 @@ impl Settings {
                 .find(|k| *k != s.hotkey_open && s.hotkey_stop != Some(*k))
                 .unwrap_or(SPARE_TALK);
         }
+        s.drive_screen_consent &= s.drive_consent;
         if s.mode == Mode::Drive && !s.drive_consent {
             s.mode = d.mode;
         }
@@ -261,6 +267,7 @@ impl Settings {
             "confirm_risky": self.confirm_risky,
             "confirm_wait_s": self.confirm_wait_s,
             "drive_consent": self.drive_consent,
+            "drive_screen_consent": self.drive_screen_consent,
             "hotkey_open": self.hotkey_open.to_string(),
             "hotkey_stop": self.hotkey_stop.map(|k| k.to_string()),
             "hotkey_talk": self.hotkey_talk.to_string(),
@@ -420,6 +427,7 @@ mod tests {
             confirm_risky: false,
             confirm_wait_s: 7,
             drive_consent: true,
+            drive_screen_consent: true,
             hotkey_open: Hotkey::parse("Ctrl+Shift+F9").unwrap(),
             hotkey_stop: Hotkey::parse("Ctrl+Shift+F10").ok(),
             hotkey_talk: Hotkey::parse("Ctrl+Shift+F11").unwrap(),
@@ -435,7 +443,7 @@ mod tests {
     fn the_defaults_are_the_safe_ones() {
         let s = Settings::default();
         assert_eq!(s.mode, Mode::DryRun);
-        assert!(!s.drive_consent && s.confirm_risky && s.hide_password_managers);
+        assert!(!s.drive_consent && !s.drive_screen_consent && s.confirm_risky && s.hide_password_managers);
         assert_eq!((&s.memory, s.memory_to()), (&Remember::default(), None));
         assert_eq!((s.confirm_wait_s, s.provider, s.decider), (3, None, "local".into()));
         assert!(!s.launch_at_login && !s.voice.on && s.voice.agreed.is_none());

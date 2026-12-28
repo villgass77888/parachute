@@ -47,8 +47,9 @@ Right-click the tray icon and choose Settings.
   out, and "Forget", which takes back every yes about who receives data.
 - **Safety:** whether it asks before risky steps, how long a question waits, and
   the consent to Drive. The switch opens a page that says what Drive does; only
-  the yes there counts. With it, Drive can be picked,
-  for one shared app; the full screen is not driven.
+  the yes there counts. With it, Drive can be picked for one shared app. A second
+  switch, with a page and a yes of its own, lets Drive use the whole screen you
+  share. Turning Drive off turns both off.
 - **Voice:** whether you may talk to Parachute, and who turns speech into text
   (OpenAI or Google Gemini, with your saved key). Off until you say yes there.
 - **Shortcuts:** the keys that open Parachute, stop a task and let you talk.

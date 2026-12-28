@@ -294,6 +294,28 @@ impl Desk {
         desk
     }
 
+    /// The user says yes to `q`. How long it was kept until the hand rested.
+    fn says_yes(&mut self) -> Duration {
+        let said = Instant::now();
+        let yes = Order::AnswerConfirm {
+            id: "q".into(),
+            approve: true,
+        };
+        self.events = self.driver.send(yes).unwrap();
+        let closed = |e: &Event| match e {
+            Event::Confirm(confirm::Event::Closed { approved, .. }) => Some(*approved),
+            _ => None,
+        };
+        loop {
+            if let Some(approved) = self.events.iter().find_map(closed) {
+                assert!(approved, "the yes counts: {:?}", self.events);
+                return said.elapsed();
+            }
+            assert!(said.elapsed() < Duration::from_secs(3), "the yes never went out");
+            self.events = self.driver.step(TURN).unwrap();
+        }
+    }
+
     /// What the session told its brain.
     fn listen(&mut self) {
         while let Some(said) = self.brain.recv(Duration::ZERO).unwrap() {
@@ -696,7 +718,7 @@ fn a_hand_that_leaves_after_a_yes() {
     let mut f = Fixture::at(240, 200);
     for bound in [true, false] {
         for (hand, after) in [("leaves at once", 0), ("rests a second", 1000)] {
-            let mut ran = 0;
+            let (mut ran, mut waited) = (0, Duration::ZERO);
             for round in 0..10 {
                 let mut desk = Desk::open(&runtime, bound.then_some(&f));
                 let click = format!("click {}", desk.at(f.middle(NAME)));
@@ -712,20 +734,14 @@ fn a_hand_that_leaves_after_a_yes() {
                     desk.step();
                 }
                 user_clicks();
-                let yes = Order::AnswerConfirm {
-                    id: "q".into(),
-                    approve: true,
-                };
-                desk.events.extend(desk.driver.send(yes).unwrap());
-                let closed = |e: &Event| matches!(e, Event::Confirm(confirm::Event::Closed { approved: true, .. }));
-                assert!(desk.events.iter().any(closed), "the yes counts: {:?}", desk.events);
                 let seq = desk.frame.0;
-                let mut brain = std::mem::replace(&mut desk.brain, mem_pair().0);
                 let r = std::thread::scope(|s| {
                     s.spawn(move || {
                         std::thread::sleep(Duration::from_millis(after));
                         user_moves(400);
                     });
+                    waited = waited.max(desk.says_yes());
+                    let mut brain = std::mem::replace(&mut desk.brain, mem_pair().0);
                     let answers = s.spawn(move || {
                         std::thread::sleep(Duration::from_millis(20 + 23 * round));
                         let line = json!({"cmd_id": "a", "line": "type \"word\"", "frame_seq": seq,
@@ -749,7 +765,9 @@ fn a_hand_that_leaves_after_a_yes() {
                 f.hear(20);
             }
             let scope = if bound { "one app" } else { "full screen" };
-            println!("{scope}, the hand {hand}: {ran} of 10 approved lines ran");
+            println!("{scope}, the hand {hand}: {ran} of 10 approved lines ran; a yes waited {waited:?} at most");
+            // A hand that starts to move again later is a takeover, as it should be.
+            assert!(after > 0 || ran == 10, "{scope}: {ran} of 10");
         }
     }
 }
@@ -809,6 +827,15 @@ fn by_hand() -> Option<bool> {
 /// measures; nothing is asserted about how often it works.
 #[test]
 fn by_hand_ten_approvals() {
+    ten_approvals(true);
+}
+
+#[test]
+fn by_hand_ten_approvals_on_the_whole_screen() {
+    ten_approvals(false);
+}
+
+fn ten_approvals(bound: bool) {
     let Some(played) = by_hand() else { return };
     let runtime = Runtime::new().unwrap();
     let mut f = Fixture::at(240, 200);
@@ -819,7 +846,7 @@ fn by_hand_ten_approvals() {
     }
     let mut ran = 0;
     for round in 1..=10u64 {
-        let mut desk = Desk::open(&runtime, Some(&f));
+        let mut desk = Desk::open(&runtime, bound.then_some(&f));
         say(
             &mut desk.brain,
             "confirm.request",
@@ -834,18 +861,18 @@ fn by_hand_ten_approvals() {
                 std::thread::sleep(Duration::from_millis(60));
             }
         }
-        let yes = Order::AnswerConfirm {
-            id: "q".into(),
-            approve: true,
-        };
-        desk.events.extend(desk.driver.send(yes).unwrap());
+        let waited = desk.says_yes();
         std::thread::sleep(Duration::from_millis(20 + 23 * (round - 1)));
         desk.order(&["type \"word\"".into()]);
         let r = desk.results(1);
         ran += usize::from(r[0].ok);
-        println!("approval {round}: ran {}, {:?}", r[0].ok, r[0]);
+        println!(
+            "approval {round}: ran {}, the yes waited {waited:?}, {:?}",
+            r[0].ok, r[0]
+        );
     }
-    println!("one app, a real hand: {ran} of 10 approved lines ran");
+    let scope = if bound { "one app" } else { "full screen" };
+    println!("{scope}, a real hand: {ran} of 10 approved lines ran");
 }
 
 /// Check 4: Windows asks about an administrator program while the agent types

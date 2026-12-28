@@ -368,6 +368,56 @@ pub fn refuse_own_windows(
     )
 }
 
+/// A window that Drive keeps away from, whatever is shared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Barred {
+    PasswordManager,
+    /// It runs as administrator and Casper does not: Windows would drop the
+    /// input without a word, and Esc may not reach Casper.
+    Administrator,
+    /// Windows does not say whose it is.
+    Unknown,
+}
+
+impl Barred {
+    pub fn why(self) -> &'static str {
+        match self {
+            Barred::PasswordManager => "off_target_window: Casper stays out of password managers",
+            Barred::Administrator => "off_target_window: a program that runs as administrator",
+            Barred::Unknown => "off_target_window: Windows does not say whose window that is",
+        }
+    }
+}
+
+/// Drive never clicks, scrolls or types into a [`Barred`] window, and does
+/// nothing at all while one is in front that could keep Esc from Casper.
+/// Letting go is always allowed. Checked before anything is sent.
+pub fn refuse_barred(
+    events: &[PlannedEvent],
+    cursor: (f64, f64),
+    at: &dyn Fn(f64, f64) -> Option<Barred>,
+    front: Option<Barred>,
+) -> Result<(), String> {
+    let mut place = cursor;
+    for e in events {
+        let barred = match e {
+            PlannedEvent::MouseMove { x, y } => {
+                place = (*x, *y);
+                front.filter(|b| *b != Barred::PasswordManager).or_else(|| at(*x, *y))
+            }
+            PlannedEvent::MouseDown { .. } | PlannedEvent::Scroll { .. } => front
+                .filter(|b| *b != Barred::PasswordManager)
+                .or_else(|| at(place.0, place.1)),
+            PlannedEvent::KeyDown { .. } | PlannedEvent::Unicode { .. } => front,
+            _ => None,
+        };
+        if let Some(barred) = barred {
+            return Err(barred.why().into());
+        }
+    }
+    Ok(())
+}
+
 fn require(
     events: &[PlannedEvent],
     cursor: (f64, f64),
@@ -742,6 +792,42 @@ pub fn records_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drive_keeps_out_of_barred_windows_and_can_always_let_go() {
+        use freefall_client_core::lines::Button::Left;
+        let at = |x: f64, _: f64| (x > 100.0).then_some(Barred::PasswordManager);
+        let over = |x| PlannedEvent::MouseMove { x, y: 5.0 };
+        let (down, up) = (
+            PlannedEvent::MouseDown { button: Left },
+            PlannedEvent::MouseUp { button: Left },
+        );
+        let word = PlannedEvent::Unicode { text: "a".into() };
+        let ok = |events: &[PlannedEvent], cursor, front| refuse_barred(events, cursor, &at, front).is_ok();
+        let here = (0.0, 0.0);
+        assert!(ok(&[over(50.0), down.clone(), up.clone()], here, None));
+        assert!(!ok(&[over(150.0)], here, None), "not even over it");
+        assert!(
+            !ok(std::slice::from_ref(&down), (150.0, 5.0), None),
+            "the pointer is there already"
+        );
+        assert!(ok(std::slice::from_ref(&word), here, None));
+        // A vault in front gets no keys; another window can still be clicked.
+        let vault = Some(Barred::PasswordManager);
+        assert!(!ok(std::slice::from_ref(&word), here, vault) && ok(&[over(50.0), down.clone()], here, vault));
+        // Esc may not arrive: nothing at all, but letting go.
+        for front in [Barred::Administrator, Barred::Unknown] {
+            for event in [&over(50.0), &down, &word] {
+                assert!(
+                    !ok(std::slice::from_ref(event), here, Some(front)),
+                    "{front:?} {event:?}"
+                );
+            }
+            let key_up = PlannedEvent::KeyUp { key: "shift".into() };
+            assert!(ok(&[up.clone(), key_up], (150.0, 5.0), Some(front)));
+            assert!(front.why().starts_with("off_target_window"));
+        }
+    }
 
     #[test]
     fn named_letters_function_and_layout_keys() {

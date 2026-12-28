@@ -23,10 +23,10 @@ use freefall_windows_app::settings_page::Tab;
 use freefall_windows_app::win::ask_box::{ANSWER, CLOSE, FIELD, KEY, MODELS, RETRY, SEND, STATE, WHO};
 use freefall_windows_app::win::cred_manager::{self, CredManager};
 use freefall_windows_app::win::settings_window::{
-    ADD, ADDRESS, BACK, CONFIRM, DELETE, DRAW, DRIVE, DRIVE_NO, DRIVE_YES, ENTRIES, ENTRY, ERASE, ERASE_SURE,
-    FORGET_ONE, KEEP_ONE, LEARN, LEARN_YES, LIGHT, LOOK, MEMORY, MEMORY_YES, MODEL, MODEL_ROW, MORE, ONE_APP, OPEN_KEY,
-    PAGE, PROVIDER, PROVIDER_ROW, SAVE, SCREEN_ROW, SENT, SHORTCUTS, STOP_KEY, WAIT_MORE, WHICH_SCREEN, WORDS,
-    WORDS_SAVE,
+    ADD, ADDRESS, BACK, CONFIRM, DELETE, DRAW, DRIVE, DRIVE_NO, DRIVE_SCREEN, DRIVE_SCREEN_NO, DRIVE_SCREEN_YES,
+    DRIVE_YES, ENTRIES, ENTRY, ERASE, ERASE_SURE, FORGET_ONE, KEEP_ONE, LEARN, LEARN_YES, LIGHT, LOOK, MEMORY,
+    MEMORY_YES, MODEL, MODEL_ROW, MORE, ONE_APP, OPEN_KEY, PAGE, PROVIDER, PROVIDER_ROW, SAVE, SCREEN_ROW, SENT,
+    SHORTCUTS, STOP_KEY, WAIT_MORE, WHICH_SCREEN, WORDS, WORDS_SAVE,
 };
 use freefall_windows_app::win::{PAGES_CLASS, SETTINGS_CLASS, TRAY_CLASS, WINDOW_CLASS, tray};
 use freefall_windows_app::{memory, seal};
@@ -669,6 +669,17 @@ fn the_safety_and_general_settings_count_at_once() {
     // SAFETY: a control of the program under test.
     let enabled = |id: i32| unsafe { IsWindowEnabled(control(id)) }.as_bool();
     assert!(enabled(DRIVE) && enabled(CONFIRM));
+    // A control is there a moment before it is locked.
+    until("the whole screen only after the first yes", || {
+        (!enabled(DRIVE_SCREEN)).then_some(())
+    });
+    post(window, WM_COMMAND, DRIVE_SCREEN as usize, 0);
+    std::thread::sleep(Duration::from_millis(300));
+    // SAFETY: a control of the program under test, or none.
+    assert!(
+        unsafe { GetDlgItem(Some(window), DRIVE_SCREEN_YES) }.is_err(),
+        "it asks nothing"
+    );
     // The switch only asks. A no, and a yes that comes at once, keep it off.
     let consent = |on: bool| file().contains(&format!(r#""drive_consent": {on}"#));
     assert!(consent(false));
@@ -683,8 +694,22 @@ fn the_safety_and_general_settings_count_at_once() {
     until("the consent in the file", || consent(true).then_some(()));
     assert!(file().contains(r#""mode": "dry-run""#), "a consent changes no mode");
     std::thread::sleep(Duration::from_millis(300));
+    // The whole screen has a question of its own.
+    let screen = |on: bool| file().contains(&format!(r#""drive_screen_consent": {on}"#));
+    for answer in [DRIVE_SCREEN_NO, DRIVE_SCREEN_YES] {
+        assert!(screen(false));
+        post(control(DRIVE_SCREEN), BM_CLICK, 0, 0);
+        post(control(answer), BM_CLICK, 0, 0);
+        std::thread::sleep(Duration::from_millis(900));
+    }
+    assert!(screen(false), "a yes that comes at once is none");
+    post(control(DRIVE_SCREEN_YES), BM_CLICK, 0, 0);
+    until("the whole screen in the file", || screen(true).then_some(()));
+    std::thread::sleep(Duration::from_millis(300));
     post(control(DRIVE), BM_CLICK, 0, 0);
-    until("the consent taken back", || consent(false).then_some(()));
+    until("both consents taken back", || {
+        (consent(false) && screen(false)).then_some(())
+    });
     std::thread::sleep(Duration::from_millis(300));
     post(control(CONFIRM), BM_CLICK, 0, 0);
     until("asking less in the file", || {
@@ -981,6 +1006,8 @@ fn a_request_typed_in_the_box_runs_and_the_agent_cannot_send_one() {
     }
     until("the text", || (says(field) == "what is on my screen?").then_some(()));
 
+    // The box comes out of the ghost: it is not in its place at once.
+    std::thread::sleep(Duration::from_millis(1500));
     // The agent's own Enter and click.
     let mut r = RECT::default();
     // SAFETY: a window of the program under test; a valid out pointer.

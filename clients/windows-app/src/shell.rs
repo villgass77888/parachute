@@ -1150,7 +1150,7 @@ pub fn mode_meaning(mode: Mode) -> &'static str {
         Mode::DryRun => "Casper only says what it would do. Nothing is clicked or typed.",
         Mode::Background => "Casper works unseen in one app you pick, without your mouse pointer.",
         Mode::Guide => "Casper explains and points. It never clicks or types.",
-        Mode::Drive => "Casper uses your mouse and keyboard in one app you pick. Esc twice stops it.",
+        Mode::Drive => "Casper uses your mouse and keyboard in what you share. Esc twice stops it.",
     }
 }
 

@@ -1931,3 +1931,28 @@ over a place the agent wants to click, the MSI's names, a way to hide the ghost.
 - New icons in the same shape, glass on nothing.
 - The next work, Drive on the whole screen, has its plan in
   `docs/windows-whole-screen-plan.md`. It waits for the owner's decisions there.
+
+**Drive on the whole screen (W1 of `docs/windows-whole-screen-plan.md`)**
+
+- **The owner decided O1, O2 and O3: yes.** O4 (ignore input from just before a
+  line arrived) is not built. O5 and O6 are open.
+- **A second yes.** `drive_screen_consent`, off, is given on its own page under
+  Safety, only on top of the first one, and goes when the first one goes. Ghost
+  mode stays in one app.
+- **A yes waits for the hand.** In drive mode it goes out once no user input came
+  for 300 ms, at the latest after 1.5 s. Until then Esc, a no and a stop win. The
+  takeover rule was not touched.
+- **Off limits** in both scopes: windows of password managers, and everything
+  while a program that runs as administrator is in front, or one Windows will not
+  name. With no window in front for 200 ms Drive refuses too: click any window.
+- **The log names what took over** (a key, a mouse button, the pointer, the
+  wheel, Esc), never which key.
+- **Measured with a played hand: 40 of 40 approved lines ran,** 10 of 10 for each
+  scope and hand. A yes waited 0.8 s at most while the hand left, 0.3 s when it
+  rested.
+- **Not checked:** the ten approvals with a real hand
+  (`by_hand_ten_approvals`, `by_hand_ten_approvals_on_the_whole_screen`), a real
+  password manager or administrator window, a real task with a model.
+- **On the desktop:** Drive 8 of 8, the app 19 of 19. Two app tests looked too early
+  (a control before it was locked, Send while the box still left the ghost) and
+  wait now.

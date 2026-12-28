@@ -63,6 +63,19 @@ pub enum UserEventKind {
     Scroll,
 }
 
+impl UserEventKind {
+    /// For a log: it names no key but Esc.
+    pub fn name(self) -> &'static str {
+        match self {
+            UserEventKind::KeyDown { escape: true } => "Esc",
+            UserEventKind::KeyDown { escape: false } | UserEventKind::KeyUp => "a key",
+            UserEventKind::MouseDown | UserEventKind::MouseUp => "a mouse button",
+            UserEventKind::MouseMove => "the pointer",
+            UserEventKind::Scroll => "the wheel",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UserEvent {
     pub kind: UserEventKind,

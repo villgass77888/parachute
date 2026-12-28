@@ -34,7 +34,8 @@ so instead of redesigning it on the fly.
   pushes, installs, anything that moves their pointer, types for him or
   captures their screen.
 - The owner has said go for every Phase 1 pull request, and on 26 December 2026
-  also for PR 27 (drive on, one app only). Merging stays with the owner.
+  also for PR 27 (drive on, one app only). On 28 December 2026 also for drive on
+  the whole screen, W1 of `docs/windows-whole-screen-plan.md`. Merging stays with the owner.
 - No new crates in Phase 1. Only new features on the pinned `windows` crate.
 - Never put a key value in a file, a log, an argument or the chat. Check
   only whether a key variable is set.

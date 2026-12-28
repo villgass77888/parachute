@@ -4,6 +4,9 @@ Planned in a Fable session on 28 December 2026, from reading the code; nothing
 was run for it. The owner asked for Drive that works everywhere, by voice or
 text, and fast. No brief is started before its decisions are made.
 
+**Decided on 28 December 2026: O1, O2 and O3 yes. O4 was not put to the owner and
+is not built. O5 and O6 are open.** W1 is built without O4.
+
 ## What is so today
 
 - **Drive without a picked app is refused** in `plan()`
@@ -39,7 +42,7 @@ Not offered: no questions at all, a yes by voice or key, a looser takeover.
 
 ## Briefs, in order
 
-**W1. Drive on a full screen (O1 to O4).** Files: `windows-app/src/session.rs`,
+**W1. Drive on a full screen (O1 to O3).** Files: `windows-app/src/session.rs`,
 `settings.rs`, `settings_page.rs`, `shell.rs`; `core/src/session.rs`,
 `confirm.rs`; `windows/src/win/input.rs`, `keys.rs`, `capability.rs`; READMEs,
 `SECURITY.md`, D12.
@@ -49,12 +52,12 @@ Not offered: no questions at all, a yes by voice or key, a looser takeover.
    with one app.
 2. `answer_confirm(yes)` marks the question approved; it closes as yes once no
    untagged event has come for 300 ms, or at 1.5 s. Every other end is a no.
-3. In `handle(Commands)`, poll the user before the queue grows.
+3. Not built (O4): in `handle(Commands)`, poll the user before the queue grows.
 4. Refuse pointer and keys on windows of password managers, and while an
    elevated window is in front. Unknown means refused. Prefix `off_target_window`.
 5. Log the kind of event that ended a line, never the text.
 
-Tests: hold, limit, Esc and deadline during the hold, O4, both refusals; on the
+Tests: hold, limit, Esc and deadline during the hold, both refusals; on the
 desktop `a_hand_that_leaves_after_a_yes` and `by_hand_ten_approvals`, each scope.
 Accept: played hand 10 of 10 in both scopes; real hand at least 9 of 10 in each;
 stop times as in PR 25. Do not touch `InputArbiter`, `on_user_event`,
