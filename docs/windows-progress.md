@@ -1897,3 +1897,15 @@ over a place the agent wants to click, the MSI's names, a way to hide the ghost.
   test holds the middle clear, words at 7:1 and quiet words at 4.5:1.
 - **Not built:** several tasks at the same time. The arrows of the ghost fly in
   threes, but the agent still does one step after the other. That needs a plan.
+
+## 28 December 2026: ten approvals by hand
+
+- **Check 8 of PR 25 with a real hand, one app: 8 of 10 approved lines ran**
+  (`by_hand_ten_approvals` in `tests/drive.rs`). The other two ended with
+  `interrupted: user input while typing`: the hand still moved, and that counts
+  as a takeover, as it should. The clicks came fast, five of them within 0.4 s
+  of the question. The rule was not changed. To wait until the hand rests
+  before an approved line runs would need a plan of its own.
+- **Check 4, a UAC prompt during typing, is still open.** Its test is there
+  (`by_hand_an_administrator_prompt_cuts_the_typing_short`), but no prompt came
+  up in the first try, so it showed nothing.
