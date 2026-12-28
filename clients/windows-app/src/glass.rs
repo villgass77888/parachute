@@ -192,13 +192,13 @@ pub enum Light {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Five kinds of blue; the names are those of the places they had in the first
+/// palette.
 pub enum Glow {
-    /// #34D399
     Emerald,
     Blue,
     Violet,
     Magenta,
-    /// #D1FAE5
     Mist,
     /// Only while something is live.
     Gold,
@@ -282,11 +282,11 @@ impl Glow {
         // The dark look's, in both.
         let aurora = |n: usize| Glass::get(Theme::Dark).aurora[n].rgb;
         match self {
-            Glow::Emerald => Rgb(0x34, 0xD3, 0x99),
+            Glow::Emerald => aurora(0),
             Glow::Blue => aurora(1),
             Glow::Violet => aurora(2),
             Glow::Magenta => aurora(3),
-            Glow::Mist => Rgb(0xD1, 0xFA, 0xE5),
+            Glow::Mist => Rgb(0xD6, 0xEC, 0xFF),
             Glow::Gold => aurora(4),
         }
     }

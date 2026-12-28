@@ -1,6 +1,6 @@
-//! `shaders/wave.hlsl` and `shaders/aurora.hlsl` compile. With
+//! `shaders/wave.hlsl`, `shaders/aurora.hlsl` and `shaders/ghost.hlsl` compile. With
 //! `FREEFALL_WRITE_SHADER=1` this also writes the files that are built into the
-//! app; tests in `src/wave.rs` and `src/aurora.rs` say when they are older than
+//! app; tests in the files of the same name say when they are older than
 //! the text.
 //!
 //! The bytes are not compared: each build of Windows has its own compiler.
@@ -14,6 +14,7 @@ use windows::core::{PCSTR, s};
 
 const WAVE: &str = include_str!("../shaders/wave.hlsl");
 const AURORA: &str = include_str!("../shaders/aurora.hlsl");
+const GHOST: &str = include_str!("../shaders/ghost.hlsl");
 
 fn bytes(blob: &ID3DBlob) -> Vec<u8> {
     // SAFETY: a live blob says where its bytes are and how many.
@@ -51,6 +52,7 @@ fn the_shaders_compile() {
         ("wave_vs.cso", compiled(WAVE, s!("vs"), s!("vs_4_0"))),
         ("wave_ps.cso", compiled(WAVE, s!("ps"), s!("ps_4_0"))),
         ("aurora_ps.cso", compiled(AURORA, s!("ps"), s!("ps_4_0"))),
+        ("ghost_ps.cso", compiled(GHOST, s!("ps"), s!("ps_4_0"))),
     ];
     assert!(built.iter().all(|(_, b)| b.starts_with(b"DXBC")));
     // `1` for all of them, or the name of one.
@@ -60,7 +62,7 @@ fn the_shaders_compile() {
     for (name, bytes) in built.iter().filter(|(name, _)| writes(name)) {
         std::fs::write(folder.join(name), bytes).unwrap();
     }
-    for (name, text) in [("wave.fnv", WAVE), ("aurora.fnv", AURORA)] {
+    for (name, text) in [("wave.fnv", WAVE), ("aurora.fnv", AURORA), ("ghost.fnv", GHOST)] {
         if writes(name) {
             let sum = format!("{:016x}\n", freefall_windows_app::wave::sum(text));
             std::fs::write(folder.join(name), sum).unwrap();

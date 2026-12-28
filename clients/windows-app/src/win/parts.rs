@@ -1,11 +1,17 @@
 //! Paints the parts of a [`Page`](crate::layout::Page), at the places of the
 //! real controls (docs/windows-ui-design.md, section 5).
 
-use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN};
-use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_CAP_STYLE_ROUND, D2D1_ELLIPSE,
-    D2D1_LAYER_PARAMETERS1, D2D1_LINE_JOIN_ROUND, D2D1_STROKE_STYLE_PROPERTIES, ID2D1DeviceContext,
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
+    D2D1_PIXEL_FORMAT,
 };
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND,
+    D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_PARAMETERS1, D2D1_LINE_JOIN_ROUND,
+    D2D1_STROKE_STYLE_PROPERTIES, ID2D1DeviceContext,
+};
+
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
 use super::glass::{Brush, Shape};
 use super::letters::{Fit, Letters};
@@ -14,7 +20,7 @@ use crate::glass::Icon;
 use crate::layout::{self, Dot, Font, Have, Ink, Kind, Measure, Part, Place, Tone};
 use crate::models::Mark;
 use crate::motion::{self, Lively, Pose, React, Store, Truth};
-use crate::theme::{Glass, Paint, Rgb, Skin, Theme, Tokens};
+use crate::theme::{Glass, Paint, Rgb, Skin, Theme};
 
 type Done = windows::core::Result<()>;
 
@@ -1062,13 +1068,50 @@ impl Painter<'_> {
         self.text(text, font, Fit::Middle, [left + ICON + GAP, y, words + 1.0, h], ink)
     }
 
-    /// The ghost, as in `assets/parachute/make_icons.py`, on emerald.
-    fn mark(&self, [x, y, side, _]: [f32; 4]) -> Done {
-        let (g, tokens) = (self.glass(), Tokens::get());
-        let (ground, ink) = match self.skin.gray {
-            Some(_) => (g.primary, g.primary_ink),
-            None => (tokens.emerald, tokens.white),
+    /// Casper as he is on the screen; `assets/parachute/make_icons.py` made the
+    /// picture.
+    fn mark(&self, at: [f32; 4]) -> Done {
+        const SIDE: u32 = 128;
+        const MARK: &[u8; (SIDE * SIDE * 4) as usize] = include_bytes!("../../../../assets/parachute/mark.bgra");
+        if self.skin.gray.is_some() {
+            return self.plain_mark(at);
+        }
+        let [x, y, side, _] = at;
+        let to = D2D_RECT_F {
+            left: x,
+            top: y,
+            right: x + side,
+            bottom: y + side,
         };
+        let kind = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            ..Default::default()
+        };
+        let size = D2D_SIZE_U {
+            width: SIDE,
+            height: SIDE,
+        };
+        // SAFETY: as many bytes as the size says, and structures that outlive
+        // the calls.
+        unsafe {
+            let picture = self
+                .dc
+                .CreateBitmap(size, Some(MARK.as_ptr().cast()), SIDE * 4, &kind)?;
+            let smooth = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
+            self.dc.DrawBitmap(&picture, Some(&to), 1.0, smooth, None, None);
+        }
+        Ok(())
+    }
+
+    /// In the user's own colours: its outline.
+    fn plain_mark(&self, [x, y, side, _]: [f32; 4]) -> Done {
+        let g = self.glass();
+        let (ground, ink) = (g.primary, g.primary_ink);
         let unit = side / 64.0;
         self.fill(Shape([x, y, side, side], 15.0 * unit), solid(ground))?;
         let part = 0.66 * unit;

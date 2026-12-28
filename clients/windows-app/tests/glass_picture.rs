@@ -84,8 +84,8 @@ fn a_card_is_lit_from_one_corner() {
             let p = card(&d, theme, 96);
             let green = |[_, g, r, _]: [u8; 4]| i32::from(g) - i32::from(r);
             let (lit, dim) = (green(p.at(40, 30)), green(p.at(p.width - 40, p.height - 30)));
-            // The light card has a white sheen over most of it.
-            let more = if theme == Theme::Dark { 8 } else { 2 };
+            // All of its light is blue; the light card has a white sheen over most of it.
+            let more = if theme == Theme::Dark { 3 } else { 1 };
             assert!(lit >= dim + more, "{theme:?}: {lit} and {dim}");
         }
     }

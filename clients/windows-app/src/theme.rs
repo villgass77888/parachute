@@ -272,8 +272,6 @@ pub struct Prism {
     pub emerald: Rgb,
     pub sky: Rgb,
     pub violet: Rgb,
-    /// Ahead of the crest when a request goes out: ember.
-    pub warm: Rgb,
     /// There at any other time.
     pub calm: Rgb,
     /// When something was stopped, instead of the others.
@@ -369,7 +367,6 @@ impl Glass {
                 emerald: light("emerald")?,
                 sky: light("sky")?,
                 violet: light("violet")?,
-                warm: color("ember")?,
                 calm: light("calm")?,
                 grey: light("grey")?,
                 stopped: light("stopped")?,
@@ -542,7 +539,6 @@ impl Skin {
                     emerald: s.window_text,
                     sky: s.window_text,
                     violet: s.window_text,
-                    warm: s.window_text,
                     calm: s.window_text,
                     grey: s.window_text,
                     stopped: s.window_text,
@@ -667,7 +663,7 @@ mod tests {
         for (have, bad, missing) in [
             ("\"halo_percent\": 80", "\"halo_percent\": 180", "halo_percent"),
             ("\"tint\": \"#0B0D0E\"", "\"tint\": \"#0B0D0E 50%\"", "tint"),
-            ("\"pools\": [\"#34D399 10%\",", "\"pools\": [", "pools"),
+            ("\"pools\": [\"#5CCBFF 12%\",", "\"pools\": [", "pools"),
             ("\"#FFFFFF 11%\"", "\"#FFFFFF 11\"", "well_line"),
         ] {
             let e = Glass::read(&TOKENS.replace(have, bad), Theme::Dark).unwrap_err();

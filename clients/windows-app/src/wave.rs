@@ -150,7 +150,7 @@ impl Wave {
     pub fn block(&self, t: f32, pixels: (u32, u32), scale: f32, theme: Theme, prism: &Prism) -> Block {
         let quiet = self.kind == Kind::Stopped;
         let warm = match self.kind {
-            Kind::Send => prism.warm,
+            Kind::Send => prism.mint,
             Kind::Done | Kind::Saved => prism.calm,
             Kind::Stopped => prism.grey,
         };
@@ -344,23 +344,22 @@ mod tests {
             let block = wave.block(0.5, (661, 582), 1.5, theme, prism);
             assert_eq!(block[..8], [661.0 / 1.5, 388.0, 386.0, 144.0, 28.0, 1.5, 0.5, wave.end]);
             assert_eq!(block[19], f32::from(u8::from(theme == Theme::Light)));
-            assert_eq!(block[20], f32::from(prism.warm.0) / 255.0);
+            assert_eq!(block[20], f32::from(prism.mint.0) / 255.0);
             assert!((0..6).all(|n| block[23 + n * 4] == 0.0));
         }
     }
 
     #[test]
-    fn only_sending_has_ember_and_a_stop_makes_no_show() {
+    fn no_wave_has_ember_and_a_stop_makes_no_show() {
         for theme in [Theme::Dark, Theme::Light] {
             let glass = Glass::get(theme);
-            assert_eq!(glass.prism.warm, glass.ember);
             let Rgb(r, g, b) = glass.ember;
             let ember = [r, g, b].map(|v| f32::from(v) / 255.0);
             for kind in KINDS {
                 let wave = Wave::new(kind, (440, 388), 28, (300, 40));
                 let block = wave.block(0.4, (440, 388), 1.0, theme, &glass.prism);
                 let has = block[20..].chunks(4).any(|c| c[..3] == ember);
-                assert_eq!(has, kind == Kind::Send, "{kind:?}");
+                assert!(!has, "{kind:?}");
             }
         }
         let [send, stopped] = [Kind::Send, Kind::Stopped].map(|k| Wave::new(k, (440, 388), 28, (300, 40)));

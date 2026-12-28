@@ -1,10 +1,12 @@
 //! The ghost the ask box turns into when it is put away: its shape, what it
 //! does, and how it and the box turn into each other. Pure; `win/ghost.rs`
-//! paints it.
+//! and `shaders/ghost.hlsl` paint it.
 //!
 //! At rest it peeks in from the side of the screen, with its hands on the edge.
 //! When something goes on it comes out, and while the agent uses mouse or
-//! keyboard it sits at a small keyboard and types.
+//! keyboard it sits at a small keyboard and types. The user can pick it up: it
+//! comes out whole, swings below the pointer, and glides to a side when it is
+//! let go.
 //!
 //! It only shows what goes on. It answers nothing: a click on it opens the
 //! box, and a question is still asked, and answered, in its own window.
@@ -63,17 +65,16 @@ impl Act {
         })
     }
 
-    /// The light around it.
+    /// The light around it: always blue, brighter when there is news.
     fn light(self) -> Rgb {
         match self {
-            Act::Rest => Rgb(0xC9, 0xB8, 0xFF),
-            Act::Listen => Rgb(0xFF, 0x9A, 0x6B),
-            Act::Think => Rgb(0x8F, 0xA8, 0xFF),
-            Act::Shoot => Rgb(0x5C, 0xF0, 0xC0),
-            Act::Type => Rgb(0x6F, 0xC8, 0xFF),
-            Act::Done => Rgb(0x34, 0xE3, 0x99),
-            Act::Fail => Rgb(0x8A, 0x90, 0xA8),
-            Act::Ask => Rgb(0xFF, 0xC8, 0x57),
+            Act::Rest => Rgb(0x4F, 0x9B, 0xFF),
+            Act::Listen => Rgb(0x4F, 0xD2, 0xFF),
+            Act::Think => Rgb(0x6A, 0x8E, 0xFF),
+            Act::Shoot | Act::Type => Rgb(0x3F, 0xB4, 0xFF),
+            Act::Done => Rgb(0x9A, 0xE4, 0xFF),
+            Act::Fail => Rgb(0x6F, 0x8A, 0xBC),
+            Act::Ask => Rgb(0x8C, 0xC8, 0xFF),
         }
     }
 }
@@ -126,7 +127,7 @@ const STILL: Pose = Pose {
     tongue: 0.0,
     squint: 0.0,
     glow: 0.55,
-    light: [201.0, 184.0, 255.0],
+    light: [79.0, 155.0, 255.0],
 };
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -154,6 +155,69 @@ pub struct Ghost {
     pose: Option<Pose>,
     /// How far it has turned round itself, in radians.
     pub spin: f32,
+    /// The user has picked it up, or it is still on its way to the side.
+    carried: bool,
+    /// How it swings below the hand that moves it, each about 1 when that is
+    /// fast, and how fast this changes.
+    wind: At,
+    gust: At,
+    /// 1 at the right side of the screen, -1 at the left.
+    pub way: f32,
+}
+
+/// The shader's numbers, in its order.
+pub const BLOCK: usize = 56;
+pub type Block = [f32; BLOCK];
+
+/// Where it is in a picture, at 96 DPI.
+#[derive(Debug, Clone, Copy)]
+pub struct View {
+    /// Its middle when it is out.
+    pub at: At,
+    /// The side of the screen: it holds on to it, and nothing is beyond it.
+    pub edge: f32,
+    pub right: bool,
+    /// It is away from the side: nothing is cut off there.
+    pub free: bool,
+    /// Pixels in a unit.
+    pub scale: f32,
+    /// So much of it is there, of 1.
+    pub there: f32,
+}
+
+/// Out, it is so much smaller than it is drawn, and at rest so much.
+pub const SMALLER: f32 = 0.8;
+const LARGER: f32 = 0.9;
+/// At rest it holds on to the side so much higher up.
+pub const HIGHER: f32 = 34.0;
+/// Its light ends so far from its middle.
+pub const REACH: f32 = 110.0;
+
+/// It hangs on a spring: from the pointer, or from its place at the side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Flight {
+    pub at: At,
+    pub speed: At,
+    pub held: bool,
+}
+
+impl Flight {
+    /// `dt` later it is nearer to `to`.
+    pub fn step(&mut self, to: At, dt: f32) {
+        // Close behind the hand; a long glide home that goes a little too far.
+        let (pull, slows) = if self.held { (900.0, 46.0) } else { (70.0, 12.5) };
+        let dt = if dt > 0.0 { dt.min(0.05) / 8.0 } else { 0.0 };
+        for _ in 0..8 {
+            self.speed.0 += ((to.0 - self.at.0) * pull - self.speed.0 * slows) * dt;
+            self.speed.1 += ((to.1 - self.at.1) * pull - self.speed.1 * slows) * dt;
+            self.at.0 += self.speed.0 * dt;
+            self.at.1 += self.speed.1 * dt;
+        }
+    }
+
+    pub fn far(&self, to: At) -> f32 {
+        (to.0 - self.at.0).hypot(to.1 - self.at.1)
+    }
 }
 
 fn mix(a: f32, b: f32, part: f32) -> f32 {
@@ -229,6 +293,33 @@ impl Ghost {
         self.does() != Act::Rest
     }
 
+    /// Picked up, or let go. It is out whole as long as this is on.
+    pub fn carry(&mut self, on: bool) {
+        if on && !self.carried {
+            (self.tickled, self.tapped) = (None, None);
+        }
+        self.carried = on;
+    }
+
+    pub fn carried(&self) -> bool {
+        self.carried
+    }
+
+    /// It moves over the screen so fast, in units a second: what hangs from it
+    /// stays behind and swings.
+    pub fn blows(&mut self, speed: At, dt: f32) {
+        let dt = if dt > 0.0 { dt.min(0.05) } else { 0.0 };
+        let of = |v: f32| (v / 1100.0).clamp(-1.0, 1.0);
+        let one = |now: &mut f32, gust: &mut f32, to: f32| {
+            for _ in 0..4 {
+                *gust += ((to - *now) * 190.0 - *gust * 11.0) * dt / 4.0;
+                *now += *gust * dt / 4.0;
+            }
+        };
+        one(&mut self.wind.0, &mut self.gust.0, of(speed.0));
+        one(&mut self.wind.1, &mut self.gust.1, of(speed.1));
+    }
+
     /// How far it has come out from the side, and how far the keyboard has.
     pub fn front(&self) -> f32 {
         self.front
@@ -247,6 +338,7 @@ impl Ghost {
     pub fn arrive(&mut self) {
         self.front = f32::from(u8::from(self.comes()));
         (self.tickled, self.tapped) = (None, None);
+        (self.carried, self.wind, self.gust) = (false, (0.0, 0.0), (0.0, 0.0));
     }
 
     /// How far a finger is lifted, of 1: left hand 0 to 3, right hand 4 to 7.
@@ -265,7 +357,8 @@ impl Ghost {
     /// It needs every picture; at rest half of them do.
     pub fn brisk(&self) -> bool {
         let moves = self.front > 0.0 && self.front < 1.0;
-        self.comes() || moves || self.tickled.is_some() || self.tapped.is_some()
+        let swings = self.wind.0.abs() + self.wind.1.abs() + self.gust.0.abs() > 0.01;
+        self.comes() || self.carried || swings || moves || self.tickled.is_some() || self.tapped.is_some()
     }
 
     pub fn step(&mut self, dt: f32) {
@@ -291,7 +384,7 @@ impl Ghost {
             self.tapped = None;
         }
         let toward = |now: f32, on: bool, takes: f32| (now + (if on { dt } else { -dt }) / takes).clamp(0.0, 1.0);
-        self.front = toward(self.front, self.comes(), 0.46);
+        self.front = toward(self.front, self.comes() || self.carried, 0.40);
         let sits = self.works && matches!(self.does(), Act::Think | Act::Shoot | Act::Type);
         self.desk = toward(self.desk, sits, 0.22);
         let to = self.aims();
@@ -444,7 +537,92 @@ impl Ghost {
                 (p.glow, p.smile, p.lids) = (1.0, 0.2, 0.0);
             }
         }
+        if self.carried && act != Act::Ask {
+            // It enjoys the ride, with its arms up.
+            let fast = self.wind.0.hypot(self.wind.1).min(1.0);
+            (p.dx, p.dy, p.lean) = (0.0, 0.0, 0.0);
+            (p.left, p.right) = (
+                1.75 + 0.7 * fast + 0.12 * (t * 9.0).sin(),
+                1.75 + 0.7 * fast + 0.12 * (t * 9.0 + 1.0).sin(),
+            );
+            p.look = (3.0 * self.wind.0 * self.way, 3.0 * self.wind.1);
+            (p.wide, p.high) = (1.0 - 0.07 * fast, 1.0 + 0.10 * fast);
+            (p.joy, p.tongue, p.squint) = (0.0, 0.0, 0.0);
+            (p.glow, p.smile, p.laugh) = (1.0, 1.0, 0.3 + 0.6 * fast);
+        } else if act != Act::Rest {
+            // Some of its look goes to the pointer.
+            p.look.0 += 1.0 * self.sees.0;
+            p.look.1 += 1.0 * self.sees.1;
+        }
         p
+    }
+
+    /// The numbers for the shader.
+    pub fn block(&self, v: &View) -> Block {
+        let (p, way) = (self.pose(), if v.right { 1.0 } else { -1.0 });
+        let out = ease(self.front);
+        // At rest it lies on its side and holds on to the edge, which is so far
+        // below its middle.
+        let holds = 15.0 - 44.0 * (1.0 - p.out);
+        let at = (
+            mix(v.edge - way * holds, v.at.0 + way * p.dx * SMALLER, out),
+            mix(v.at.1 - HIGHER, v.at.1 + p.dy * SMALLER, out),
+        );
+        let zoom = mix(LARGER, SMALLER, out);
+        let desk = ease(self.desk) * out;
+        let since = self.time();
+        let busy = self.busy();
+        let mut b = [0.0; BLOCK];
+        b[..4].copy_from_slice(&[at.0, at.1, zoom, v.scale]);
+        b[4] = self.t;
+        b[5] = -way * PI / 2.0 * (1.0 - out) + 0.55 * self.wind.0 * out;
+        b[6..8].copy_from_slice(&[v.edge, if v.free { 0.0 } else { way }]);
+        let look = (p.look.0 * way, p.look.1);
+        b[8..12].copy_from_slice(&[
+            0.12 * look.0 + self.spin,
+            0.065 * look.1,
+            way * p.lean,
+            if busy && desk > 0.5 {
+                ((since * 13.0) as usize * 7 % 24) as f32
+            } else {
+                -1.0
+            },
+        ]);
+        b[12..16].copy_from_slice(&[p.wide, p.high, desk, f32::from(u8::from(self.does() == Act::Ask))]);
+        b[16..24].copy_from_slice(&[look.0, look.1, p.lids, p.smile, p.joy, p.laugh, p.tongue, p.squint]);
+        b[24..28].copy_from_slice(&[p.glow, -15.0 * self.wind.0 * out, -7.0 * self.wind.1 * out, v.there]);
+        for (to, from) in b[28..31].iter_mut().zip(p.light) {
+            *to = from / 255.0;
+        }
+        b[31] = REACH;
+        for n in 0..2usize {
+            let side = n as f32 * 2.0 - 1.0;
+            let up = if (n == 0) == v.right { p.left } else { p.right };
+            let hold = [side * 21.0, holds / zoom + 2.5, 20.0];
+            let hang = [side * (21.0 + 15.0 * up.sin()), 3.0 + 15.0 * up.cos(), 11.0];
+            let wave = |fast: f32, by: f32| if busy { (since * fast + by).sin().max(0.0) } else { 0.0 };
+            let along = if busy { 3.0 * (since * 4.3 + side).sin() } else { 0.0 };
+            let taps = [side * 12.0 + along, 28.0 - 5.0 * wave(21.0, 1.5 + 1.5 * side), 31.0];
+            for k in 0..3 {
+                b[32 + 4 * n + k] = mix(mix(hold[k], hang[k], out), taps[k], desk);
+            }
+            // Hands on the edge have long fingers, and lifted ones short ones.
+            let (long, points) = if out < 0.5 {
+                (14.0 * (1.0 - 2.0 * out), (0.0, -1.0))
+            } else {
+                let open = 5.0 * ease((up - 1.0) / 0.8) * (2.0 * out - 1.0);
+                (open, (side * up.sin(), up.cos()))
+            };
+            b[35 + 4 * n] = mix(long, 7.0, desk);
+            let points = if desk > 0.3 { (0.0, 1.0) } else { points };
+            b[40 + 2 * n..][..2].copy_from_slice(&[points.0, points.1]);
+            for k in 0..4 {
+                let lifts = wave(31.0, k as f32 * 2.3 + side);
+                b[44 + 4 * n + k] = mix(self.finger(4 * n + k) * (1.0 - out), lifts, desk);
+            }
+        }
+        b[52..54].copy_from_slice(&[at.0, at.1]);
+        b
     }
 }
 
@@ -555,19 +733,7 @@ pub fn card([x, y, w, h]: [f32; 4], radius: f32) -> Vec<At> {
     spread(&over, OVER).chain(spread(&under, POINTS - OVER)).collect()
 }
 
-/// A capsule: an arm, from `from` on, so long and wide, turned `up` from
-/// hanging down; `side`: -1 left, 1 right.
-pub fn arm(from: At, long: f32, wide: f32, up: f32, side: f32) -> Vec<At> {
-    let (sin, cos) = up.sin_cos();
-    let along = (side * sin, cos);
-    let to = (from.0 + along.0 * long, from.1 + along.1 * long);
-    let a = along.1.atan2(along.0);
-    arc(to, wide, a - PI / 2.0, a + PI / 2.0)
-        .chain(arc(from, wide * 1.15, a + PI / 2.0, a + 1.5 * PI))
-        .collect()
-}
-
-/// A capsule from one place to another: a finger, or an arm that reaches.
+/// A capsule from one place to another: a finger.
 pub fn limb(from: At, to: At, wide: f32) -> Vec<At> {
     let a = (to.1 - from.1).atan2(to.0 - from.0);
     arc(to, wide, a - PI / 2.0, a + PI / 2.0)
@@ -721,6 +887,109 @@ mod tests {
         assert_eq!(shape.len(), POINTS);
         assert!(shape[OVER / 2].1 < -42.0 && shape[0].0 < shape[OVER].0);
         assert!(shape.iter().all(|p| p.0.abs() <= 23.1 && (-44.1..=22.1).contains(&p.1)));
+    }
+
+    #[test]
+    fn picked_up_it_is_out_whole_and_let_go_it_glides_home() {
+        let mut g = Ghost::default();
+        after(&mut g, 0.5);
+        g.carry(true);
+        g.blows((900.0, 0.0), 0.02);
+        after(&mut g, 0.6);
+        assert_eq!((g.front(), g.does()), (1.0, Act::Rest));
+        g.carry(false);
+        after(&mut g, 0.6);
+        assert_eq!(g.front(), 0.0);
+        let (mut f, home) = (
+            Flight {
+                at: (400.0, 300.0),
+                speed: (0.0, 0.0),
+                held: false,
+            },
+            (1878.0, 900.0),
+        );
+        let mut most = 0.0f32;
+        for _ in 0..120 {
+            f.step(home, 0.016);
+            most = most.max(f.at.0);
+        }
+        assert!(f.far(home) < 1.0, "{f:?}");
+        assert!(most < home.0 + 150.0, "{most}");
+        f.held = true;
+        for _ in 0..15 {
+            f.step((900.0, 500.0), 0.016);
+        }
+        assert!(f.far((900.0, 500.0)) < 12.0, "it stays with the hand: {f:?}");
+    }
+
+    #[test]
+    fn the_shader_gets_its_numbers_in_its_order() {
+        let hlsl = include_str!("../shaders/ghost.hlsl");
+        let list = hlsl.split_once("cbuffer").unwrap().1.split_once('}').unwrap().0;
+        let mut at = 0;
+        for line in list.lines().filter(|l| l.trim_start().starts_with("float")) {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let size: usize = words[0].strip_prefix("float").unwrap().parse().unwrap_or(1);
+            let said = line.split_once("//").unwrap().1.split_whitespace().next().unwrap();
+            assert_eq!(said.trim_end_matches(','), (at * 4).to_string(), "{line}");
+            assert!(at % 4 + size <= 4, "{line}");
+            at += size;
+        }
+        assert_eq!(at, BLOCK);
+        let all = [
+            Act::Rest,
+            Act::Listen,
+            Act::Think,
+            Act::Shoot,
+            Act::Type,
+            Act::Done,
+            Act::Fail,
+            Act::Ask,
+        ];
+        for right in [true, false] {
+            let view = View {
+                at: (120.0, 148.0),
+                edge: if right { 162.0 } else { 78.0 },
+                right,
+                free: false,
+                scale: 1.5,
+                there: 1.0,
+            };
+            for act in all {
+                let mut g = Ghost::default();
+                g.mood(act);
+                for _ in 0..80 {
+                    g.step(0.02);
+                    let b = g.block(&view);
+                    assert!(b.iter().all(|v| v.is_finite()), "{act:?}");
+                    assert_eq!((b[2] > 0.0, b[3], b[27]), (true, 1.5, 1.0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn its_light_is_blue_whatever_it_does() {
+        for act in [
+            Act::Rest,
+            Act::Listen,
+            Act::Think,
+            Act::Type,
+            Act::Done,
+            Act::Fail,
+            Act::Ask,
+        ] {
+            let Rgb(r, g, b) = act.light();
+            assert!(b > g && g > r, "{act:?}");
+        }
+    }
+
+    /// `FREEFALL_WRITE_SHADER=ghost cargo test --test wave_shader` builds it anew.
+    #[test]
+    fn the_built_shader_is_of_this_text() {
+        let built = include_str!("../shaders/ghost.fnv").trim();
+        let sum = crate::wave::sum(include_str!("../shaders/ghost.hlsl"));
+        assert_eq!(built, format!("{sum:016x}"));
     }
 
     /// One bad number and nothing of the body is painted.

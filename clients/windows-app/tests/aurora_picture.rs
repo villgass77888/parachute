@@ -191,34 +191,32 @@ fn round(p: &Picture) -> Vec<[u8; 4]> {
 }
 
 #[test]
-fn it_has_more_than_one_colour_goes_round_and_ends_emerald() {
+fn it_is_blue_in_more_than_one_shade_and_goes_round() {
     for d in devices() {
         let before = card(&d, Theme::Dark, 96);
         let shown = |s: Shown| over(&d, &before, &s, Theme::Dark, 96);
         let first = shown(full(0.0, 0.0, 0.0));
         assert_eq!(first.points, shown(full(0.0, 0.0, 0.0)).points, "the same each time");
-        // Blue leads somewhere, red somewhere else, and green too.
-        let leads = |p: &Picture, c: usize| {
-            let rest = |v: &[u8; 4]| (0..3).filter(|o| *o != c).map(|o| v[o]).max().unwrap();
-            round(p).iter().filter(|v| v[c] > rest(v).saturating_add(8)).count()
-        };
-        let all = [0, 1, 2].map(|c| leads(&first, c));
-        // Emerald is kept for the end: it has the smallest part.
-        assert!(all[1] > 8 && all[0] > 100 && all[2] > 100, "{all:?}");
+        // Blue leads everywhere, and there are deep and bright places.
+        let line = round(&first);
+        assert!(line.iter().all(|v| v[0] >= v[1] && v[1] >= v[2]), "{line:?}");
+        let greens = || line.iter().map(|v| v[1]);
+        let (deep, light) = (greens().min().unwrap(), greens().max().unwrap());
+        assert!(light - deep > 40, "{deep} to {light}");
         // It goes the way the clock goes: what was at one place is further on.
         let bright = |p: &Picture| {
             let line = round(p);
-            let red = |n: usize| i32::from(line[n][2]) - i32::from(line[n][1]);
-            (0..line.len()).max_by_key(|n| red(*n)).unwrap() as i32
+            let green = |n: usize| i32::from(line[n][1]);
+            (0..line.len()).max_by_key(|n| green(*n)).unwrap() as i32
         };
         let (from, to) = (bright(&first), bright(&shown(full(0.1, 0.0, 0.0))));
         let all = round(&first).len() as i32;
         let far = (to - from).rem_euclid(all);
         assert!((1..all / 2).contains(&far), "{far} of {all}");
-        // Done: nothing of it is red or blue any more.
+        // Done: it is one icy blue all round.
         let done = shown(full(0.4, 5.0, 1.0));
         for v in round(&done) {
-            assert!(v[1] >= v[0] && v[1] >= v[2], "{v:?}");
+            assert!(v[0] >= v[1] && v[1] >= v[2], "{v:?}");
         }
     }
 }

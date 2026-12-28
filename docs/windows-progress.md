@@ -1956,3 +1956,26 @@ over a place the agent wants to click, the MSI's names, a way to hide the ghost.
 - **On the desktop:** Drive 8 of 8, the app 19 of 19. Two app tests looked too early
   (a control before it was locked, Send while the box still left the ghost) and
   wait now.
+
+**Blue light and a Casper in three dimensions**
+
+- **The owner asked for one blue light, like Gemini's.** Every glow takes its
+  colours from `glass.*.aurora`, `pools`, `rim` and `wave` in `tokens.json`, and
+  all of them are blue now, from deep to icy. Colours that mean something stay:
+  the main button is emerald, waiting is amber, stopped is red.
+- **Casper is painted by a shader** (`shaders/ghost.hlsl`), as a body in space:
+  soft cloth with folds, hands with fingers, glossy eyes, white skin that mirrors
+  blue. He turns his head to the pointer. Blue flames rise round him and fade out
+  110 units away. What flies round him (stars, arrows, rings) is still Direct2D.
+- **Picked up, he comes out whole** and swings below the pointer. Let go, he
+  glides on a spring to the nearer side, or to the one he was thrown at, and
+  peeks in again (`ghost::Flight`; `tests/e2e_ghost.rs`).
+- **The icons are the same Casper.** `tests/ghost_picture.rs` paints him,
+  `make_icons.py` makes every icon, the logos and the mark in the windows of it.
+- **Cost:** about 0.4 ms a picture on the graphics card here at 200 %, and 70 ms
+  without one, where he is painted four times a second at most.
+- Tests that named the old colours name blue now. Those for readable words are
+  unchanged and pass.
+- **On the desktop:** 46 tests, all pass. Two in `e2e_motion.rs` still wanted a window
+  at rest to paint nothing, from before the slow light in its corners; they allow
+  that light now, below 40 pictures a second, as `e2e_aurora.rs` does.
