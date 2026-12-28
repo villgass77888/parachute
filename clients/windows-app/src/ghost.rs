@@ -186,8 +186,8 @@ pub struct View {
 }
 
 /// Out, it is so much smaller than it is drawn, and at rest so much.
-pub const SMALLER: f32 = 0.8;
-const LARGER: f32 = 0.9;
+pub const SMALLER: f32 = 0.92;
+const LARGER: f32 = 0.92;
 /// At rest it holds on to the side so much higher up.
 pub const HIGHER: f32 = 34.0;
 /// Its light ends so far from its middle.
@@ -598,8 +598,8 @@ impl Ghost {
         for n in 0..2usize {
             let side = n as f32 * 2.0 - 1.0;
             let up = if (n == 0) == v.right { p.left } else { p.right };
-            let hold = [side * 21.0, holds / zoom + 2.5, 20.0];
-            let hang = [side * (21.0 + 15.0 * up.sin()), 3.0 + 15.0 * up.cos(), 11.0];
+            let hold = [side * 24.0, holds / zoom + 1.0, 17.0];
+            let hang = [side * (20.0 + 15.0 * up.sin()), 1.0 + 16.0 * up.cos(), 9.0];
             let wave = |fast: f32, by: f32| if busy { (since * fast + by).sin().max(0.0) } else { 0.0 };
             let along = if busy { 3.0 * (since * 4.3 + side).sin() } else { 0.0 };
             let taps = [side * 12.0 + along, 28.0 - 5.0 * wave(21.0, 1.5 + 1.5 * side), 31.0];
@@ -678,11 +678,11 @@ fn arc(middle: At, radius: f32, from: f32, to: f32) -> impl Iterator<Item = At> 
     })
 }
 
-/// Its head over an edge at y = 0, about 46 wide and 44 high; what is below
+/// Its head over an edge at y = 0, about 42 wide and 50 high; what is below
 /// the edge is not seen.
 pub fn peeking() -> Vec<At> {
-    const HEAD: f32 = 23.0;
-    let (low, top) = (22.0, -21.0);
+    const HEAD: f32 = 21.0;
+    let (low, top) = (22.0, -29.0);
     let mut over: Vec<At> = (0..=6).map(|k| (-HEAD, mix(low, top, k as f32 / 6.0))).collect();
     over.extend(arc((0.0, top), HEAD, PI, TAU));
     over.extend((0..=6).map(|k| (HEAD, mix(top, low, k as f32 / 6.0))));
@@ -693,15 +693,15 @@ pub fn peeking() -> Vec<At> {
 /// Half as wide and as high as the ghost is.
 pub const HALF: At = (30.0, 40.0);
 
-/// The ghost around (0, 0), about 58 wide and 76 high. Its skirt is on its way
+/// The ghost around (0, 0), about 56 wide and 76 high. Its skirt is on its way
 /// at `t`.
 pub fn outline(t: f32) -> Vec<At> {
-    const HEAD: f32 = 26.0;
-    let (top, foot) = (-12.0, 30.0);
+    const HEAD: f32 = 21.5;
+    let (top, foot) = (-16.5, 30.0);
     // The sides swing out a little to the foot.
     let side = |k: usize| {
         let u = k as f32 / 12.0;
-        (HEAD + 3.5 * u * u, mix(top, foot, u))
+        (HEAD + 6.6 * u * u, mix(top, foot, u))
     };
     let mut over: Vec<At> = (0..=12).rev().map(|k| (-side(k).0, side(k).1)).collect();
     over.extend(arc((0.0, top), HEAD, PI, TAU));
@@ -886,7 +886,7 @@ mod tests {
         let shape = peeking();
         assert_eq!(shape.len(), POINTS);
         assert!(shape[OVER / 2].1 < -42.0 && shape[0].0 < shape[OVER].0);
-        assert!(shape.iter().all(|p| p.0.abs() <= 23.1 && (-44.1..=22.1).contains(&p.1)));
+        assert!(shape.iter().all(|p| p.0.abs() <= 21.1 && (-50.1..=22.1).contains(&p.1)));
     }
 
     #[test]

@@ -1979,3 +1979,12 @@ over a place the agent wants to click, the MSI's names, a way to hide the ghost.
 - **On the desktop:** 46 tests, all pass. Two in `e2e_motion.rs` still wanted a window
   at rest to paint nothing, from before the slow light in its corners; they allow
   that light now, below 40 pictures a second, as `e2e_aurora.rs` does.
+
+**Casper after the owner's picture**
+
+- **A cloth over a round head:** long folds, a wavy hem he is hollow under, sleeves
+  that end in mittens, two dark shiny eyes and pink cheeks. White with lilac
+  shadows and a blue reflection. At rest he has no mouth.
+- **About three quarters solid,** and more at his edge and in his face. Half of his
+  own light shines in him too, so he glows over something dark.
+- **The light round him** is wider and softer. The icons wait for the owner's own.

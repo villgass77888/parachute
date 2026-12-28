@@ -80,7 +80,7 @@ fn after(act: Act, seconds: f32) -> Ghost {
 }
 
 #[test]
-fn it_is_white_in_blue_light_and_nothing_is_beyond_the_side() {
+fn it_is_a_white_cloth_one_can_see_through_in_blue_light_and_nothing_is_beyond_the_side() {
     const SIDE: u32 = 260;
     let all = [Device::Software, Device::Hardware];
     let devices: Vec<Devices> = all.into_iter().filter_map(|kind| Devices::of(kind).ok()).collect();
@@ -99,21 +99,24 @@ fn it_is_white_in_blue_light_and_nothing_is_beyond_the_side() {
             let begins = std::time::Instant::now();
             let points = painted(&d, SIDE, &after(act, 1.0).block(&view));
             println!("{:?} {act:?}: {:?}", d.kind, begins.elapsed());
-            let (mut white, mut light) = (0, 0);
+            let (mut white, mut light, mut solid) = (0, 0, 0);
             for (n, [b, g, r, a]) in points.into_iter().enumerate() {
                 let x = (n as u32 % SIDE) as f32 + 0.5;
                 if (x - edge) * if right { 1.0 } else { -1.0 } > 1.0 {
                     assert_eq!([b, g, r, a], [0; 4], "beyond the side at {n}");
                 }
                 assert!(b <= a && g <= a && r <= a, "premultiplied");
-                white += u32::from(a > 250 && r > 200);
+                // White, and what is behind it shows: about three quarters are his.
+                white += u32::from((178..230).contains(&a) && u32::from(r) * 10 > u32::from(a) * 8);
+                solid += u32::from(a > 252);
                 // Around it, the light: never redder than it is blue.
-                if (3..200).contains(&a) {
+                if (3..150).contains(&a) {
                     light += 1;
                     assert!(b >= r.saturating_sub(2), "{act:?} at {n}: {:?}", [b, g, r, a]);
                 }
             }
             assert!(white > 700, "{act:?}: {white}");
+            assert!(solid * 10 < white, "{act:?}: {solid} of {white} let nothing through");
             assert!(light > 5000, "{act:?}: {light}");
         }
     }
