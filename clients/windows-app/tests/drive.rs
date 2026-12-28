@@ -823,11 +823,11 @@ fn by_hand_ten_approvals() {
         say(
             &mut desk.brain,
             "confirm.request",
-            json!({"confirm_id": "q", "cmd_id": "c9", "summary": "type", "countdown_s": 60}),
+            json!({"confirm_id": "q", "cmd_id": "c9", "summary": "type", "countdown_s": 300}),
         );
         let start = Instant::now();
         while f.hear(1).0.is_empty() {
-            assert!(start.elapsed() < Duration::from_secs(60), "nobody pressed the button");
+            assert!(start.elapsed() < Duration::from_secs(300), "nobody pressed the button");
             desk.step();
             if played && start.elapsed() > Duration::from_millis(700) {
                 user_clicks();
@@ -880,10 +880,16 @@ fn by_hand_an_administrator_prompt_cuts_the_typing_short() {
     desk.step();
     let (shift, button) = (is_down(VK_LSHIFT), is_down(VK_LBUTTON));
     f.hear(300);
-    println!("{} of 1200 characters arrived", f.name.len());
+    println!(
+        "{} of 1200 characters arrived; the fixture tells 511 at most",
+        f.name.len()
+    );
     println!("{} of {} lines ran; {:?}", r.len() - failed(&r), r.len(), r);
     println!("nacks {:?}, stopped {}", desk.nacks, desk.stopped());
     println!("after the prompt: shift down {shift}, button down {button}");
     assert!(!shift && !button, "something is still held");
-    assert!(failed(&r) > 0, "the prompt came too late to cut anything short");
+    assert!(
+        failed(&r) > 0,
+        "nothing was cut short: does Windows show a prompt here at all?"
+    );
 }
