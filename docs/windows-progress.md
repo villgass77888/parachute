@@ -1912,3 +1912,7 @@ over a place the agent wants to click, the MSI's names, a way to hide the ghost.
   and the mouse button were up right after the lines and after the prompt
   (`by_hand_an_administrator_prompt_cuts_the_typing_short`).
 - With this, both checks that PR 27 waited for have been made.
+- **Desktop tests of the glass, the light, the box and Models: 19 of 19.** Two
+  still expected no movement at rest and now know the slow light in the
+  corners, which paints 32 pictures a second at rest. Not measured: what that
+  costs on battery.

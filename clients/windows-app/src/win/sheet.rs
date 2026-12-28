@@ -922,6 +922,12 @@ impl Sheet {
         self.flows.get()
     }
 
+    /// Nothing goes on, and only the slow light in the corners drifts; for the
+    /// tests.
+    pub fn resting(&self) -> bool {
+        self.flows.get() && self.aurora.borrow().mode() == Some(aurora::Mode::Resting)
+    }
+
     /// How much of the light around it is there because something goes on in
     /// it, and whether that breathes; for the tests.
     pub fn halo_lit(&self) -> Option<(f32, bool)> {

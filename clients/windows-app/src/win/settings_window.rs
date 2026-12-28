@@ -267,7 +267,8 @@ pub fn look_again() {
 
 /// Light runs round its edge; for the tests.
 pub fn flowing() -> bool {
-    current().is_some_and(|open| open.sheet.flowing())
+    // The slow light of a window at rest does not count.
+    current().is_some_and(|open| open.sheet.flowing() && !open.sheet.resting())
 }
 
 pub fn close() {
