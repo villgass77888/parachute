@@ -1081,11 +1081,19 @@ impl Painter<'_> {
             unsafe { self.dc.FillGeometry(&shape, &brush, None) };
             Ok(())
         };
-        fill(ghost::arm((-22.0, 4.0), 13.0, 5.0, 0.5, -1.0), solid(ink))?;
-        fill(ghost::arm((22.0, 0.0), 13.0, 5.0, 2.3, 1.0), solid(ink))?;
-        fill(ghost::outline(0.0), solid(ink))?;
-        for eye in [-9.5, 9.5] {
-            fill(ghost::oval((eye, -10.0), (5.2, 8.0)), solid(ground))?;
+        let on_edge = |points: Vec<(f32, f32)>| points.into_iter().map(|p| (p.0, p.1 + 20.0)).collect::<Vec<_>>();
+        let body = ghost::peeking().into_iter().map(|p| (p.0, p.1.min(2.0)));
+        fill(on_edge(body.collect()), solid(ink))?;
+        for eye in [-9.4, 9.4] {
+            fill(on_edge(ghost::oval((eye, -24.0), (6.4, 8.6))), solid(ground))?;
+            fill(on_edge(ghost::oval((eye - 1.6, -26.6), (2.2, 2.8))), solid(ink))?;
+        }
+        for hand in [-24.0, 24.0] {
+            for finger in [-5.4, 0.0, 5.4] {
+                let x = hand + finger;
+                fill(on_edge(ghost::limb((x, 5.0), (x, -5.0), 3.4)), solid(ground))?;
+                fill(on_edge(ghost::limb((x, 5.0), (x, -5.0), 2.3)), solid(ink))?;
+            }
         }
         Ok(())
     }

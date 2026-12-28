@@ -14,7 +14,10 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM}
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN,
 };
-use windows::Win32::Graphics::Direct2D::{D2D1_ELLIPSE, ID2D1Brush, ID2D1DeviceContext, ID2D1PathGeometry1};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_CAP_STYLE_ROUND, D2D1_ELLIPSE, D2D1_LINE_JOIN_ROUND, D2D1_STROKE_STYLE_PROPERTIES1, ID2D1Brush,
+    ID2D1DeviceContext, ID2D1PathGeometry1,
+};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -35,11 +38,19 @@ use crate::theme::{Paint, Rgb, scale};
 pub const GHOST_CLASS: PCWSTR = w!("ParachuteGhost");
 const LIGHT_CLASS: PCWSTR = w!("ParachuteGhostLight");
 
-/// The side of what is painted, and where in it the ghost is; at 96 DPI.
-const SIDE: i32 = 220;
-const MIDDLE: At = (124.0, 120.0);
-/// From its middle to the right and the lower edge of the screen.
-const FROM_EDGE: (i32, i32) = (56, 60);
+/// The picture at the side of the screen; at 96 DPI. It ends where the screen
+/// does, so nothing of it is on the next one.
+const WIDE: i32 = 176;
+const HIGH: i32 = 196;
+/// How far down in it the ghost is when it is out.
+const LEVEL: i32 = 118;
+/// Then it is so far from the side, and so much smaller than it is drawn.
+const FROM_SIDE: f32 = 42.0;
+const SMALLER: f32 = 0.8;
+/// At rest it holds on to the side so much higher up.
+const HIGHER: f32 = 34.0;
+/// From its level to the lower edge of the screen.
+const FROM_FOOT: i32 = 40;
 /// So far beyond box and ghost the light on the way reaches.
 const ROUND: i32 = 60;
 /// The box can be seen after this much of the way to it, in seconds.
@@ -107,6 +118,8 @@ struct Turning {
     /// Both outlines, at 96 DPI in the stage.
     from: Vec<At>,
     to: Vec<At>,
+    /// Where its eyes are when it is the ghost, and their size.
+    eyes: ([At; 2], At),
     since: Instant,
     /// The box is on the screen again.
     seen: bool,
@@ -120,8 +133,12 @@ struct Open {
     ghost: RefCell<Ghost>,
     host: Host,
     dpi: Cell<u32>,
-    /// Its middle on the screen; None: in the corner.
-    home: Cell<Option<(i32, i32)>>,
+    /// Where the user put it; None: at the right, near the lower corner.
+    home: Cell<Option<Spot>>,
+    /// The user clicked: the box opens when it has been silly.
+    opens: Cell<Option<Instant>>,
+    /// It was out at the last look, so the place for clicks is there.
+    out: Cell<bool>,
     there: Cell<bool>,
     last: Cell<Option<Instant>>,
     every: Cell<Option<u32>>,
@@ -131,7 +148,23 @@ struct Open {
     window: Window,
 }
 
-type Held = (POINT, (i32, i32), bool);
+type Held = (POINT, i32, bool);
+
+/// The side of a screen it holds on to, in pixels.
+#[derive(Debug, Clone, Copy)]
+struct Spot {
+    side: i32,
+    /// Its level.
+    y: i32,
+    right: bool,
+}
+
+impl Spot {
+    /// A direction to the right is so much to the right here.
+    fn way(self) -> f32 {
+        if self.right { 1.0 } else { -1.0 }
+    }
+}
 
 thread_local! {
     static OPEN: RefCell<Option<Rc<Open>>> = const { RefCell::new(None) };
@@ -166,6 +199,8 @@ pub fn create(host: Host) -> Result<(), String> {
         host,
         dpi: Cell::new(96),
         home: Cell::new(None),
+        opens: Cell::new(None),
+        out: Cell::new(false),
         there: Cell::new(false),
         last: Cell::new(None),
         every: Cell::new(None),
@@ -234,42 +269,61 @@ fn lively() -> Option<(Devices, bool)> {
 }
 
 impl Open {
-    /// Its middle on the screen.
-    fn middle(&self) -> Option<(i32, i32)> {
-        let screen = Monitor::main();
+    fn spot(&self) -> Option<Spot> {
         if self.home.get().is_some() {
             return self.home.get();
         }
+        let screen = Monitor::main();
         let (_, work) = screen.sides()?;
         self.dpi.set(screen.dpi);
-        let part = |v| scale(v, screen.dpi);
-        Some((work[2] - part(FROM_EDGE.0), work[3] - part(FROM_EDGE.1)))
+        Some(Spot {
+            side: work[2],
+            y: work[3] - scale(FROM_FOOT, screen.dpi),
+            right: true,
+        })
     }
 
     /// Where the picture and the place for clicks are, in pixels.
-    fn places(&self, middle: (i32, i32)) -> ([i32; 4], [i32; 4]) {
+    fn places(&self, spot: Spot) -> ([i32; 4], [i32; 4]) {
         let part = |v: f32| (v * self.dpi.get() as f32 / 96.0).round() as i32;
-        let (w, h) = (part(ghost::HALF.0), part(ghost::HALF.1));
-        let side = part(SIDE as f32);
-        (
-            [middle.0 - part(MIDDLE.0), middle.1 - part(MIDDLE.1), side, side],
-            [middle.0 - w, middle.1 - h, 2 * w, 2 * h],
-        )
+        let left = |far: i32, wide: i32| {
+            if spot.right {
+                spot.side - far
+            } else {
+                spot.side + far - wide
+            }
+        };
+        let picture = [
+            left(part(WIDE as f32), part(WIDE as f32)),
+            spot.y - part(LEVEL as f32),
+            part(WIDE as f32),
+            part(HIGH as f32),
+        ];
+        let clicks = if self.ghost.borrow().comes() {
+            let (w, h) = (part(ghost::HALF.0 * SMALLER), part(ghost::HALF.1 * SMALLER));
+            [left(part(FROM_SIDE) + w, 2 * w), spot.y - h, 2 * w, 2 * h]
+        } else {
+            let (w, h) = (part(48.0), part(33.0));
+            [left(w, w), spot.y - part(HIGHER) - h, w, 2 * h]
+        };
+        (picture, clicks)
     }
 
     fn appear(&self, from: Option<[i32; 4]>) -> Result<(), String> {
-        let (Some((devices, lively)), Some(middle)) = (lively(), self.middle()) else {
+        let (Some((devices, lively)), Some(spot)) = (lively(), self.spot()) else {
             return Ok(());
         };
-        let (picture, clicks) = self.places(middle);
+        self.ghost.borrow_mut().arrive();
+        self.out.set(self.ghost.borrow().comes());
+        self.opens.set(None);
+        let (picture, clicks) = self.places(spot);
         self.stage.replace(Some(Stage::new(&devices, picture, self.dpi.get())?));
         self.there.set(true);
         self.last.set(None);
-        self.ghost.borrow_mut().hover = false;
         self.turning.replace(None);
         match from.filter(|_| lively) {
             Some(from) => {
-                let turning = self.turn(&devices, from, middle, false)?;
+                let turning = self.turn(&devices, from, spot, false)?;
                 self.turning.replace(Some(turning));
                 self.draw_turning().map_err(|e| format!("ghost: {e}"))?;
             }
@@ -283,8 +337,8 @@ impl Open {
 
     /// The ghost itself is on the screen.
     fn arrive(&self) {
-        let Some(middle) = self.middle() else { return };
-        let (picture, _) = self.places(middle);
+        let Some(spot) = self.spot() else { return };
+        let (picture, _) = self.places(spot);
         if let Some(stage) = self.stage.borrow().as_ref() {
             if let Err(e) = self.paint(stage) {
                 eprintln!("ghost: {e}");
@@ -293,16 +347,22 @@ impl Open {
         }
     }
 
-    fn turn(&self, devices: &Devices, the_box: [i32; 4], middle: (i32, i32), to_box: bool) -> Result<Turning, String> {
+    fn turn(&self, devices: &Devices, the_box: [i32; 4], spot: Spot, to_box: bool) -> Result<Turning, String> {
         let dpi = self.dpi.get();
         let round = scale(ROUND, dpi);
-        let (_, clicks) = self.places(middle);
-        let [left, top, right, bottom] = [
+        let (_, clicks) = self.places(spot);
+        let [mut left, top, mut right, bottom] = [
             the_box[0].min(clicks[0]) - round,
             the_box[1].min(clicks[1]) - round,
             the_box[2].max(clicks[0] + clicks[2]) + round,
             the_box[3].max(clicks[1] + clicks[3]) + round,
         ];
+        // Nothing of it is on the next screen, if the box is not there.
+        if spot.right && the_box[2] <= spot.side {
+            right = spot.side;
+        } else if !spot.right && the_box[0] >= spot.side {
+            left = spot.side;
+        }
         let at = [left, top, right - left, bottom - top];
         let part = |v: i32| v as f32 * 96.0 / dpi as f32;
         let card = ghost::card(
@@ -314,11 +374,24 @@ impl Open {
             ],
             28.0,
         );
-        let (x, y) = (part(middle.0 - left), part(middle.1 - top));
-        let ghost: Vec<At> = ghost::outline(self.ghost.borrow().t)
-            .into_iter()
-            .map(|p| (p.0 + x, p.1 + y))
-            .collect();
+        let (side, level) = (part(spot.side - left), part(spot.y - top));
+        let g = *self.ghost.borrow();
+        let way = spot.way();
+        let (ghost, eyes): (Vec<At>, _) = if g.front() > 0.5 {
+            let put = |(x, y): At| (side - way * FROM_SIDE + SMALLER * x, level + SMALLER * y);
+            let eyes = [-1.0, 1.0].map(|n: f32| put((n * EYES.0, FACE)));
+            (ghost::outline(g.t).into_iter().map(put).collect(), (eyes, (5.3, 7.0)))
+        } else {
+            // It lies on its side, the same way round as the box.
+            let put = |(x, y): At| (side + way * y, level - HIGHER - way * x);
+            let eyes = [-1.0, 1.0].map(|n: f32| put((n * EYES.0, PEEKS)));
+            let mut shape: Vec<At> = ghost::peeking().into_iter().map(put).collect();
+            // Both begin at the lower left, so nothing is twisted on the way.
+            let low = |p: &At| p.1 - p.0;
+            let first = (0..shape.len()).max_by(|a, b| low(&shape[*a]).total_cmp(&low(&shape[*b])));
+            shape.rotate_left(first.unwrap_or(0));
+            (shape, (eyes, (8.6, 6.6)))
+        };
         let (from, to) = if to_box { (ghost, card) } else { (card, ghost) };
         let stage = Stage::new(devices, at, dpi)?;
         stage.show(at);
@@ -327,6 +400,7 @@ impl Open {
             to_box,
             from,
             to,
+            eyes,
             since: Instant::now(),
             seen: false,
             over: false,
@@ -337,12 +411,11 @@ impl Open {
         self.there.set(false);
         self.window.hide();
         self.held.set(None);
+        self.opens.set(None);
         let turning = lively()
             .filter(|(_, lively)| *lively)
-            .zip(self.middle())
-            .and_then(|((devices, _), middle)| {
-                self.turn(&devices, to, middle, true).map_err(|e| eprintln!("{e}")).ok()
-            });
+            .zip(self.spot())
+            .and_then(|((devices, _), spot)| self.turn(&devices, to, spot, true).map_err(|e| eprintln!("{e}")).ok());
         self.turning.replace(turning);
         let turns = self.turning.borrow().is_some() && self.draw_turning().is_ok();
         // Its place is taken by the shape that it turns into.
@@ -397,7 +470,50 @@ impl Open {
             self.window.hide();
             ask_box::uncover();
         }
+        // It comes out, or goes back to the side: so does the place for clicks.
+        let out = self.ghost.borrow().comes();
+        if self.out.replace(out) != out {
+            self.settle();
+        }
+        let opens = self
+            .opens
+            .get()
+            .is_some_and(|at| at.elapsed().as_secs_f32() >= ghost::SILLY || out);
         self.pace();
+        if opens {
+            self.opens.set(None);
+            (self.host.open)();
+        }
+    }
+
+    /// The user clicked on it: at rest it is silly first, else the box opens
+    /// at once.
+    fn clicked(&self) {
+        let lively = lively().is_some_and(|(_, lively)| lively) && self.turning.borrow().is_none();
+        if lively && self.every.get().is_some() && self.ghost.borrow_mut().tap() {
+            self.opens.set(Some(Instant::now()));
+            self.pace();
+        } else {
+            self.opens.set(None);
+            (self.host.open)();
+        }
+    }
+
+    /// Its eyes follow the pointer.
+    fn look(&self) {
+        let (Some(spot), mut at) = (self.spot(), POINT::default()) else {
+            return;
+        };
+        // SAFETY: a valid out pointer.
+        if unsafe { GetCursorPos(&mut at) }.is_err() {
+            return;
+        }
+        let by = (
+            (at.x - spot.side) as f32 * spot.way(),
+            (at.y - spot.y + scale(HIGHER as i32, self.dpi.get())) as f32,
+        );
+        let far = by.0.hypot(by.1).max(300.0);
+        self.ghost.borrow_mut().sees((by.0 / far, by.1 / far));
     }
 
     fn draw_ghost(&self) -> windows::core::Result<()> {
@@ -407,13 +523,15 @@ impl Open {
         };
         let now = Instant::now();
         let since = self.last.replace(Some(now)).map_or(0.0, |l| (now - l).as_secs_f32());
+        self.look();
         self.ghost.borrow_mut().step(since);
         self.paint(stage)
     }
 
     fn paint(&self, stage: &Stage) -> windows::core::Result<()> {
         let ghost = *self.ghost.borrow();
-        stage.surface.frame(|dc| paint(dc, &ghost, MIDDLE))
+        let right = self.spot().is_none_or(|spot| spot.right);
+        stage.surface.frame(|dc| paint(dc, &ghost, right))
     }
 
     fn draw_turning(&self) -> windows::core::Result<()> {
@@ -436,7 +554,7 @@ impl Open {
                 turning
                     .stage
                     .surface
-                    .frame(|dc| paint_between(dc, &shape, ghostly, there, t))?;
+                    .frame(|dc| paint_between(dc, &shape, turning.eyes, ghostly, there, t))?;
                 if turning.to_box && t >= SEEN && !turning.seen {
                     turning.seen = true;
                     ask_box::uncover();
@@ -471,23 +589,26 @@ impl Open {
             return;
         }
         self.held.set(Some((from, home, true)));
-        let mut to = (home.0 + by.0, home.1 + by.1);
-        // It stays on the screen it is over.
+        // It slides along the nearer side of the screen the pointer is on.
         if let Some((_, work)) = window::pointer_monitor().sides() {
-            let (w, h) = (scale(30, self.dpi.get()), scale(40, self.dpi.get()));
-            to.0 = to.0.clamp(work[0] + w, (work[2] - w).max(work[0] + w));
-            to.1 = to.1.clamp(work[1] + h, (work[3] - h).max(work[1] + h));
+            let part = |v| scale(v, self.dpi.get());
+            let right = at.x >= (work[0] + work[2]) / 2;
+            let (high, low) = (work[1] + part(LEVEL), work[3] - part(FROM_FOOT));
+            self.home.set(Some(Spot {
+                side: if right { work[2] } else { work[0] },
+                y: (home + by.1).clamp(high, low.max(high)),
+                right,
+            }));
         }
-        self.home.set(Some(to));
         self.settle();
     }
 
     /// Where it belongs.
     fn settle(&self) {
-        let Some(middle) = self.middle().filter(|_| self.there.get()) else {
+        let Some(spot) = self.spot().filter(|_| self.there.get()) else {
             return;
         };
-        let (picture, clicks) = self.places(middle);
+        let (picture, clicks) = self.places(spot);
         if let Some(stage) = self.stage.borrow().as_ref().filter(|_| self.turning.borrow().is_none()) {
             stage.show(picture);
         }
@@ -513,11 +634,12 @@ extern "system" fn ghost_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             return LRESULT(1);
         }
         WM_MOUSEMOVE => {
-            open.ghost.borrow_mut().hover = true;
+            open.ghost.borrow_mut().hover(true);
+            open.pace();
             controls::tell_leaving(hwnd, false);
             open.drag();
         }
-        WM_MOUSELEAVE => open.ghost.borrow_mut().hover = false,
+        WM_MOUSELEAVE => open.ghost.borrow_mut().hover(false),
         WM_LBUTTONDOWN => {
             let mut at = POINT::default();
             // SAFETY: a valid out pointer; our own window.
@@ -525,7 +647,7 @@ extern "system" fn ghost_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                 let _ = GetCursorPos(&mut at);
                 SetCapture(hwnd);
             }
-            open.held.set(open.middle().map(|middle| (at, middle, false)));
+            open.held.set(open.spot().map(|spot| (at, spot.y, false)));
         }
         WM_LBUTTONUP => {
             let held = open.held.take();
@@ -534,7 +656,7 @@ extern "system" fn ghost_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                 let _ = ReleaseCapture();
             }
             if held.is_some_and(|(_, _, moved)| !moved) {
-                (open.host.open)();
+                open.clicked();
             }
         }
         WM_CAPTURECHANGED => open.held.set(None),
@@ -613,8 +735,20 @@ fn stroke(
     brush: &ID2D1Brush,
 ) -> windows::core::Result<()> {
     let path = path(dc, points, closed)?;
+    // Round corners: a wide line would grow spikes at the foot of the ghost.
+    let round = D2D1_STROKE_STYLE_PROPERTIES1 {
+        startCap: D2D1_CAP_STYLE_ROUND,
+        endCap: D2D1_CAP_STYLE_ROUND,
+        lineJoin: D2D1_LINE_JOIN_ROUND,
+        ..Default::default()
+    };
     // SAFETY: objects of one factory.
-    unsafe { dc.DrawGeometry(&path, brush, width, None) };
+    unsafe {
+        let factory: windows::Win32::Graphics::Direct2D::ID2D1Factory1 =
+            windows::core::Interface::cast(&dc.GetFactory()?)?;
+        let round = factory.CreateStrokeStyle(&round, None)?;
+        dc.DrawGeometry(&path, brush, width, &round);
+    }
     Ok(())
 }
 
@@ -636,8 +770,224 @@ fn skin(dc: &ID2D1DeviceContext, from: At, to: At, alpha: f32) -> windows::core:
     Brush(dc).linear(from, to, &stops)
 }
 
-/// The ghost with its middle at this place.
-pub fn paint(dc: &ID2D1DeviceContext, g: &Ghost, middle: At) -> windows::core::Result<()> {
+/// The light round it, as round a planet: strong at its edge, and soon gone.
+/// Rose on one side and blue on the other, with some of `tint` in it.
+fn aura(dc: &ID2D1DeviceContext, shape: &[At], [from, to]: [At; 2], tint: [f32; 3], strong: f32) -> Done {
+    let own = [[255.0, 128.0, 168.0], [214.0, 150.0, 255.0], [122.0, 158.0, 255.0]];
+    let stops = |alpha: f32| -> [(f32, Paint); 3] {
+        std::array::from_fn(|n| {
+            let mixed = std::array::from_fn(|c| own[n][c] + (tint[c] - own[n][c]) * 0.35);
+            (n as f32 / 2.0, paint_of(mixed, alpha))
+        })
+    };
+    for n in 1..=15 {
+        let width = 2.0 + 0.90 * (n as f32).powf(1.55);
+        stroke(
+            dc,
+            shape,
+            true,
+            width,
+            &Brush(dc).linear(from, to, &stops(0.044 * strong))?,
+        )?;
+    }
+    Ok(())
+}
+
+type Done = windows::core::Result<()>;
+
+/// What follows is drawn turned and moved: x goes to `x`, y to `y`, and (0, 0)
+/// to `to`, each from the side of the screen.
+struct Side<'a> {
+    dc: &'a ID2D1DeviceContext,
+    right: bool,
+}
+
+impl Side<'_> {
+    fn turned(&self, x: At, y: At, to: At, draw: impl FnOnce() -> Done) -> Done {
+        let (side, way) = if self.right { (WIDE as f32, 1.0) } else { (0.0, -1.0) };
+        let mut before = Default::default();
+        // SAFETY: a valid out pointer, and the context of this thread.
+        unsafe {
+            self.dc.GetTransform(&mut before);
+            let mut now = before;
+            (now.M11, now.M12) = (way * x.0 * before.M11, x.1 * before.M22);
+            (now.M21, now.M22) = (way * y.0 * before.M11, y.1 * before.M22);
+            now.M31 = (side + way * to.0) * before.M11 + before.M31;
+            now.M32 = (LEVEL as f32 + to.1) * before.M22 + before.M32;
+            self.dc.SetTransform(&now);
+            let drawn = draw();
+            self.dc.SetTransform(&before);
+            drawn
+        }
+    }
+}
+
+/// The ghost at the side of its picture.
+pub fn paint(dc: &ID2D1DeviceContext, g: &Ghost, right: bool) -> Done {
+    let side = Side { dc, right };
+    // First it ducks behind the side, then it comes out in full.
+    let hides = ghost::ease(g.front() * 2.0);
+    let comes = ghost::ease(g.front() * 2.0 - 1.0);
+    if hides < 1.0 {
+        side.turned((0.0, -1.0), (1.0, 0.0), (0.0, -HIGHER), || paint_peeking(dc, g, hides))?;
+    }
+    if comes > 0.0 {
+        let x = -FROM_SIDE + 84.0 * (1.0 - comes);
+        side.turned((SMALLER, 0.0), (0.0, SMALLER), (x, 0.0), || {
+            paint_out(dc, g, (0.0, 0.0))
+        })?;
+    }
+    Ok(())
+}
+
+/// Between the middle of its face and an eye; how high its eyes are when it is
+/// out, and when it peeks.
+const EYES: At = (9.4, 0.0);
+const FACE: f32 = -11.0;
+const PEEKS: f32 = -26.0;
+
+/// Its eyes and mouth, `high` up.
+fn face(dc: &ID2D1DeviceContext, g: &Ghost, high: f32, put: &dyn Fn(At) -> At) -> Done {
+    let (b, p) = (Brush(dc), g.pose());
+    let all = |points: Vec<At>| points.into_iter().map(put).collect::<Vec<At>>();
+    let ink = b.solid(paint_of([34.0, 26.0, 66.0], 1.0))?;
+    let rose = |strong| {
+        [
+            (0.0, paint_of([255.0, 130.0, 175.0], strong)),
+            (1.0, paint_of([255.0, 130.0, 175.0], 0.0)),
+        ]
+    };
+    for side in [-1.0f32, 1.0] {
+        let cheek = put((side * 15.5, high + 11.0));
+        let blush = b.round(cheek, (6.5, 4.5), &rose(0.42 + 0.35 * p.joy))?;
+        fill(dc, &ghost::oval(cheek, (6.5, 4.5)), &blush)?;
+        let eye = (side * EYES.0, high);
+        if p.joy > 0.5 {
+            // Shut with joy: an arch.
+            let arch = (0..=12).map(|k| {
+                let u = k as f32 / 6.0 - 1.0;
+                (eye.0 + 5.6 * u, eye.1 - 3.6 * (1.0 - u * u) + 1.6)
+            });
+            stroke(dc, &all(arch.collect()), false, 2.2, &ink)?;
+            continue;
+        }
+        let open = (1.0 - p.lids).max(0.08);
+        fill(dc, &all(ghost::oval(eye, (6.6, 8.6 * open))), &b.solid(white(1.0))?)?;
+        let look = (
+            (p.look.0 * (1.0 - p.squint) - side * 3.0 * p.squint).clamp(-2.6, 2.6),
+            p.look.1.clamp(-3.4, 3.4),
+        );
+        let pupil = (eye.0 + look.0, eye.1 + look.1 * open);
+        fill(dc, &all(ghost::oval(pupil, (3.7, 4.9 * open))), &ink)?;
+        if open > 0.5 {
+            fill(
+                dc,
+                &all(ghost::oval((pupil.0 - 1.2, pupil.1 - 1.9), (1.4, 1.7))),
+                &b.solid(white(1.0))?,
+            )?;
+            fill(
+                dc,
+                &all(ghost::oval((pupil.0 + 1.3, pupil.1 + 2.0), (0.7, 0.8))),
+                &b.solid(white(0.8))?,
+            )?;
+        }
+        stroke(dc, &all(ghost::oval(eye, (6.6, 8.6 * open))), true, 1.3, &ink)?;
+    }
+    let mouth = (0.4 * p.look.0, high + 12.0);
+    if g.does() == Act::Ask {
+        return fill(dc, &all(ghost::oval(mouth, (2.4, 3.0))), &ink);
+    }
+    let bow = |wide: f32, deep: f32| -> Vec<At> {
+        (0..=12)
+            .map(|k| {
+                let u = k as f32 / 6.0 - 1.0;
+                (mouth.0 + wide * u, mouth.1 + deep * (1.0 - u * u))
+            })
+            .collect()
+    };
+    let tongue = b.solid(paint_of([255.0, 112.0, 150.0], 1.0))?;
+    if p.laugh > 0.15 {
+        // Open: straight above and round below, with a tongue in it.
+        fill(dc, &all(bow(5.2, 2.0 + 6.0 * p.laugh)), &ink)?;
+        fill(
+            dc,
+            &all(ghost::oval((mouth.0, mouth.1 + 4.0 * p.laugh), (2.6, 1.7 * p.laugh))),
+            &tongue,
+        )?;
+        return Ok(());
+    }
+    if p.tongue > 0.1 {
+        let out = ghost::limb(
+            (mouth.0 + 1.5, mouth.1 + 1.0),
+            (mouth.0 + 1.8, mouth.1 + 1.0 + 5.0 * p.tongue),
+            2.5,
+        );
+        fill(dc, &all(out), &tongue)?;
+    }
+    let smile: Vec<At> = bow(4.6, 3.4 * p.smile)
+        .into_iter()
+        .map(|q| (q.0, q.1 - 1.2 * p.smile))
+        .collect();
+    stroke(dc, &all(smile), false, 1.8, &ink)
+}
+
+/// At rest: its head over the edge at y = 0, and its fingers on it. `hides`:
+/// so far it has gone behind the edge, of 1.
+fn paint_peeking(dc: &ID2D1DeviceContext, g: &Ghost, hides: f32) -> Done {
+    let (b, p) = (Brush(dc), g.pose());
+    let (sin, cos) = p.lean.sin_cos();
+    let down = 48.0 * (1.0 - p.out) + 56.0 * hides;
+    let put = |(x, y): At| {
+        let (x, y) = (x * p.wide, y * p.high);
+        (x * cos - y * sin, x * sin + y * cos + down)
+    };
+    let shape: Vec<At> = ghost::peeking().into_iter().map(put).collect();
+    // The light comes from above, which is to its right.
+    let lit = [put((22.0, -40.0)), put((-22.0, 6.0))];
+    let breath = 0.90 + 0.10 * (g.t * 1.6).sin();
+    aura(
+        dc,
+        &shape,
+        lit,
+        p.light,
+        (0.55 + 0.45 * p.glow) * breath * (1.0 - hides),
+    )?;
+    let coat = skin(dc, lit[0], lit[1], 0.90)?;
+    let rim = b.solid(white(0.9))?;
+    fill(dc, &shape, &coat)?;
+    glassy(dc, &shape, lit)?;
+    let shine = [(0.0, white(0.9)), (1.0, white(0.0))];
+    let at = put((13.0, -36.0));
+    fill(dc, &ghost::oval(at, (6.0, 5.0)), &b.round(at, (6.0, 5.0), &shine)?)?;
+    face(dc, g, PEEKS, &put)?;
+    for n in 0..8usize {
+        let (hand, finger) = (if n < 4 { -1.0 } else { 1.0 }, (n % 4) as f32 - 1.5);
+        let x = hand * 24.0 + finger * 4.6;
+        let long = 9.0 - 0.9 * finger * finger + 3.0 * g.finger(n) - 16.0 * hides;
+        let shape = ghost::limb((x, 4.0), (x, -long.max(-3.0)), 2.5);
+        fill(dc, &shape, &coat)?;
+        stroke(dc, &shape, true, 1.0, &b.solid(paint_of([150.0, 140.0, 215.0], 0.75))?)?;
+        stroke(dc, &[(x - 0.9, -long + 0.5), (x - 0.9, -long + 3.0)], false, 1.0, &rim)?;
+    }
+    Ok(())
+}
+
+/// The rim of thick glass: rose where the light is, blue away from it.
+fn glassy(dc: &ID2D1DeviceContext, shape: &[At], [from, to]: [At; 2]) -> Done {
+    let b = Brush(dc);
+    for (width, strong) in [(7.0, 0.16), (4.0, 0.26)] {
+        let stops = [
+            (0.0, paint_of([255.0, 158.0, 196.0], strong)),
+            (0.5, paint_of([206.0, 160.0, 255.0], strong)),
+            (1.0, paint_of([112.0, 150.0, 255.0], strong)),
+        ];
+        stroke(dc, shape, true, width, &b.linear(from, to, &stops)?)?;
+    }
+    stroke(dc, shape, true, 1.2, &b.solid(white(0.95))?)
+}
+
+/// Out in full, with its middle at this place.
+fn paint_out(dc: &ID2D1DeviceContext, g: &Ghost, middle: At) -> Done {
     let (p, act, t, since) = (g.pose(), g.does(), g.t, g.time());
     let b = Brush(dc);
     let turned = g.spin.cos();
@@ -653,11 +1003,10 @@ pub fn paint(dc: &ID2D1DeviceContext, g: &Ghost, middle: At) -> windows::core::R
     };
     let all = |points: Vec<At>| points.into_iter().map(put).collect::<Vec<At>>();
     let body = put((0.0, 0.0));
-
-    // Its light: the colour of what it does, and warm white close by.
+    let shape = all(ghost::outline(t));
+    let lit = [put((-22.0, -36.0)), put((24.0, 36.0))];
     let breath = 0.92 + 0.08 * (t * 2.1).sin();
-    glow(dc, body, 86.0, p.light, 0.50 * p.glow * breath)?;
-    glow(dc, body, 56.0, [255.0, 246.0, 226.0], 0.60 * p.glow * breath)?;
+    aura(dc, &shape, lit, p.light, (0.55 + 0.45 * p.glow) * breath)?;
 
     if act == Act::Listen {
         for n in 0..3 {
@@ -696,80 +1045,76 @@ pub fn paint(dc: &ID2D1DeviceContext, g: &Ghost, middle: At) -> windows::core::R
     };
     ring(true)?;
 
-    // Body and arms, one skin.
-    let (light, shade) = (put((-22.0, -36.0)), put((24.0, 36.0)));
-    let coat = skin(dc, light, shade, 0.97)?;
-    let arms = [(p.left, -1.0), (p.right, 1.0)].map(|(up, side)| {
-        let from = (side * 23.0, if act == Act::Type { 8.0 } else { 3.0 });
-        all(ghost::arm(from, 13.0, 4.6, up, side))
-    });
-    let rim = b.solid(white(0.9))?;
-    let shape = all(ghost::outline(t));
-    for part in arms.iter().chain([&shape]) {
-        stroke(dc, part, true, 3.0, &b.solid(paint_of(p.light, 0.35))?)?;
-    }
-    for arm in &arms {
-        fill(dc, arm, &coat)?;
-        stroke(dc, arm, true, 1.0, &rim)?;
+    // Body and arms, one skin. At the keyboard its arms come later, over it.
+    let coat = skin(dc, lit[0], lit[1], 0.92)?;
+    let edge = b.solid(paint_of([150.0, 140.0, 215.0], 0.75))?;
+    if g.desk() < 0.5 {
+        for (up, side) in [(p.left, -1.0), (p.right, 1.0)] {
+            let arm = all(ghost::arm((side * 23.0, 3.0), 13.0, 4.6, up, side));
+            fill(dc, &arm, &coat)?;
+            stroke(dc, &arm, true, 1.0, &edge)?;
+        }
     }
     fill(dc, &shape, &coat)?;
     // A soft shade at the lower right, and shine on its head.
     let low = put((16.0, 24.0));
     let stops = [
-        (0.0, paint_of([148.0, 150.0, 240.0], 0.34)),
+        (0.0, paint_of([148.0, 150.0, 240.0], 0.30)),
         (1.0, paint_of([148.0, 150.0, 240.0], 0.0)),
     ];
     fill(dc, &shape, &b.round(low, (34.0, 34.0), &stops)?)?;
-    stroke(dc, &shape, true, 1.2, &rim)?;
+    glassy(dc, &shape, lit)?;
 
     // The face; none from behind.
     if turned > 0.0 {
         let shine = [(0.0, white(0.95)), (1.0, white(0.0))];
-        let at = put((-10.0, -28.0));
-        fill(dc, &ghost::oval(at, (10.0, 6.0)), &b.round(at, (10.0, 6.0), &shine)?)?;
-        let ink = [30.0, 24.0, 56.0];
-        for side in [-1.0f32, 1.0] {
-            let cheek = put((side * 16.5 + p.look.0 * 0.6, 0.5 + p.look.1 * 0.6));
-            let blush = [
-                (0.0, paint_of([255.0, 150.0, 190.0], 0.42)),
-                (1.0, paint_of([255.0, 150.0, 190.0], 0.0)),
-            ];
-            fill(
-                dc,
-                &ghost::oval(cheek, (6.0, 4.0)),
-                &b.round(cheek, (6.0, 4.0), &blush)?,
-            )?;
-            let eye = (side * 9.2 + p.look.0, -10.5 + p.look.1);
-            let high = (7.2 * (1.0 - p.lids)).max(0.9);
-            fill(dc, &all(ghost::oval(eye, (4.7, high))), &b.solid(paint_of(ink, 1.0))?)?;
-            if p.lids < 0.6 {
-                let spot = (eye.0 - 1.4, eye.1 - 2.8);
-                fill(dc, &all(ghost::oval(spot, (1.7, 2.1))), &b.solid(white(1.0))?)?;
-                let spot = (eye.0 + 1.5, eye.1 + 2.6);
-                fill(dc, &all(ghost::oval(spot, (0.8, 1.0))), &b.solid(white(0.75))?)?;
-            }
-        }
-        let mouth = (p.look.0, 1.5 + p.look.1);
-        if act == Act::Ask {
-            fill(dc, &all(ghost::oval(mouth, (2.4, 3.0))), &b.solid(paint_of(ink, 1.0))?)?;
-        } else {
-            let line = (0..=10)
-                .map(|k| {
-                    let u = k as f32 / 5.0 - 1.0;
-                    (
-                        mouth.0 + 4.2 * u,
-                        mouth.1 + 3.4 * p.smile * (1.0 - u * u) - 1.6 * p.smile,
-                    )
-                })
-                .collect();
-            stroke(dc, &all(line), false, 1.7, &b.solid(paint_of(ink, 0.95))?)?;
-        }
+        let at = put((-12.0, -30.0));
+        fill(dc, &ghost::oval(at, (8.0, 5.0)), &b.round(at, (8.0, 5.0), &shine)?)?;
+        face(dc, g, FACE, &put)?;
     }
     ring(false)?;
 
+    let there = ghost::ease(g.desk());
+    if there > 0.0 {
+        let hit = g.busy().then_some(since);
+        keyboard(
+            dc,
+            (middle.0 + p.dx, middle.1 + 32.0 + 14.0 * (1.0 - there)),
+            hit,
+            p.light,
+            there,
+        )?;
+        for side in [-1.0f32, 1.0] {
+            // One hand up, the other down.
+            let taps = hit.map_or(0.0, |since| {
+                (since * 21.0 + if side > 0.0 { 3.1 } else { 0.0 }).sin().max(0.0)
+            });
+            let along = hit.map_or(0.0, |since| 3.0 * (since * 4.3 + side).sin());
+            let hand = (side * 13.0 + along, 27.0 - 6.0 * taps + 10.0 * (1.0 - there));
+            let arm = ghost::limb(
+                put((side * 24.0, 8.0)),
+                (hand.0 + side * 3.0, hand.1 - 1.0),
+                4.4 * there,
+            );
+            fill(dc, &arm, &coat)?;
+            stroke(dc, &arm, true, 1.0, &edge)?;
+            for finger in 0..4 {
+                let x = hand.0 + (finger as f32 - 1.5) * 3.7;
+                let bends = hit.map_or(0.0, |since| (since * 31.0 + finger as f32 * 2.3 + side).sin().max(0.0));
+                let shape = ghost::limb((x, hand.1), (x, hand.1 + 6.5 - 2.5 * bends), 1.9 * there);
+                fill(dc, &shape, &coat)?;
+                stroke(dc, &shape, true, 0.8, &edge)?;
+            }
+            fill(
+                dc,
+                &ghost::oval((hand.0, hand.1 - 1.0), (7.0 * there, 4.4 * there)),
+                &coat,
+            )?;
+        }
+    }
+
     match act {
-        Act::Shoot => arrows(dc, put((-34.0, -4.0)), since, p.light)?,
-        Act::Type => keyboard(dc, (middle.0 + p.dx, middle.1 + 33.0), since, p.light)?,
+        Act::Shoot => arrows(dc, put((-34.0, -14.0)), since, p.light)?,
         Act::Done => {
             let left = (1.0 - since / 2.2).max(0.0);
             for k in 0..8 {
@@ -786,13 +1131,6 @@ pub fn paint(dc: &ID2D1DeviceContext, g: &Ghost, middle: At) -> windows::core::R
             let ink = b.solid(paint_of([255.0, 214.0, 120.0], 1.0))?;
             fill(dc, &ghost::oval((at.0, at.1 - 4.0), (2.8, 8.0)), &ink)?;
             fill(dc, &ghost::oval((at.0, at.1 + 9.0), (2.7, 2.7)), &ink)?;
-        }
-        Act::Rest => {
-            // Two little stars that come and go.
-            for (n, (x, y)) in [(34.0, -30.0), (-38.0, 6.0)].into_iter().enumerate() {
-                let on = (t * 1.3 + n as f32 * 2.4).sin().max(0.0);
-                sparkle((body.0 + x, body.1 + y), 2.0 + 3.0 * on, p.light, 0.9 * on)?;
-            }
         }
         _ => {}
     }
@@ -825,20 +1163,20 @@ fn arrows(dc: &ID2D1DeviceContext, from: At, since: f32, color: [f32; 3]) -> win
     Ok(())
 }
 
-/// A tiny keyboard under its hands, where one key after the other lights up.
-fn keyboard(dc: &ID2D1DeviceContext, (x, y): At, since: f32, color: [f32; 3]) -> windows::core::Result<()> {
+/// A tiny keyboard under its hands, where one key after the other lights up
+/// while it is used.
+fn keyboard(dc: &ID2D1DeviceContext, (x, y): At, since: Option<f32>, color: [f32; 3], there: f32) -> Done {
     let b = Brush(dc);
-    let there = ghost::ease(since / 0.15) * ghost::ease((1.7 - since) / 0.2);
     let round = |[x, y, w, h]: [f32; 4], r: f32| ghost::card([x, y, w, h], r);
     glow(dc, (x, y), 46.0, color, 0.40 * there)?;
     let board = round([x - 31.0, y - 11.0, 62.0, 24.0], 6.0);
     fill(dc, &board, &b.solid(paint_of([24.0, 27.0, 44.0], 0.92 * there))?)?;
     stroke(dc, &board, true, 1.2, &b.solid(paint_of(color, 0.9 * there))?)?;
-    let hit = (since * 13.0) as usize * 7;
+    let hit = since.map(|since| (since * 13.0) as usize * 7);
     for n in 0..24usize {
         let (row, place) = (n / 8, n % 8);
         let key = [x - 28.0 + place as f32 * 7.0, y - 8.0 + row as f32 * 6.4, 5.6, 5.0];
-        let lit = n == hit % 24 || n == (hit + 5) % 24;
+        let lit = hit.is_some_and(|hit| n == hit % 24 || n == (hit + 5) % 24);
         let ink = if lit {
             white(there)
         } else {
@@ -851,7 +1189,14 @@ fn keyboard(dc: &ID2D1DeviceContext, (x, y): At, since: f32, color: [f32; 3]) ->
 
 /// The box on its way to the ghost: `ghostly` of it is ghost by now, and so
 /// much of it is there.
-fn paint_between(dc: &ID2D1DeviceContext, shape: &[At], ghostly: f32, there: f32, t: f32) -> windows::core::Result<()> {
+fn paint_between(
+    dc: &ID2D1DeviceContext,
+    shape: &[At],
+    (eyes, size): ([At; 2], At),
+    ghostly: f32,
+    there: f32,
+    t: f32,
+) -> Done {
     let b = Brush(dc);
     let (mut low, mut high) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
     for p in shape {
@@ -883,15 +1228,16 @@ fn paint_between(dc: &ID2D1DeviceContext, shape: &[At], ghostly: f32, there: f32
     // Its eyes open at the end.
     let face = ghost::ease((ghostly - 0.55) / 0.45) * there;
     if face > 0.0 {
-        let wide = (high.0 - low.0).min(90.0) / 59.0;
-        let middle = ((low.0 + high.0) / 2.0, low.1 + 38.0);
-        for side in [-1.0, 1.0] {
-            let eye = (middle.0 + side * 9.2 * wide, middle.1 - 10.5);
+        let ink = b.solid(paint_of([34.0, 26.0, 66.0], face))?;
+        for eye in eyes {
+            let white = b.solid(white(face))?;
+            fill(dc, &ghost::oval(eye, (size.0 * face, size.1 * face)), &white)?;
             fill(
                 dc,
-                &ghost::oval(eye, (4.7 * wide, 7.2 * face)),
-                &b.solid(paint_of([30.0, 24.0, 56.0], face))?,
+                &ghost::oval(eye, (size.0 * 0.56 * face, size.1 * 0.56 * face)),
+                &ink,
             )?;
+            stroke(dc, &ghost::oval(eye, (size.0 * face, size.1 * face)), true, 1.2, &ink)?;
         }
     }
     Ok(())

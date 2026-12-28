@@ -1916,3 +1916,18 @@ over a place the agent wants to click, the MSI's names, a way to hide the ghost.
   still expected no movement at rest and now know the slow light in the
   corners, which paints 32 pictures a second at rest. Not measured: what that
   costs on battery.
+
+**Later the same day: the ghost, after the owner's sketches**
+
+- **At rest it peeks in from the side of the screen**, lying on its side, with
+  its fingers on the edge. Its eyes follow the pointer. Now and then it leans in,
+  drums its fingers or hides. It can be dragged along either side.
+- **While the agent uses mouse or keyboard** it comes out in the lower corner and
+  types on a small keyboard, and stays there between two steps.
+- **The pointer on it tickles:** it giggles. **A click** makes it silly for
+  0.42 s, then the box opens; a second click opens it at once, and with a
+  question or a task open it never waits.
+- It is smaller, and its light falls off like that of a planet: rose, violet, blue.
+- New icons in the same shape, glass on nothing.
+- The next work, Drive on the whole screen, has its plan in
+  `docs/windows-whole-screen-plan.md`. It waits for the owner's decisions there.

@@ -2,6 +2,10 @@
 //! does, and how it and the box turn into each other. Pure; `win/ghost.rs`
 //! paints it.
 //!
+//! At rest it peeks in from the side of the screen, with its hands on the edge.
+//! When something goes on it comes out, and while the agent uses mouse or
+//! keyboard it sits at a small keyboard and types.
+//!
 //! It only shows what goes on. It answers nothing: a click on it opens the
 //! box, and a question is still asked, and answered, in its own window.
 
@@ -92,6 +96,14 @@ pub struct Pose {
     /// Its eyes are so far closed, of 1.
     pub lids: f32,
     pub smile: f32,
+    /// At rest: how far it looks in over the edge of the screen, about 1.
+    pub out: f32,
+    /// Its eyes are shut with joy; its mouth is open; its tongue is out; it
+    /// squints. Each of 1.
+    pub joy: f32,
+    pub laugh: f32,
+    pub tongue: f32,
+    pub squint: f32,
     /// The light around it, of 1.
     pub glow: f32,
     pub light: [f32; 3],
@@ -108,6 +120,11 @@ const STILL: Pose = Pose {
     look: (0.0, 0.0),
     lids: 0.0,
     smile: 0.55,
+    out: 1.0,
+    joy: 0.0,
+    laugh: 0.0,
+    tongue: 0.0,
+    squint: 0.0,
     glow: 0.55,
     light: [201.0, 184.0, 255.0],
 };
@@ -122,7 +139,18 @@ pub struct Ghost {
     pub t: f32,
     since: f32,
     level: f32,
-    pub hover: bool,
+    /// Since the pointer is on it.
+    tickled: Option<f32>,
+    /// Since the user clicked on it at rest.
+    tapped: Option<f32>,
+    /// Which way the pointer is, of 1, as seen with the edge on the right.
+    sees: At,
+    /// The agent has used mouse or keyboard in this task.
+    works: bool,
+    /// 0: it peeks in at the side; 1: it is out.
+    front: f32,
+    /// The keyboard is there, of 1.
+    desk: f32,
     pose: Option<Pose>,
     /// How far it has turned round itself, in radians.
     pub spin: f32,
@@ -138,6 +166,7 @@ impl Ghost {
         if self.mood != mood {
             self.mood = mood;
             self.since = 0.0;
+            self.works &= mood == Act::Think;
         }
         // The user has the floor, or is asked: nothing plays over that.
         if matches!(mood, Act::Ask | Act::Listen) {
@@ -147,6 +176,7 @@ impl Ghost {
 
     /// Something happened.
     pub fn act(&mut self, act: Act) {
+        self.works |= matches!(act, Act::Shoot | Act::Type);
         // A step is told twice: what it was, and that it was done.
         if act == Act::Shoot && self.act.is_some_and(|(now, since)| now == Act::Type && since < 0.3) {
             return;
@@ -172,9 +202,70 @@ impl Ghost {
         self.act.map_or(self.since, |a| a.1)
     }
 
+    /// The pointer came, or went: it tickles.
+    pub fn hover(&mut self, on: bool) {
+        if on != self.tickled.is_some() {
+            self.tickled = on.then_some(0.0);
+        }
+    }
+
+    /// The user clicked on it. True: it is at rest and does something silly
+    /// for [`SILLY`] seconds first.
+    pub fn tap(&mut self) -> bool {
+        let first = !self.comes() && self.tapped.is_none();
+        if first {
+            self.tapped = Some(0.0);
+        }
+        first
+    }
+
+    /// Which way the pointer is, each of 1.
+    pub fn sees(&mut self, way: At) {
+        self.sees = way;
+    }
+
+    /// Something goes on: it is out, or on its way.
+    pub fn comes(&self) -> bool {
+        self.does() != Act::Rest
+    }
+
+    /// How far it has come out from the side, and how far the keyboard has.
+    pub fn front(&self) -> f32 {
+        self.front
+    }
+
+    pub fn desk(&self) -> f32 {
+        self.desk
+    }
+
+    /// It uses the keyboard just now.
+    pub fn busy(&self) -> bool {
+        matches!(self.does(), Act::Shoot | Act::Type)
+    }
+
+    /// Nothing is on its way: it is where it belongs.
+    pub fn arrive(&mut self) {
+        self.front = f32::from(u8::from(self.comes()));
+        (self.tickled, self.tapped) = (None, None);
+    }
+
+    /// How far a finger is lifted, of 1: left hand 0 to 3, right hand 4 to 7.
+    pub fn finger(&self, n: usize) -> f32 {
+        let by = n as f32;
+        if self.tickled.is_some() {
+            return 0.5 + 0.5 * (self.t * 24.0 + by * 1.9).sin();
+        }
+        // One finger after the other, now and then.
+        match self.quirk() {
+            Some((Quirk::Drums, t)) if n >= 4 => (t * 9.0 - by * 0.8).sin().max(0.0),
+            _ => 0.0,
+        }
+    }
+
     /// It needs every picture; at rest half of them do.
     pub fn brisk(&self) -> bool {
-        self.does() != Act::Rest || self.waves().is_some()
+        let moves = self.front > 0.0 && self.front < 1.0;
+        self.comes() || moves || self.tickled.is_some() || self.tapped.is_some()
     }
 
     pub fn step(&mut self, dt: f32) {
@@ -193,6 +284,16 @@ impl Ghost {
             (Act::Done, t) if t < 1.1 => TAU * 2.0 * ease(t / 1.1),
             _ => 0.0,
         };
+        for since in [&mut self.tickled, &mut self.tapped].into_iter().flatten() {
+            *since += dt;
+        }
+        if self.tapped.is_some_and(|since| since > 2.0 * SILLY) {
+            self.tapped = None;
+        }
+        let toward = |now: f32, on: bool, takes: f32| (now + (if on { dt } else { -dt }) / takes).clamp(0.0, 1.0);
+        self.front = toward(self.front, self.comes(), 0.46);
+        let sits = self.works && matches!(self.does(), Act::Think | Act::Shoot | Act::Type);
+        self.desk = toward(self.desk, sits, 0.22);
         let to = self.aims();
         let from = self.pose.unwrap_or(to);
         let (slow, fast) = (1.0 - (-9.0 * dt).exp(), 1.0 - (-20.0 * dt).exp());
@@ -207,6 +308,11 @@ impl Ghost {
             look: (mix(from.look.0, to.look.0, slow), mix(from.look.1, to.look.1, slow)),
             lids: mix(from.lids, to.lids, fast),
             smile: mix(from.smile, to.smile, slow),
+            out: mix(from.out, to.out, slow),
+            joy: mix(from.joy, to.joy, fast),
+            laugh: mix(from.laugh, to.laugh, fast),
+            tongue: mix(from.tongue, to.tongue, fast),
+            squint: mix(from.squint, to.squint, fast),
             glow: mix(from.glow, to.glow, slow),
             light: std::array::from_fn(|n| mix(from.light[n], to.light[n], slow)),
         });
@@ -216,10 +322,17 @@ impl Ghost {
         self.pose.unwrap_or(STILL)
     }
 
-    /// At rest it waves now and then: for so long already.
-    fn waves(&self) -> Option<f32> {
-        let turn = self.since.rem_euclid(11.0) - 1.2;
-        (self.does() == Act::Rest && (0.0..1.8).contains(&turn)).then_some(turn)
+    /// What it does now and then at rest, and for so long already.
+    fn quirk(&self) -> Option<(Quirk, f32)> {
+        let turn = self.since.rem_euclid(17.0);
+        let all = [
+            (Quirk::Spies, 4.0, 2.2),
+            (Quirk::Drums, 9.0, 1.7),
+            (Quirk::Hides, 13.5, 1.0),
+        ];
+        all.into_iter()
+            .find(|(_, from, lasts)| self.does() == Act::Rest && (*from..from + lasts).contains(&turn))
+            .map(|(quirk, from, _)| (quirk, turn - from))
     }
 
     /// How it stands in the end.
@@ -241,13 +354,43 @@ impl Ghost {
             p.lids = 1.0;
         }
         match act {
+            // Here it lies on its side: x goes up the screen, and y to the
+            // edge that it holds on to.
             Act::Rest => {
-                if let Some(wave) = self.waves() {
-                    p.right = 2.45 + 0.35 * (wave * 13.0).sin();
-                    (p.lean, p.smile) = (0.06, 1.0);
+                p.dy = 0.0;
+                p.lean = 0.05 * (t * 0.9).sin();
+                p.out = 1.0 + 0.03 * (t * 1.7).sin();
+                p.look = (-2.6 * self.sees.1, 3.4 * self.sees.0);
+                match self.quirk() {
+                    Some((Quirk::Spies, t)) => {
+                        p.out = 1.22;
+                        p.look = (if t < 1.1 { 2.8 } else { -2.8 }, -2.0);
+                    }
+                    Some((Quirk::Hides, _)) => p.out = 0.12,
+                    _ => {}
                 }
-                if self.hover {
-                    (p.wide, p.high, p.glow, p.smile) = (1.07, 1.07, 0.95, 1.0);
+                if let Some(since) = self.tickled {
+                    // It giggles, and has to breathe in between.
+                    let bout = since.rem_euclid(1.75);
+                    if bout < 1.3 {
+                        let shakes = (since * 25.0).sin();
+                        p.lean = 0.17 * shakes;
+                        p.out = 1.10 + 0.10 * (since * 12.5).sin();
+                        (p.wide, p.high) = (1.0 + 0.08 * shakes, 1.0 - 0.09 * shakes);
+                        (p.joy, p.lids) = (1.0, 0.0);
+                        p.laugh = 0.65 + 0.35 * (since * 25.0 + 1.0).sin();
+                    } else {
+                        (p.out, p.high, p.laugh) = (1.16, 1.06, 0.25);
+                    }
+                    (p.glow, p.smile) = (0.95, 1.0);
+                }
+                if let Some(since) = self.tapped {
+                    // A click: flat as a pancake, then long, with its tongue out.
+                    let boing = (since * 15.0).cos() * (-3.0 * since).exp();
+                    (p.wide, p.high) = (1.0 + 0.30 * boing, 1.0 - 0.34 * boing);
+                    (p.out, p.lean) = (1.18, 0.10 * (since * 22.0).sin());
+                    (p.tongue, p.squint, p.joy, p.laugh, p.lids) = (1.0, 1.0, 0.0, 0.0, 0.0);
+                    (p.look, p.glow) = ((0.0, 1.0), 1.0);
                 }
             }
             Act::Listen => {
@@ -260,29 +403,24 @@ impl Ghost {
                 p.left = 2.5;
                 p.smile = 0.3;
             }
+            // Between two steps it stays at the keyboard and looks at the screen.
+            Act::Think if self.works => {
+                p.look = (-2.4 + 1.2 * (t * 1.1).sin(), -2.6);
+                (p.smile, p.glow) = (0.5, 0.8);
+            }
             Act::Think => {
                 p.look = (4.0 * (t * 1.7).cos(), -2.0 + 2.6 * (t * 1.7).sin());
                 p.lean = 0.10 * (t * 1.2).sin();
                 p.right = 2.1 + 0.08 * (t * 5.0).sin();
                 (p.smile, p.glow) = (0.1, 0.75);
             }
-            Act::Shoot => {
-                // It draws back and lets go, once for each arrow.
-                let shot = (since / SHOT).fract();
-                let back = if shot < 0.35 { shot / 0.35 } else { (1.0 - shot) / 0.65 };
-                p.dx = 6.0 * back;
-                p.lean = -0.10 + 0.14 * back;
-                p.left = 1.9;
-                p.right = 1.1 + 0.9 * back;
-                p.look = (-4.0, -2.5);
-                (p.glow, p.smile) = (0.9, 0.7);
-            }
-            Act::Type => {
-                let tap = |by: f32| 0.55 + 0.55 * (since * 21.0 + by).sin();
-                (p.left, p.right) = (tap(0.0), tap(PI));
+            // At the keyboard: eyes on the keys, and now and then a look up.
+            Act::Shoot | Act::Type => {
+                let up = (since * 2.6 + 0.4).sin() > 0.75;
+                p.look = (1.6 * (since * 5.0).sin(), if up { -2.6 } else { 3.2 });
                 p.dy = 1.0 * (since * 21.0).sin();
-                p.look = (0.8 * (since * 6.0).sin(), 4.5);
-                (p.glow, p.smile) = (0.85, 0.5);
+                p.lean = 0.045 * (since * 7.0).sin();
+                (p.glow, p.smile) = (0.9, 1.0);
             }
             Act::Done => {
                 let hop = (since * 2.8).sin().max(0.0) * (1.0 - since / 2.2).max(0.0);
@@ -309,6 +447,18 @@ impl Ghost {
         p
     }
 }
+
+/// What it does by itself at rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Quirk {
+    /// It leans in and looks up and down the screen.
+    Spies,
+    Drums,
+    Hides,
+}
+
+/// For so many seconds it is silly before the box opens.
+pub const SILLY: f32 = 0.42;
 
 /// Slow, fast, slow.
 pub fn ease(u: f32) -> f32 {
@@ -348,6 +498,18 @@ fn arc(middle: At, radius: f32, from: f32, to: f32) -> impl Iterator<Item = At> 
         let a = mix(from, to, k as f32 / 24.0);
         (middle.0 + radius * a.cos(), middle.1 + radius * a.sin())
     })
+}
+
+/// Its head over an edge at y = 0, about 46 wide and 44 high; what is below
+/// the edge is not seen.
+pub fn peeking() -> Vec<At> {
+    const HEAD: f32 = 23.0;
+    let (low, top) = (22.0, -21.0);
+    let mut over: Vec<At> = (0..=6).map(|k| (-HEAD, mix(low, top, k as f32 / 6.0))).collect();
+    over.extend(arc((0.0, top), HEAD, PI, TAU));
+    over.extend((0..=6).map(|k| (HEAD, mix(top, low, k as f32 / 6.0))));
+    let under: Vec<At> = (0..=12).map(|k| (mix(HEAD, -HEAD, k as f32 / 12.0), low)).collect();
+    spread(&over, OVER).chain(spread(&under, POINTS - OVER)).collect()
 }
 
 /// Half as wide and as high as the ghost is.
@@ -402,6 +564,14 @@ pub fn arm(from: At, long: f32, wide: f32, up: f32, side: f32) -> Vec<At> {
     let a = along.1.atan2(along.0);
     arc(to, wide, a - PI / 2.0, a + PI / 2.0)
         .chain(arc(from, wide * 1.15, a + PI / 2.0, a + 1.5 * PI))
+        .collect()
+}
+
+/// A capsule from one place to another: a finger, or an arm that reaches.
+pub fn limb(from: At, to: At, wide: f32) -> Vec<At> {
+    let a = (to.1 - from.1).atan2(to.0 - from.0);
+    arc(to, wide, a - PI / 2.0, a + PI / 2.0)
+        .chain(arc(from, wide, a + PI / 2.0, a + 1.5 * PI))
         .collect()
 }
 
@@ -495,6 +665,62 @@ mod tests {
         g.act(Act::Type);
         g.mood(Act::Ask);
         assert_eq!(g.does(), Act::Ask);
+    }
+
+    fn after(g: &mut Ghost, seconds: f32) {
+        for _ in 0..(seconds / 0.02) as usize {
+            g.step(0.02);
+        }
+    }
+
+    #[test]
+    fn it_peeks_at_rest_and_sits_at_the_keyboard_while_the_agent_works() {
+        let mut g = Ghost::default();
+        after(&mut g, 1.0);
+        assert_eq!((g.front(), g.desk()), (0.0, 0.0));
+        g.mood(Act::Think);
+        after(&mut g, 1.0);
+        assert_eq!((g.front(), g.desk()), (1.0, 0.0), "it only thinks");
+        g.act(Act::Shoot);
+        after(&mut g, 4.0);
+        assert_eq!(
+            (g.does(), g.desk()),
+            (Act::Think, 1.0),
+            "it stays there between two steps"
+        );
+        g.mood(Act::Ask);
+        after(&mut g, 1.0);
+        assert_eq!((g.front(), g.desk()), (1.0, 0.0));
+        g.mood(Act::Rest);
+        after(&mut g, 1.0);
+        assert_eq!((g.front(), g.desk()), (0.0, 0.0));
+    }
+
+    #[test]
+    fn it_giggles_when_it_is_tickled_and_is_silly_only_at_rest() {
+        let mut g = Ghost::default();
+        after(&mut g, 0.5);
+        g.hover(true);
+        after(&mut g, 0.6);
+        assert!(g.pose().joy > 0.9 && g.pose().laugh > 0.1);
+        g.hover(false);
+        after(&mut g, 1.0);
+        assert!(g.pose().joy < 0.01);
+        assert!(g.tap());
+        assert!(!g.tap(), "the second click opens the box at once");
+        after(&mut g, 0.3);
+        assert!(g.pose().tongue > 0.9);
+        let mut g = Ghost::default();
+        g.mood(Act::Ask);
+        assert!(!g.tap(), "a question is open: nothing holds the box up");
+    }
+
+    #[test]
+    fn it_looks_in_over_the_edge_and_not_too_far() {
+        let shape = peeking();
+        assert_eq!(shape.len(), POINTS);
+        assert!(shape[OVER / 2].1 < -42.0 && shape[0].0 < shape[OVER].0);
+        assert!(shape.iter().all(|p| p.0.abs() <= 23.1 && (-44.1..=22.1).contains(&p.1)));
     }
 
     /// One bad number and nothing of the body is painted.

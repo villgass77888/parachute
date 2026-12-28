@@ -13,7 +13,7 @@ import json
 import math
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 HERE = Path(__file__).resolve().parent
 COLORS = json.loads((HERE / "tokens.json").read_text(encoding="utf-8"))["color"]
@@ -21,58 +21,110 @@ SCALE = 8  # draw large, then shrink: smooth edges
 SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
 
 
-def ghost(d: ImageDraw.ImageDraw, s: float, fill: str, eyes: str | None, grow: float = 0.0, k: float = 0.80) -> None:
-    """Casper on the 64-unit grid: a dome, a wavy skirt, one arm up. Same
-    shape as `outline` in clients/windows-app/src/ghost.rs."""
+INK = "#221A42"
+K = 1.0  # its size on the grid; the rest is for the light
 
-    def at(x: float, y: float) -> tuple[float, float]:
-        return ((32 + x * k) * s, (32 + (y + 1.5) * k) * s)
 
-    head = 26 + grow
-    pts = [(-head * math.cos(math.pi * i / 60), -12 - head * math.sin(math.pi * i / 60)) for i in range(61)]
-    wide = 29.5 + grow
-    for i in range(61):
-        u = i / 60
-        hem = max(math.sin(math.pi * u), 0.0) ** 0.35
-        pts.append((wide * (1 - 2 * u), 30 + grow + hem * (-2 + 9 * (0.5 - 0.5 * math.cos(7 * math.pi * u)))))
-    for (x0, y0), (x1, y1) in (((-22, 4), (-31, 14)), ((22, 0), (34, -11))):
-        r = 5.5 + grow
-        d.line((*at(x0, y0), *at(x1, y1)), fill=fill, width=round(2 * r * k * s))
-        (cx, cy), q = at(x1, y1), r * k * s
-        d.ellipse((cx - q, cy - q, cx + q, cy + q), fill=fill)
-    d.polygon([at(x, y) for x, y in pts], fill=fill)
-    if eyes:
-        for x in (-9.5, 9.5):
-            (cx, cy), rx, ry = at(x, -10), 5.4 * k * s, 8.2 * k * s
-            d.ellipse((cx - rx, cy - ry, cx + rx, cy + ry), fill=eyes)
+def at(x: float, y: float, s: float) -> tuple[float, float]:
+    """From the ghost's own units (0, 0: the middle of the edge it holds) to
+    the 64-unit grid, and from there to pixels."""
+    return ((32 + x * K) * s, (53 + y * K) * s)
+
+
+def body(d: ImageDraw.ImageDraw, s: float, fill, grow: float = 0.0) -> None:
+    """Casper looks over an edge: a dome with a flat foot. Same shape as
+    `peeking` in clients/windows-app/src/ghost.rs."""
+    head = 23 + grow
+    dome = [(-head * math.cos(math.pi * i / 60), -21 - head * math.sin(math.pi * i / 60)) for i in range(61)]
+    d.polygon([at(x, y, s) for x, y in [*dome, (head, grow), (-head, grow)]], fill=fill)
+
+
+def fingers(d: ImageDraw.ImageDraw, s: float, fill, line: str | None, grow: float = 0.0) -> None:
+    """Two little hands on the edge."""
+    for hand in (-18.0, 18.0):
+        for n in range(3):
+            x, r = hand + (n - 1) * 5.4, 2.7 + grow
+            top = -8.5 - (1.2 if n == 1 else 0.0)
+            box = (*at(x - r, top - grow, s), *at(x + r, 3.2 + grow, s))
+            width = max(1, round(0.9 * s)) if line else 0
+            d.rounded_rectangle(box, radius=r * K * s, fill=fill, outline=line, width=width)
+
+
+def oval(d: ImageDraw.ImageDraw, s: float, x: float, y: float, rx: float, ry: float, fill) -> None:
+    d.ellipse((*at(x - rx, y - ry, s), *at(x + rx, y + ry, s)), fill=fill)
+
+
+def face(d: ImageDraw.ImageDraw, s: float, small: bool) -> None:
+    for x in (-9.6, 9.6):
+        if small:
+            oval(d, s, x, -24, 5.6, 8.6, INK)
+            continue
+        oval(d, s, x, -25, 8.0, 10.0, INK)
+        oval(d, s, x, -25, 6.7, 8.7, "#FFFFFF")
+        oval(d, s, x - 0.6, -24, 4.3, 5.8, INK)
+        oval(d, s, x - 2.0, -26.4, 1.6, 2.0, "#FFFFFF")
+    if not small:
+        d.arc((*at(-5, -17, s), *at(5, -8.6, s)), 20, 160, fill=INK, width=round(1.9 * s))
+
+
+def slope(n: int, stops: list[tuple[int, int, int]]) -> Image.Image:
+    """Three colours from the upper left to the lower right."""
+    ramp = Image.linear_gradient("L").resize((n, n))
+    ramp = Image.blend(ramp, ramp.rotate(90), 0.5)
+    first = ramp.point(lambda v: min(255, v * 2))
+    second = ramp.point(lambda v: max(0, v * 2 - 255))
+    a, b, c = (Image.new("RGB", (n, n), stop) for stop in stops)
+    return Image.composite(c, Image.composite(b, a, first), second)
 
 
 def app_icon(size: int) -> Image.Image:
-    """White on a tile that goes from emerald to violet."""
+    """Glass on nothing, with a light around it: rose, violet, blue."""
     n = size * SCALE
     s = n / 64
-    tile = Image.new("RGBA", (n, n), (0, 0, 0, 0))
-    a, b = (0x12, 0xA8, 0x7A), (0x6A, 0x4B, 0xE0)
-    ramp = Image.linear_gradient("L").resize((n, n))
-    ramp = Image.blend(ramp, ramp.rotate(90), 0.5)
-    ground = Image.composite(Image.new("RGBA", (n, n), (*b, 255)), Image.new("RGBA", (n, n), (*a, 255)), ramp)
-    mask = Image.new("L", (n, n), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, n - 1, n - 1), radius=15 * s, fill=255)
-    tile.paste(ground, (0, 0), mask)
-    ghost(ImageDraw.Draw(tile), s, "#FFFFFF", "#1E1838", k=0.72)
-    return tile.resize((size, size), Image.LANCZOS)
+    small = size < 32
+    out = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    light = slope(n, [(255, 110, 160), (190, 110, 255), (80, 130, 255)]).convert("RGBA")
+    if not small:
+        for grow, blur, strong in ((3.0, 4.2, 0.55), (1.6, 1.6, 0.75)):
+            halo = Image.new("L", (n, n), 0)
+            body(ImageDraw.Draw(halo), s, 255, grow)
+            halo = halo.filter(ImageFilter.GaussianBlur(blur * s)).point(lambda v, k=strong: round(v * k))
+            light.putalpha(halo)
+            out.alpha_composite(light)
+    # A rim of coloured glass, and the pearl in it.
+    rim = Image.new("L", (n, n), 0)
+    body(ImageDraw.Draw(rim), s, 255, 1.4 if small else 0.6)
+    light.putalpha(rim)
+    out.alpha_composite(light)
+    pearl = slope(n, [(255, 255, 255), (240, 234, 255), (184, 196, 255)]).convert("RGBA")
+    inner = Image.new("L", (n, n), 0)
+    body(ImageDraw.Draw(inner), s, 236, -0.9)
+    pearl.putalpha(inner)
+    out.alpha_composite(pearl)
+    d = ImageDraw.Draw(out)
+    if not small:
+        shine = Image.new("RGBA", (n, n), (255, 255, 255, 0))
+        oval(ImageDraw.Draw(shine), s, -11, -37.5, 6.5, 3.2, (255, 255, 255, 255))
+        out.alpha_composite(shine.filter(ImageFilter.GaussianBlur(1.0 * s)))
+    face(d, s, small)
+    fingers(d, s, "#F4F0FF", "#8C7FD6")
+    return out.resize((size, size), Image.LANCZOS)
 
 
 def tray_icon(size: int, active: bool) -> Image.Image:
-    """The ghost alone. Idle: white. Active: emerald.
+    """The same ghost, flat. Idle: white. Active: emerald.
 
     A dark line around it, so it reads on light and dark taskbars."""
     n = size * SCALE
     s = n / 64
     im = Image.new("RGBA", (n, n), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
-    ghost(d, s, "#1E1838", None, grow=4.5)
-    ghost(d, s, "#34D399" if active else "#FFFFFF", "#1E1838")
+    fill = "#34D399" if active else "#FFFFFF"
+    body(d, s, INK, 3.4)
+    fingers(d, s, INK, None, 2.4)
+    body(d, s, fill)
+    face(d, s, size < 32)
+    fingers(d, s, fill, INK)
     return im.resize((size, size), Image.LANCZOS)
 
 

@@ -983,6 +983,8 @@ fn the_settings_and_a_key_being_typed_are_in_no_frame() {
     assert_eq!(*told.key_field.borrow(), [true]);
     typed();
     assert_eq!(magenta_in(&mut screen, behind), 1.0, "a key on the Models page");
+    // It closes by itself when another window takes the focus.
+    assert_eq!(*told.key_field.borrow(), [true], "the key field is still open");
     press(SAVE);
     assert_eq!(told.settings.borrow().provider.as_deref(), Some("openai:gpt-6-luna"));
     assert_eq!(told.key_field.take(), [true, false]);
